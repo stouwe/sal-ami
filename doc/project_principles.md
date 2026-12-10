@@ -1,0 +1,47 @@
+# Project principles
+
+sal-ami builds minimal-size AMIs for popular OS images, starting with Ubuntu.
+
+1. **Smallest image that is still a normal server.** Target is a 1 GiB volume (the EBS minimum). Keep a few hundred MB free on the root partition so `apt upgrade` works on a running instance. Never bake in spare space: users grow the volume at launch and cloud-init expands the root partition on first boot.
+
+2. **Size is measured, budgeted and enforced.** Every build emits a manifest (package list, installed sizes, used bytes). CI fails on size regressions. Every size reduction is justified in a comment (e.g. why a kernel module subtree or package is excluded).
+
+3. **Build to a raw image, not on an EC2 instance.** The build is a root shell script that creates a loop-mounted raw disk and runs debootstrap in it. It needs no AWS credentials and no Packer. Anyone can run it locally and inspect `image.raw`. arm64 builds run on native arm64 runners, not under emulation.
+
+4. **Build, publish and test are separate stages with separate privileges.**
+   - Only the publish stage has AWS credentials (OIDC, least-privilege role).
+   - The raw image is the artifact handed between stages.
+   - Publishing uploads the image as an EBS snapshot with `coldsnap` and registers the AMI. It does not launch an instance.
+
+5. **Nothing environment-specific in the repo.** No hardcoded account, VPC, subnet, instance profile or region. Everything comes from parameters or environment variables, so anyone can fork and run it.
+
+6. **One parameterized build, not a copy per release and arch.** Inputs are distro, release and arch. Shared logic lives in `lib/`. Per-distro and per-release differences (package lists, excludes, mirrors) are small config files or hooks. Adding a release or distro means adding config, not forking scripts.
+
+7. **Boot must not depend on device naming or the build host.**
+   - Locate the root filesystem and ESP by UUID.
+   - Install GRUB with `--removable`, no NVRAM entries.
+   - Normalize the generated `grub.cfg` so nothing probed from the build host leaks in.
+   - The same image must boot on Nitro, Xen, NVMe and virtio.
+
+8. **No AMI is published until it has booted.** Every candidate AMI is launched on a real instance and must pass smoke tests: SSH or SSM access, `cloud-init status`, DNS, time sync, size report. A failed AMI is deregistered. QEMU/OVMF boots are a fast local pre-check and never replace the EC2 test.
+
+9. **Builds are reproducible and traceable.** Package sources can be pinned to a dated snapshot mirror. The manifest records the snapshot timestamp, package versions, source commit and image sha256. Scheduled rebuilds pick up security updates.
+
+10. **Security defaults are part of the image.** No SSH host keys in the image (generated on first boot). IMDSv2 expected. No baked-in credentials or default passwords. No leftover build logs or caches.
+
+11. **Minimal does not mean broken.** Packages that are only "important" priority upstream but needed for a working server (init, DNS resolution, time sync, `sudo`, journal pager, ...) are listed explicitly, each with a comment explaining why and what breaks without it. Every exclusion is justified the same way.
+
+12. **Distro-agnostic structure, Ubuntu first.** Pipeline stages (build raw image, publish, test) are generic. Only the bootstrap step is distro-specific, so Debian and others can be added without restructuring.
+
+13. **Public AMIs come later, but we design for them.** No private data in images, deterministic naming, regional copies, an SSM parameter for "latest". Nothing is made public until the pipeline, tests and security posture are solid.
+
+## Planned layout
+
+```
+distros/ubuntu/<release>/   per-release config (packages, excludes)
+lib/                        shared build steps (partition, bootstrap, grub, cleanup)
+build.sh <distro> <release> <arch>   -> image.raw + manifest.json
+publish/                    raw image -> snapshot -> AMI, multi-region
+tests/                      QEMU pre-check, EC2 smoke tests, size budget
+.github/workflows/
+```
