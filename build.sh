@@ -77,7 +77,7 @@ cat > "$MNT/etc/default/grub" <<EOT
 GRUB_DEFAULT=0
 GRUB_TIMEOUT=0
 GRUB_DISTRIBUTOR=$DISTRO
-GRUB_CMDLINE_LINUX="root=UUID=$ROOT_UUID console=tty0 console=ttyS0,115200n8${EXTRA_CONSOLE:-} nvme_core.io_timeout=4294967295"
+GRUB_CMDLINE_LINUX="root=UUID=$ROOT_UUID console=tty0 console=ttyS0,115200n8 nvme_core.io_timeout=4294967295"
 GRUB_CMDLINE_LINUX_DEFAULT=""
 GRUB_DISABLE_OS_PROBER=true
 GRUB_DISABLE_RECOVERY=true
@@ -92,6 +92,13 @@ chroot "$MNT" apt-get install -y -q --no-install-recommends "${PACKAGES[@]}"
 chroot "$MNT" systemctl enable "${SERVICES[@]}"
 
 echo 'LANG=C.UTF-8' > "$MNT/etc/default/locale"
+
+# Key-only SSH. cloud-init's 50-cloud-init.conf (written when user-data sets ssh_pwauth)
+# sorts first and still overrides this.
+cat > "$MNT/etc/ssh/sshd_config.d/60-sal-ami.conf" <<EOT
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+EOT
 
 # --- bootloader -------------------------------------------------------------
 chroot "$MNT" update-initramfs -u -k all
