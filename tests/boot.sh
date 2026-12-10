@@ -40,7 +40,7 @@ case "$DISK" in
   *) echo "unsupported DISK: $DISK" >&2; exit 1 ;;
 esac
 if [[ -w /dev/kvm && "$(uname -m)" == "$HOST_ARCH" ]]; then ACCEL=(-enable-kvm -cpu host)
-else ACCEL=(-cpu max); echo "note: no KVM, using TCG (slow)"; fi
+else ACCEL=(-cpu max); echo "note: no KVM, using TCG (slow): $(ls -l /dev/kvm 2>&1)"; fi
 
 WORK=$(mktemp -d); QPID=; IPID=
 cleanup() {
@@ -98,16 +98,19 @@ esac
 QPID=$!
 
 # First boot: accept and pin the host key; later connections require the same key.
+# Keepalives + a hard timeout per call: a session opened just before a reboot must not hang
+# (slirp keeps the host side of the TCP connection open after the guest goes away).
 SSH_OPTS=(-i "$WORK/key" -p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=30 -o LogLevel=ERROR
+          -o ServerAliveInterval=5 -o ServerAliveCountMax=6
           -o UserKnownHostsFile="$WORK/known_hosts" -o StrictHostKeyChecking=accept-new)
-gssh() { ssh "${SSH_OPTS[@]}" ubuntu@127.0.0.1 "$@"; }
+gssh() { local t=$1; shift; timeout "$t" ssh "${SSH_OPTS[@]}" ubuntu@127.0.0.1 "$@"; }  # gssh <secs> <cmd...>
 
 # wait_boot <previous boot id or ""> -> prints the new boot id
 wait_boot() {
   local id start=$SECONDS
   while (( SECONDS - start < TIMEOUT )); do
     kill -0 "$QPID" 2>/dev/null || fail "QEMU exited before SSH came up"
-    if id=$(gssh cat /proc/sys/kernel/random/boot_id 2>"$WORK/ssh.err") && [[ -n "$id" && "$id" != "$1" ]]; then
+    if id=$(gssh 60 cat /proc/sys/kernel/random/boot_id 2>"$WORK/ssh.err") && [[ -n "$id" && "$id" != "$1" ]]; then
       echo "$id"; return 0
     fi
     grep -q 'REMOTE HOST IDENTIFICATION HAS CHANGED' "$WORK/ssh.err" && fail "SSH host key changed across reboot"
@@ -117,7 +120,7 @@ wait_boot() {
 }
 
 guest_checks() {  # guest_checks <first|second>
-  gssh bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$MIN_ROOT_MIB" \
+  gssh 900 bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$MIN_ROOT_MIB" \
     < "$ROOT_DIR/tests/guest-checks.sh" || fail "guest checks failed on $1 boot"
 }
 
@@ -127,12 +130,12 @@ echo "=== first boot: SSH up after $((SECONDS - T0))s ($DISK root disk) ==="
 guest_checks first
 
 T0=$SECONDS
-gssh sudo -n systemctl reboot || true
+gssh 30 sudo -n systemctl reboot || true
 BOOT2=$(wait_boot "$BOOT1")
 echo "=== second boot: SSH up after $((SECONDS - T0))s, host key unchanged ==="
 guest_checks second
 
-gssh sudo -n systemctl poweroff || true
+gssh 30 sudo -n systemctl poweroff || true
 for ((i=0; i<60; i++)); do kill -0 "$QPID" 2>/dev/null || break; sleep 1; done
 kill -0 "$QPID" 2>/dev/null && fail "guest did not power off within 60s"
 wait "$QPID" || true; QPID=

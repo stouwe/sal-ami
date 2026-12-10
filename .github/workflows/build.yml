@@ -29,14 +29,6 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             debootstrap ubuntu-keyring gdisk dosfstools mtools e2fsprogs qemu-utils openssh-client ${{ matrix.qemu }}
 
-      - name: Enable KVM
-        run: |
-          # Hosted x86 runners have /dev/kvm but only root can open it; arm64 runners have none.
-          if [ -e /dev/kvm ]; then
-            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-            sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-          fi
-
       - name: Build raw image
         run: ./build.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
 
@@ -52,6 +44,12 @@ jobs:
 
       - name: Image checks (static, size budget)
         run: tests/check-image.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
+
+      - name: Enable KVM
+        run: |
+          # Hosted x86 runners have /dev/kvm but only root can open it; arm64 runners have none.
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+          ls -l /dev/kvm || true
 
       - name: Boot test, NVMe (QEMU + fake EC2 IMDS)
         env:
