@@ -13,7 +13,7 @@ jobs:
   build-and-boot:
     name: ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75   # arm64 boots twice under TCG
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -53,11 +53,11 @@ jobs:
 
       - name: Boot test, NVMe (QEMU + fake EC2 IMDS)
         env:
-          TIMEOUT: ${{ matrix.arch == 'arm64' && '900' || '300' }}
+          TIMEOUT: 300
           KEEP_LOG: ${{ runner.temp }}/serial-nvme.log
         run: tests/boot.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
 
-      # virtio-blk only on amd64: Graviton is NVMe-only, and arm64 runs under slow TCG.
+      # virtio-blk only on amd64: Graviton is NVMe-only, and arm64 runs under TCG.
       - name: Boot test, virtio-blk
         if: matrix.arch == 'amd64'
         env:

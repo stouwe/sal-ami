@@ -26,10 +26,12 @@ MAC=02:00:00:00:00:01
 [[ -f "$IMG" ]] || { echo "missing $IMG; run build.sh first" >&2; exit 1; }
 
 case "$ARCH" in
-  amd64) QEMU=(qemu-system-x86_64 -machine q35)
+  amd64) QEMU=(qemu-system-x86_64 -machine q35); TCG_CPU=max
          FW_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd; FW_VARS=/usr/share/OVMF/OVMF_VARS_4M.fd
          HOST_ARCH=x86_64 ;;
-  arm64) QEMU=(qemu-system-aarch64 -machine virt)
+  # Under TCG, -cpu max emulates pointer auth with QARMA and boots ~4x slower
+  # (247s vs 54s on a GitHub arm64 runner). Neoverse-N1 (= Graviton2) has no PAuth.
+  arm64) QEMU=(qemu-system-aarch64 -machine virt); TCG_CPU=neoverse-n1
          FW_CODE=/usr/share/AAVMF/AAVMF_CODE.fd;  FW_VARS=/usr/share/AAVMF/AAVMF_VARS.fd
          HOST_ARCH=aarch64 ;;
   *) echo "unsupported arch: $ARCH" >&2; exit 1 ;;
@@ -40,7 +42,9 @@ case "$DISK" in
   *) echo "unsupported DISK: $DISK" >&2; exit 1 ;;
 esac
 if [[ -w /dev/kvm && "$(uname -m)" == "$HOST_ARCH" ]]; then ACCEL=(-enable-kvm -cpu host)
-else ACCEL=(-cpu max); echo "note: no KVM, using TCG (slow): $(ls -l /dev/kvm 2>&1)"; fi
+else ACCEL=(-accel tcg -cpu "${QEMU_CPU:-$TCG_CPU}"); echo "note: no KVM, using TCG (slow): $(ls -l /dev/kvm 2>&1)"; fi
+SMP=${SMP:-$(( $(nproc) < 4 ? $(nproc) : 4 ))}   # MTTCG: more vCPUs parallelize boot
+echo "boot.sh: ${ACCEL[*]} -smp $SMP"
 
 WORK=$(mktemp -d); QPID=; IPID=
 cleanup() {
@@ -88,7 +92,7 @@ case "$ARCH" in
                  -chardev "file,id=ttyS0,path=$WORK/serial.log" -device pci-serial,chardev=ttyS0) ;;
 esac
 
-"${QEMU[@]}" "${ACCEL[@]}" -m 1024 -smp 2 -nographic "${SERIAL[@]}" -monitor none \
+"${QEMU[@]}" "${ACCEL[@]}" -m 1024 -smp "$SMP" -nographic "${SERIAL[@]}" -monitor none \
   -drive if=pflash,format=raw,readonly=on,file="$FW_CODE" \
   -drive if=pflash,format=raw,file="$WORK/vars.fd" \
   -drive if=none,id=root,format=qcow2,file="$WORK/disk.qcow2" "${DISK_DEV[@]}" \
