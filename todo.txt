@@ -1,0 +1,13 @@
+Known gaps
+- Add zstd to packages (initramfs currently falls back to gzip).
+- Add lsb-release (cloud-init warns about missing lsb_release).
+- Split shared steps out of build.sh into lib/ (principle 6).
+- Emit manifest.json (snapshot timestamp, package versions, source commit,
+  image sha256, used bytes) and enforce a size budget (principles 2, 9).
+- Run and verify arm64 builds and tests (native arm64 runner).
+- Run and verify the resolute release.
+- IMDS shim (tests/imds.py): serve network/interfaces/ metadata to silence
+  the cloud-init "Metadata 'network' key not valid" warning.
+- Size reduction: kernel module pruning, intel-microcode, cloud-init's Python
+  weight.
+- Publish stage (coldsnap, register-image), EC2 smoke tests, CI workflows.
