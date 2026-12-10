@@ -56,7 +56,7 @@ IMDS_PORT=$(cat "$WORK/port")
   -drive if=none,id=root,format=raw,file="$IMG",snapshot=on -device nvme,drive=root,serial=sal-root,bootindex=0 \
   -smbios "type=1,manufacturer=Amazon EC2,product=t3.micro,uuid=ec2e1916-9099-7caf-fd21-012345abcdef,serial=ec2e1916-9099-7caf-fd21-012345abcdef" \
   -netdev "user,id=n0,net=169.254.169.0/24,guestfwd=tcp:169.254.169.254:80-tcp:127.0.0.1:$IMDS_PORT" \
-  -device virtio-net-pci,netdev=n0 &
+  -device virtio-net-pci,netdev=n0,romfile= &
 QPID=$!
 
 for ((i=0; i<TIMEOUT; i++)); do
