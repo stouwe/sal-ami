@@ -1,0 +1,58 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-boot:
+    name: ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { distro: ubuntu, release: noble, arch: amd64, runner: ubuntu-24.04,     qemu: "qemu-system-x86 ovmf" }
+          - { distro: ubuntu, release: noble, arch: arm64, runner: ubuntu-24.04-arm, qemu: "qemu-system-arm qemu-efi-aarch64" }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            debootstrap ubuntu-keyring gdisk dosfstools mtools e2fsprogs qemu-utils ${{ matrix.qemu }}
+
+      - name: Build raw image
+        run: ./build.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
+
+      - name: Size report
+        run: |
+          d=out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
+          {
+            echo "### ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}"
+            echo '```'; cat $d/manifest.json; echo '```'
+            echo "Largest packages (installed KiB):"
+            echo '```'; head -15 $d/packages.tsv; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Boot test (QEMU + fake EC2 IMDS)
+        env:
+          TIMEOUT: ${{ matrix.arch == 'arm64' && '900' || '240' }}
+          KEEP_LOG: ${{ runner.temp }}/serial.log
+        run: tests/boot.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
+          path: |
+            out/*/manifest.json
+            out/*/packages.tsv
+            ${{ runner.temp }}/serial.log

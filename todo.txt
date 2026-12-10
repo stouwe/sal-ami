@@ -4,6 +4,7 @@ Known gaps
 - Split shared steps out of build.sh into lib/ (principle 6).
 - Emit manifest.json (snapshot timestamp, package versions, source commit,
   image sha256, used bytes) and enforce a size budget (principles 2, 9).
+- (CI added; arm64 job unverified until first run.)
 - Run and verify arm64 builds and tests (native arm64 runner).
 - Run and verify the resolute release.
 - IMDS shim (tests/imds.py): serve network/interfaces/ metadata to silence

@@ -77,7 +77,7 @@ cat > "$MNT/etc/default/grub" <<EOT
 GRUB_DEFAULT=0
 GRUB_TIMEOUT=0
 GRUB_DISTRIBUTOR=$DISTRO
-GRUB_CMDLINE_LINUX="root=UUID=$ROOT_UUID console=tty0 console=ttyS0,115200n8 nvme_core.io_timeout=4294967295"
+GRUB_CMDLINE_LINUX="root=UUID=$ROOT_UUID console=tty0 console=ttyS0,115200n8${EXTRA_CONSOLE:-} nvme_core.io_timeout=4294967295"
 GRUB_CMDLINE_LINUX_DEFAULT=""
 GRUB_DISABLE_OS_PROBER=true
 GRUB_DISABLE_RECOVERY=true
@@ -125,10 +125,27 @@ umount "$MNT/run"
 for d in dev/pts dev proc sys; do umount "$MNT/$d"; done
 
 df -h "$MNT" | tail -1
+USED_BYTES=$(( $(stat -f -c '%b - %f' "$MNT") ))
+USED_BYTES=$(( USED_BYTES * $(stat -f -c %S "$MNT") ))
+PKG_COUNT=$(wc -l < "$OUT/packages.tsv")
 fstrim "$MNT"                      # punch holes so the backing file stays sparse
 umount "$MNT/boot/efi"
 umount "$MNT"
 losetup -d "$LOOP"; LOOP=""
+IMG_SHA=$(sha256sum "$IMG" | cut -d' ' -f1)
+cat > "$OUT/manifest.json" <<EOT
+{
+  "distro": "$DISTRO",
+  "release": "$RELEASE",
+  "arch": "$ARCH",
+  "image_bytes": $(stat -c %s "$IMG"),
+  "root_used_bytes": $USED_BYTES,
+  "package_count": $PKG_COUNT,
+  "image_sha256": "$IMG_SHA",
+  "source_commit": "$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || echo unknown)",
+  "built_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+EOT
 chown -R "${SUDO_UID:-0}:${SUDO_GID:-0}" "$OUT"
 
 echo "Built $IMG (allocated: $(du -h "$IMG" | cut -f1))"

@@ -40,7 +40,8 @@ runcmd:
       echo "SMOKE: failed-units=$(systemctl --failed --no-legend | wc -l)"
       echo "SMOKE: resolved=$(systemctl is-active systemd-resolved)"
       echo "SMOKE_OK"
-    } > /dev/ttyS0
+    } > /run/smoke.txt
+    for t in ttyS0 ttyAMA0; do cat /run/smoke.txt > /dev/$t 2>/dev/null || true; done
 power_state: {mode: poweroff, timeout: 5}
 EOT
 python3 "$ROOT_DIR/tests/imds.py" "$WORK/port" "$WORK/user-data" "$WORK/key.pub" "$WORK/imds.log" &

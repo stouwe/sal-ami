@@ -2,8 +2,8 @@
 # Outputs: variables below, plus the distro_* hooks.
 
 case "$ARCH" in
-  amd64) MIRROR="${MIRROR:-http://archive.ubuntu.com/ubuntu}";      GRUB_PKG=grub-efi-amd64; GRUB_TARGET=x86_64-efi ;;
-  arm64) MIRROR="${MIRROR:-http://ports.ubuntu.com/ubuntu-ports}";  GRUB_PKG=grub-efi-arm64; GRUB_TARGET=arm64-efi ;;
+  amd64) MIRROR="${MIRROR:-http://archive.ubuntu.com/ubuntu}";      GRUB_PKG=grub-efi-amd64; GRUB_TARGET=x86_64-efi; EXTRA_CONSOLE="" ;;
+  arm64) MIRROR="${MIRROR:-http://ports.ubuntu.com/ubuntu-ports}";  GRUB_PKG=grub-efi-arm64; GRUB_TARGET=arm64-efi; EXTRA_CONSOLE=" console=ttyAMA0" ;;  # QEMU virt pl011 (boot tests); absent on EC2
   *) echo "unsupported arch: $ARCH" >&2; exit 1 ;;
 esac
 
