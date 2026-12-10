@@ -1,0 +1,78 @@
+#!/bin/bash
+# Smoke checks run inside the booted guest (piped over SSH by tests/boot.sh).
+# Every check runs; the script exits non-zero if any failed.
+# Usage: bash -s -- <boot: first|second> <hostname> <instance-id> <root-dev> <min-root-mib>
+set -uo pipefail
+BOOT=$1 WANT_HOST=$2 WANT_IID=$3 WANT_ROOT=$4 MIN_ROOT_MIB=$5
+FAILS=0
+ok()   { echo "PASS $1: $2"; }
+bad()  { echo "FAIL $1: $2"; FAILS=$((FAILS + 1)); }
+# check <name> <expected> <actual>
+check() { [[ "$3" == "$2" ]] && ok "$1" "$3" || bad "$1" "got '$3', want '$2'"; }
+
+# Boot finished and nothing failed. --wait blocks until startup jobs are done.
+state=$(timeout 300 systemctl is-system-running --wait 2>&1)
+check system-state running "$state"
+[[ "$state" == running ]] || systemctl --failed --no-legend | sed 's/^/  failed unit: /'
+
+# cloud-init finished without errors or warnings ("recoverable errors").
+ci=$(timeout 300 cloud-init status --wait --format json 2>/dev/null)
+ci_summary=$(python3 - "$ci" <<'EOF'
+import json, sys
+s = json.loads(sys.argv[1] or "{}")
+errs = s.get("errors") or []
+rec = {k: v for k, v in (s.get("recoverable_errors") or {}).items() if v}
+print("status=%s errors=%d recoverable=%s" % (s.get("status"), len(errs), json.dumps(rec, sort_keys=True)))
+EOF
+)
+check cloud-init "status=done errors=0 recoverable={}" "$ci_summary"
+
+check datasource aws "$(cloud-init query v1.cloud_name 2>&1)"
+check instance-id "$WANT_IID" "$(cloud-init query v1.instance_id 2>&1)"
+check region us-east-1 "$(cloud-init query v1.region 2>&1)"
+check hostname "$WANT_HOST" "$(hostname)"
+check kernel-flavour aws "$(uname -r | grep -o 'aws$')"
+check console-ttyS0 yes "$(grep -qw 'console=ttyS0,115200n8' /proc/cmdline && echo yes || echo no)"
+
+# Access and credentials.
+check sudo ok "$(sudo -n true 2>&1 && echo ok)"
+check password-ubuntu L "$(sudo -n passwd -S ubuntu | awk '{print $2}')"
+check password-root L "$(sudo -n passwd -S root | awk '{print $2}')"
+check sshd-password-auth no "$(sudo -n sshd -T 2>/dev/null | awk '$1 == "passwordauthentication" {print $2}')"
+n_keys=$(ls /etc/ssh/ssh_host_*_key.pub 2>/dev/null | wc -l)
+[[ $n_keys -ge 1 ]] && ok ssh-host-keys "$n_keys generated" || bad ssh-host-keys "none in /etc/ssh"
+check machine-id ok "$(grep -qE '^[0-9a-f]{32}$' /etc/machine-id && echo ok || cat /etc/machine-id)"
+
+# Root filesystem: by expected device, ext4, grown to the volume size by growpart.
+read -r src fstype size < <(findmnt -bno SOURCE,FSTYPE,SIZE /)
+check root-device "$WANT_ROOT" "$src"
+check root-fstype ext4 "$fstype"
+[[ $((size / 1048576)) -ge $MIN_ROOT_MIB ]] && ok root-grown "$((size / 1048576)) MiB" \
+  || bad root-grown "$((size / 1048576)) MiB < $MIN_ROOT_MIB MiB (growpart/resize2fs did not run?)"
+
+# Networking: cloud-init network config from IMDS, default route, DNS via resolved stub.
+check netplan present "$(ls /etc/netplan/50-cloud-init.yaml >/dev/null 2>&1 && echo present)"
+check default-route present "$(ip -4 route show default | grep -q . && echo present)"
+check resolv-conf /run/systemd/resolve/stub-resolv.conf "$(readlink -f /etc/resolv.conf)"
+check dns ok "$(getent ahosts archive.ubuntu.com >/dev/null && echo ok)"
+
+# Time sync (systemd-timesyncd) within 90 s.
+for _ in $(seq 90); do
+  [[ $(timedatectl show -p NTPSynchronized --value) == yes ]] && break; sleep 1
+done
+check ntp-synchronized yes "$(timedatectl show -p NTPSynchronized --value)"
+
+if [[ $BOOT == first ]]; then
+  # A normal server can update its package index (sources, keyring, DNS, HTTP all work).
+  out=$(sudo -n apt-get update -q 2>&1); rc=$?
+  if [[ $rc -eq 0 ]] && ! grep -qE '^(W|E|Err):' <<<"$out"; then ok apt-update ok
+  else bad apt-update "rc=$rc"; grep -E '^(W|E|Err):' <<<"$out" | sed 's/^/  /'; fi
+fi
+
+echo "INFO boot-id: $(cat /proc/sys/kernel/random/boot_id)"
+echo "INFO kernel: $(uname -r)"
+echo "INFO root: $src $((size / 1048576)) MiB, $(df -m --output=avail / | tail -1 | tr -d ' ') MiB free"
+echo "INFO journal errors this boot: $(sudo -n journalctl -b -p err --no-pager -q | wc -l)"
+sudo -n journalctl -b -p err --no-pager -q | sed 's/^/  /' | head -20
+[[ $FAILS -eq 0 ]] && echo "GUEST CHECKS PASSED ($BOOT boot)" || echo "GUEST CHECKS FAILED: $FAILS ($BOOT boot)"
+exit $(( FAILS > 0 ))

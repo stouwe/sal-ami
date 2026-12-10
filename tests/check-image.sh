@@ -1,0 +1,80 @@
+#!/bin/bash
+# Static checks on a built image, no boot: boot config, build leftovers, size budget.
+# The image is attached read-only. Every check runs; exits non-zero if any failed.
+# Usage: tests/check-image.sh <distro> <release> <arch>
+# Env:   MAX_USED_MIB (root fs used, default 600), MIN_FREE_MIB (root fs free, default 300)
+set -euo pipefail
+
+DISTRO=${1:?usage: $0 <distro> <release> <arch>}; RELEASE=${2:?}; ARCH=${3:?}
+[[ $EUID -eq 0 ]] || exec sudo MAX_USED_MIB="${MAX_USED_MIB:-}" MIN_FREE_MIB="${MIN_FREE_MIB:-}" "$0" "$@"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+IMG="$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH/image.raw"
+MAX_USED_MIB=${MAX_USED_MIB:-600}
+MIN_FREE_MIB=${MIN_FREE_MIB:-300}
+[[ -f "$IMG" ]] || { echo "missing $IMG; run build.sh first" >&2; exit 1; }
+case "$ARCH" in amd64) EFI_BIN=BOOTX64.EFI ;; arm64) EFI_BIN=BOOTAA64.EFI ;; *) exit 1 ;; esac
+
+MNT=$(mktemp -d); LOOP=
+cleanup() {
+  set +e
+  mountpoint -q "$MNT/boot/efi" && umount "$MNT/boot/efi"
+  mountpoint -q "$MNT" && umount "$MNT"
+  [[ -n "$LOOP" ]] && losetup -d "$LOOP"
+  rmdir "$MNT"
+}
+trap cleanup EXIT
+LOOP=$(losetup --find --show --read-only --partscan "$IMG")
+udevadm settle
+mount -o ro,noload "${LOOP}p2" "$MNT"          # noload: never replay the journal
+mount -o ro "${LOOP}p1" "$MNT/boot/efi"
+
+FAILS=0
+ok()  { echo "PASS $1: $2"; }
+bad() { echo "FAIL $1: $2"; FAILS=$((FAILS + 1)); }
+check() { [[ "$3" == "$2" ]] && ok "$1" "$3" || bad "$1" "got '$3', want '$2'"; }
+# none <name> <description> <find args...>: no file under the root matches
+none() {
+  local name=$1 what=$2; shift 2
+  local hits; hits=$(cd "$MNT" && find "$@" 2>/dev/null | head -5 || true)
+  [[ -z "$hits" ]] && ok "$name" "no $what" || bad "$name" "$what found: $(echo $hits)"
+}
+
+# --- disk and boot config ---------------------------------------------------
+check image-size 1073741824 "$(stat -c %s "$IMG")"
+check esp-type C12A7328-F81F-11D2-BA4B-00A0C93EC93B "$(sgdisk -i 1 "$LOOP" | awk '/Partition GUID code/ {print $4}')"
+ROOT_UUID=$(blkid -s UUID -o value "${LOOP}p2"); EFI_UUID=$(blkid -s UUID -o value "${LOOP}p1")
+check fstab-root "UUID=$ROOT_UUID" "$(awk '$2 == "/" {print $1}' "$MNT/etc/fstab")"
+check fstab-esp "UUID=$EFI_UUID" "$(awk '$2 == "/boot/efi" {print $1}' "$MNT/etc/fstab")"
+check grub-root-uuid ok "$(grep -q "root=UUID=$ROOT_UUID" "$MNT/boot/grub/grub.cfg" && echo ok)"
+check grub-no-devpath ok "$(grep -q 'root=/dev/' "$MNT/boot/grub/grub.cfg" && echo 'root=/dev/ present' || echo ok)"
+check grub-no-other-uuid ok "$(grep -o 'root=UUID=[^ ]*' "$MNT/boot/grub/grub.cfg" | grep -v "$ROOT_UUID" | head -1 || echo ok)"
+check efi-removable present "$([[ -f "$MNT/boot/efi/EFI/BOOT/$EFI_BIN" ]] && echo present)"
+check efi-grub-search ok "$(grep -q "search .*--fs-uuid --set=root $EFI_UUID" "$MNT/boot/efi/EFI/BOOT/grub.cfg" 2>/dev/null && echo ok)"
+check console-ttyS0 ok "$(grep -q 'console=ttyS0,115200n8' "$MNT/boot/grub/grub.cfg" && echo ok)"
+
+# --- security defaults and build leftovers ----------------------------------
+none ssh-host-keys "SSH host keys" etc/ssh -name 'ssh_host_*'
+check machine-id empty "$([[ -s "$MNT/etc/machine-id" ]] && echo set || echo empty)"
+none dbus-machine-id "dbus machine-id" var/lib/dbus -name machine-id
+pw=$(awk -F: '$2 != "*" && $2 !~ /^!/ {print $1}' "$MNT/etc/shadow" | xargs)
+[[ -z "$pw" ]] && ok passwords "all locked" || bad passwords "usable or empty password for: $pw"
+none authorized-keys "authorized_keys" root home -name 'authorized_keys*'
+none home-dirs "home directories" home -mindepth 1 -maxdepth 1
+none shell-history "shell history" root home -name '.*_history'
+none cloud-init-state "cloud-init instance state" var/lib/cloud -mindepth 1 -maxdepth 1 -name 'instance*'
+none logs "log files" var/log -type f
+none tmp "files in /tmp or /var/tmp" tmp var/tmp -mindepth 1
+none apt-cache "apt cache files" var/cache/apt -type f
+none apt-lists "apt lists" var/lib/apt/lists -type f ! -name lock
+none policy-rc "policy-rc.d" usr/sbin -name policy-rc.d
+check sshd-password-auth "PasswordAuthentication no" "$(cat "$MNT"/etc/ssh/sshd_config.d/*.conf 2>/dev/null | grep -m1 -i '^PasswordAuthentication')"
+
+# --- size budget ------------------------------------------------------------
+read -r used avail < <(df -m --output=used,avail "$MNT" | tail -1)
+[[ $used -le $MAX_USED_MIB ]] && ok root-used "$used MiB <= $MAX_USED_MIB MiB" \
+  || bad root-used "$used MiB > budget $MAX_USED_MIB MiB"
+[[ $avail -ge $MIN_FREE_MIB ]] && ok root-free "$avail MiB >= $MIN_FREE_MIB MiB" \
+  || bad root-free "$avail MiB < $MIN_FREE_MIB MiB needed for apt upgrade"
+
+[[ $FAILS -eq 0 ]] && echo "IMAGE CHECKS PASSED" || echo "IMAGE CHECKS FAILED: $FAILS"
+exit $(( FAILS > 0 ))

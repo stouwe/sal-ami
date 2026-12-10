@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
 """Minimal EC2 IMDSv2 shim for testing cloud-init's Ec2 datasource.
 
-Usage: imds.py <port-file> <user-data-file> <pubkey-file> <request-log>
+Usage: imds.py <port-file> <user-data-file> <pubkey-file> <request-log> <arch> <mac>
 Binds 127.0.0.1 on a free port (written to <port-file>). Token-gated like
 IMDSv2 with http_tokens=required: any non-token request without a valid
-X-aws-ec2-metadata-token gets 401.
+X-aws-ec2-metadata-token gets 401. Each request is logged as
+"<METHOD> <path> <status>" so the test can assert no client fell back to IMDSv1.
+<mac> must match the guest NIC so cloud-init's network config applies to it.
 """
 import json, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-port_file, ud_file, key_file, log_file = sys.argv[1:5]
+port_file, ud_file, key_file, log_file, arch, mac = sys.argv[1:7]
 USER_DATA = open(ud_file).read()
 PUBKEY = open(key_file).read().strip()
 TOKEN = "AQAEAFAKE-TOKEN-FOR-TESTS=="
 IID, AZ, REGION = "i-0123456789abcdef0", "us-east-1a", "us-east-1"
+ITYPE = {"amd64": "t3.micro", "arm64": "t4g.micro"}[arch]
+IP, CIDR = "10.0.0.1", "10.0.0.0/24"
+NIC = "network/interfaces/macs/%s/" % mac
 
 META = {
     "ami-id": "ami-00000000000000000",
@@ -23,15 +28,29 @@ META = {
     "instance-action": "none",
     "instance-id": IID,
     "instance-life-cycle": "on-demand",
-    "instance-type": "t3.micro",
+    "instance-type": ITYPE,
     "local-hostname": "ip-10-0-0-1.ec2.internal",
-    "local-ipv4": "10.0.0.1",
-    "mac": "02:00:00:00:00:01",
+    "local-ipv4": IP,
+    "mac": mac,
     "placement/availability-zone": AZ,
     "placement/region": REGION,
     "public-keys/0/openssh-key": PUBKEY,
     "reservation-id": "r-0123456789abcdef0",
     "security-groups": "default",
+    # Per-NIC metadata; without it cloud-init warns "Metadata 'network' key not valid".
+    NIC + "device-number": "0",
+    NIC + "interface-id": "eni-0123456789abcdef0",
+    NIC + "local-hostname": "ip-10-0-0-1.ec2.internal",
+    NIC + "local-ipv4s": IP,
+    NIC + "mac": mac,
+    NIC + "owner-id": "000000000000",
+    NIC + "security-group-ids": "sg-0123456789abcdef0",
+    NIC + "security-groups": "default",
+    NIC + "subnet-id": "subnet-0123456789abcdef0",
+    NIC + "subnet-ipv4-cidr-block": CIDR,
+    NIC + "vpc-id": "vpc-0123456789abcdef0",
+    NIC + "vpc-ipv4-cidr-block": CIDR,
+    NIC + "vpc-ipv4-cidr-blocks": CIDR,
 }
 # directory listings derived from META (IMDS format: one entry per line, dirs end in "/")
 def listing(prefix):
@@ -43,15 +62,18 @@ def listing(prefix):
     return "\n".join(sorted(names))
 
 DOC = json.dumps({"instanceId": IID, "region": REGION, "availabilityZone": AZ,
-                  "instanceType": "t3.micro", "imageId": META["ami-id"],
-                  "privateIp": "10.0.0.1", "accountId": "000000000000",
-                  "architecture": "x86_64", "version": "2017-09-30"})
+                  "instanceType": ITYPE, "imageId": META["ami-id"],
+                  "privateIp": IP, "accountId": "000000000000",
+                  "architecture": {"amd64": "x86_64", "arm64": "arm64"}[arch],
+                  "version": "2017-09-30"})
 
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    def log_message(self, fmt, *a):
+    def log_request(self, code="-", size="-"):
         with open(log_file, "a") as f:
-            f.write("%s %s\n" % (self.command, self.path))
+            f.write("%s %s %s\n" % (self.command, self.path, int(code)))
+    def log_message(self, fmt, *a):
+        pass
     def send(self, code, body="", ctype="text/plain"):
         b = body.encode()
         self.send_response(code)

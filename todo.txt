@@ -1,13 +1,13 @@
 Known gaps
 - Add zstd to packages (initramfs currently falls back to gzip).
-- Add lsb-release (cloud-init warns about missing lsb_release).
 - Split shared steps out of build.sh into lib/ (principle 6).
-- Emit manifest.json (snapshot timestamp, package versions, source commit,
-  image sha256, used bytes) and enforce a size budget (principles 2, 9).
+- manifest.json: add snapshot timestamp and package versions (principle 9).
+  The size budget is enforced by tests/check-image.sh (MAX_USED_MIB / MIN_FREE_MIB).
 - arm64 CI boot runs under TCG (no KVM on hosted arm runners): ~10 min job. Consider a faster check.
 - Run and verify the resolute release.
-- IMDS shim (tests/imds.py): serve network/interfaces/ metadata to silence
-  the cloud-init "Metadata 'network' key not valid" warning.
+- Time sync uses ntp.ubuntu.com; on EC2, Amazon Time Sync (169.254.169.123) works
+  without internet access. The boot test needs outbound NTP (UDP 123).
+- Boot test covers NVMe and virtio-blk, not Xen or ENA (EC2 test only).
 - Size reduction: kernel module pruning, intel-microcode, cloud-init's Python
   weight.
 - Publish stage (coldsnap, register-image), EC2 smoke tests, CI workflows.

@@ -1,75 +1,144 @@
 #!/bin/bash
-# Boot an image under QEMU/OVMF and wait for a cloud-init smoke marker on serial.
-# Disk is presented as NVMe (like Nitro). Image is never modified (snapshot=on).
+# Boot an image under QEMU/OVMF as a fake EC2 instance and smoke-test it over SSH.
+#
+#  - The image is never modified: the guest writes to a qcow2 overlay that is
+#    larger than the image, so growpart/resize2fs on first boot is exercised.
+#  - SMBIOS says "Amazon EC2" and tests/imds.py serves IMDSv2 at 169.254.169.254.
+#  - First boot: tests/guest-checks.sh runs over SSH (cloud-init, systemd, DNS,
+#    time sync, apt, credentials, root growth, ...).
+#  - Then the guest reboots; the second boot must come up with the same SSH host
+#    keys and pass the checks again. Finally it is powered off.
+#
 # Usage: tests/boot.sh <distro> <release> <arch>
+# Env:   DISK=nvme|virtio (root disk bus, default nvme), DISK_SIZE (overlay size, default 4G),
+#        TIMEOUT (seconds per boot, default 300), KEEP_LOG (copy serial log here)
 set -euo pipefail
 
 DISTRO=${1:?usage: $0 <distro> <release> <arch>}; RELEASE=${2:?}; ARCH=${3:?}
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT="$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH"
-IMG="$OUT/image.raw"
-TIMEOUT=${TIMEOUT:-240}
+IMG="$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH/image.raw"
+DISK=${DISK:-nvme}
+DISK_SIZE=${DISK_SIZE:-4G}
+TIMEOUT=${TIMEOUT:-300}
+HOSTNAME_WANT=smoke-host
+IID=i-0123456789abcdef0
+MAC=02:00:00:00:00:01
 [[ -f "$IMG" ]] || { echo "missing $IMG; run build.sh first" >&2; exit 1; }
 
 case "$ARCH" in
   amd64) QEMU=(qemu-system-x86_64 -machine q35)
-         FW_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd; FW_VARS=/usr/share/OVMF/OVMF_VARS_4M.fd ;;
-  arm64) QEMU=(qemu-system-aarch64 -machine virt -cpu max)
-         FW_CODE=/usr/share/AAVMF/AAVMF_CODE.fd;  FW_VARS=/usr/share/AAVMF/AAVMF_VARS.fd ;;
+         FW_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd; FW_VARS=/usr/share/OVMF/OVMF_VARS_4M.fd
+         HOST_ARCH=x86_64 ;;
+  arm64) QEMU=(qemu-system-aarch64 -machine virt)
+         FW_CODE=/usr/share/AAVMF/AAVMF_CODE.fd;  FW_VARS=/usr/share/AAVMF/AAVMF_VARS.fd
+         HOST_ARCH=aarch64 ;;
+  *) echo "unsupported arch: $ARCH" >&2; exit 1 ;;
 esac
-[[ -w /dev/kvm && "$(uname -m)" == "$([[ $ARCH == amd64 ]] && echo x86_64 || echo aarch64)" ]] \
-  && ACCEL=(-enable-kvm -cpu host) || ACCEL=(-cpu max)
+case "$DISK" in
+  nvme)   DISK_DEV=(-device nvme,drive=root,serial=sal-root,bootindex=0); ROOT_DEV=/dev/nvme0n1p2 ;;
+  virtio) DISK_DEV=(-device virtio-blk-pci,drive=root,bootindex=0);      ROOT_DEV=/dev/vda2 ;;
+  *) echo "unsupported DISK: $DISK" >&2; exit 1 ;;
+esac
+if [[ -w /dev/kvm && "$(uname -m)" == "$HOST_ARCH" ]]; then ACCEL=(-enable-kvm -cpu host)
+else ACCEL=(-cpu max); echo "note: no KVM, using TCG (slow)"; fi
 
-WORK=$(mktemp -d); QPID=; IPID=; trap 'rm -rf "$WORK"' EXIT
+WORK=$(mktemp -d); QPID=; IPID=
+cleanup() {
+  set +e
+  if [[ -n "${KEEP_LOG:-}" ]]; then cat "$WORK"/firmware.log "$WORK"/serial.log > "$KEEP_LOG" 2>/dev/null; fi
+  if [[ -n "$QPID" ]]; then kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null; fi
+  if [[ -n "$IPID" ]]; then kill "$IPID" 2>/dev/null; fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+fail() {
+  echo "BOOT TEST FAILED: $*" >&2
+  [[ -s "$WORK/serial.log" ]] || { echo "--- firmware log tail ---" >&2; tail -n 30 "$WORK/firmware.log" >&2 2>/dev/null; }
+  echo "--- serial log tail ---" >&2; tail -n 60 "$WORK/serial.log" >&2 2>/dev/null || true
+  exit 1
+}
+
 cp "$FW_VARS" "$WORK/vars.fd"
+qemu-img create -q -f qcow2 -F raw -b "$IMG" "$WORK/disk.qcow2" "$DISK_SIZE"
+# Root must end up >90% of the overlay (the image itself is 1 GiB): proves growpart + resize2fs ran.
+MIN_ROOT_MIB=$(( $(qemu-img info --output=json "$WORK/disk.qcow2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["virtual-size"])') / 1048576 * 9 / 10 ))
 
 # EC2 IMDSv2 shim: guest reaches 169.254.169.254:80 via slirp guestfwd -> local python server.
 ssh-keygen -q -t ed25519 -N '' -f "$WORK/key" -C smoke
-cat > "$WORK/user-data" <<'EOT'
+cat > "$WORK/user-data" <<EOT
 #cloud-config
-hostname: smoke-host
-runcmd:
-  - |
-    {
-      echo "SMOKE: kernel=$(uname -r)"
-      echo "SMOKE: root=$(findmnt -no SOURCE,SIZE /)"
-      echo "SMOKE: datasource=$(cloud-init query v1.cloud_name 2>&1)"
-      echo "SMOKE: instance-id=$(cloud-init query instance_id 2>&1)"
-      echo "SMOKE: hostname=$(hostname)"
-      echo "SMOKE: ssh-key=$(grep -c smoke /home/ubuntu/.ssh/authorized_keys 2>&1)"
-      echo "SMOKE: failed-units=$(systemctl --failed --no-legend | wc -l)"
-      echo "SMOKE: resolved=$(systemctl is-active systemd-resolved)"
-      echo "SMOKE_OK"
-    } > /run/smoke.txt
-    for t in ttyS0 ttyAMA0; do cat /run/smoke.txt > /dev/$t 2>/dev/null || true; done
-power_state: {mode: poweroff, timeout: 5}
+hostname: $HOSTNAME_WANT
 EOT
-python3 "$ROOT_DIR/tests/imds.py" "$WORK/port" "$WORK/user-data" "$WORK/key.pub" "$WORK/imds.log" &
+python3 "$ROOT_DIR/tests/imds.py" "$WORK/port" "$WORK/user-data" "$WORK/key.pub" "$WORK/imds.log" "$ARCH" "$MAC" &
 IPID=$!
-trap 'kill $QPID $IPID 2>/dev/null || true; rm -rf "$WORK"' EXIT
-while [[ ! -s "$WORK/port" ]]; do sleep 0.1; done
+for ((i=0; i<100; i++)); do
+  [[ -s "$WORK/port" ]] && break
+  kill -0 "$IPID" 2>/dev/null || fail "IMDS shim exited"
+  sleep 0.1
+done
+[[ -s "$WORK/port" ]] || fail "IMDS shim did not start"
 IMDS_PORT=$(cat "$WORK/port")
+SSH_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 
-"${QEMU[@]}" "${ACCEL[@]}" -m 1024 -smp 2 -nographic -serial "file:$WORK/serial.log" -monitor none \
+# The kernel console must be ttyS0 (a 16550), as on EC2 (Nitro and Graviton). QEMU's arm64
+# "virt" board only has a PL011 (ttyAMA0, firmware/GRUB output here), so add a PCI 16550.
+case "$ARCH" in
+  amd64) SERIAL=(-serial "file:$WORK/serial.log") ;;
+  arm64) SERIAL=(-serial "file:$WORK/firmware.log"
+                 -chardev "file,id=ttyS0,path=$WORK/serial.log" -device pci-serial,chardev=ttyS0) ;;
+esac
+
+"${QEMU[@]}" "${ACCEL[@]}" -m 1024 -smp 2 -nographic "${SERIAL[@]}" -monitor none \
   -drive if=pflash,format=raw,readonly=on,file="$FW_CODE" \
   -drive if=pflash,format=raw,file="$WORK/vars.fd" \
-  -drive if=none,id=root,format=raw,file="$IMG",snapshot=on -device nvme,drive=root,serial=sal-root,bootindex=0 \
+  -drive if=none,id=root,format=qcow2,file="$WORK/disk.qcow2" "${DISK_DEV[@]}" \
   -smbios "type=1,manufacturer=Amazon EC2,product=t3.micro,uuid=ec2e1916-9099-7caf-fd21-012345abcdef,serial=ec2e1916-9099-7caf-fd21-012345abcdef" \
-  -netdev "user,id=n0,net=169.254.169.0/24,guestfwd=tcp:169.254.169.254:80-tcp:127.0.0.1:$IMDS_PORT" \
-  -device virtio-net-pci,netdev=n0,romfile= &
+  -netdev "user,id=n0,net=169.254.169.0/24,guestfwd=tcp:169.254.169.254:80-tcp:127.0.0.1:$IMDS_PORT,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
+  -device virtio-net-pci,netdev=n0,mac=$MAC,romfile= &
 QPID=$!
 
-for ((i=0; i<TIMEOUT; i++)); do
-  if grep -q '^SMOKE_OK' "$WORK/serial.log" 2>/dev/null; then
-    [[ -n "${KEEP_LOG:-}" ]] && cp "$WORK/serial.log" "$KEEP_LOG"
-    grep -a '^SMOKE' "$WORK/serial.log"
-    echo "--- IMDS requests ---"; sort "$WORK/imds.log" | uniq -c
-    grep -aq 'SMOKE: datasource=aws' "$WORK/serial.log" && grep -aq 'SMOKE: ssh-key=1' "$WORK/serial.log" \
-      || { echo "BOOT OK but cloud-init did not use the EC2 datasource / apply keys" >&2; exit 1; }
-    echo "BOOT TEST PASSED (${i}s)"; exit 0
-  fi
-  kill -0 $QPID 2>/dev/null || break
-  sleep 1
-done
-[[ -n "${KEEP_LOG:-}" ]] && cp "$WORK/serial.log" "$KEEP_LOG"
-echo "BOOT TEST FAILED; serial log tail:" >&2; tail -n 60 "$WORK/serial.log" >&2; exit 1
+# First boot: accept and pin the host key; later connections require the same key.
+SSH_OPTS=(-i "$WORK/key" -p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=30 -o LogLevel=ERROR
+          -o UserKnownHostsFile="$WORK/known_hosts" -o StrictHostKeyChecking=accept-new)
+gssh() { ssh "${SSH_OPTS[@]}" ubuntu@127.0.0.1 "$@"; }
+
+# wait_boot <previous boot id or ""> -> prints the new boot id
+wait_boot() {
+  local id start=$SECONDS
+  while (( SECONDS - start < TIMEOUT )); do
+    kill -0 "$QPID" 2>/dev/null || fail "QEMU exited before SSH came up"
+    if id=$(gssh cat /proc/sys/kernel/random/boot_id 2>"$WORK/ssh.err") && [[ -n "$id" && "$id" != "$1" ]]; then
+      echo "$id"; return 0
+    fi
+    grep -q 'REMOTE HOST IDENTIFICATION HAS CHANGED' "$WORK/ssh.err" && fail "SSH host key changed across reboot"
+    sleep 2
+  done
+  fail "no SSH login within ${TIMEOUT}s (last error: $(tail -1 "$WORK/ssh.err"))"
+}
+
+guest_checks() {  # guest_checks <first|second>
+  gssh bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$MIN_ROOT_MIB" \
+    < "$ROOT_DIR/tests/guest-checks.sh" || fail "guest checks failed on $1 boot"
+}
+
+T0=$SECONDS
+BOOT1=$(wait_boot "")
+echo "=== first boot: SSH up after $((SECONDS - T0))s ($DISK root disk) ==="
+guest_checks first
+
+T0=$SECONDS
+gssh sudo -n systemctl reboot || true
+BOOT2=$(wait_boot "$BOOT1")
+echo "=== second boot: SSH up after $((SECONDS - T0))s, host key unchanged ==="
+guest_checks second
+
+gssh sudo -n systemctl poweroff || true
+for ((i=0; i<60; i++)); do kill -0 "$QPID" 2>/dev/null || break; sleep 1; done
+kill -0 "$QPID" 2>/dev/null && fail "guest did not power off within 60s"
+wait "$QPID" || true; QPID=
+
+# Host-side checks.
+echo "--- IMDS requests ---"; sort "$WORK/imds.log" | uniq -c
+grep -q ' 401$' "$WORK/imds.log" && fail "a client queried IMDS without a token (IMDSv1 fallback)"
+grep -aq 'Linux version' "$WORK/serial.log" || fail "no kernel output on the serial console"
+echo "BOOT TEST PASSED ($ARCH, $DISK, boots $BOOT1 -> $BOOT2)"
