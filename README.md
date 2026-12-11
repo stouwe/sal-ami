@@ -70,7 +70,11 @@ The policy only lets the role create snapshots and AMIs tagged with the script's
 delete or deregister only `candidate` resources. It can't tag existing resources, so it can't relabel
 and delete other snapshots in the account, and it can't mark anything as tested. The trust policy also
 pins the immutable repository id and the `build.yml` workflow (AWS STS's GitHub claim condition keys).
-Promotion is a separate, `main`-only role (see principle 4 in doc/project_principles.md). If the account has EBS encryption by default
+Every create also requires `sal-ami:git-ref` to equal the `ref` claim of the run's OIDC token, so a PR build
+can't pose as a `main` build. That uses IAM Trusted Identity Propagation: the account's GitHub OIDC provider
+must carry [publish/iam/oidc-context-provider.json](publish/iam/oidc-context-provider.json), e.g.
+`aws iam update-open-id-connect-provider --open-id-connect-provider-arn <arn> --context-provider file://publish/iam/oidc-context-provider.json`
+(AWS CLI 2.43 or later). Promotion requires a `main` run (principle 4 in doc/project_principles.md). If the account has EBS encryption by default
 on, snapshots and AMIs come out encrypted (with a customer-managed key, the role also needs KMS
 permissions on it), and AMIs encrypted with the AWS-managed key can't be shared or made public.
 

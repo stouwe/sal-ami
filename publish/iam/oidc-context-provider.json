@@ -1,0 +1,15 @@
+{
+  "SubjectSourceKey": "sub",
+  "SubjectTypeValue": "workload",
+  "KeyDefinitionList": [
+    {
+      "SourceKey": "ref"
+    },
+    {
+      "SourceKey": "event_name"
+    },
+    {
+      "SourceKey": "job_workflow_ref"
+    }
+  ]
+}

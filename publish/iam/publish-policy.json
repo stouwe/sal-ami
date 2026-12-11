@@ -8,7 +8,8 @@
       "Resource": "arn:aws:ec2:*::snapshot/*",
       "Condition": {
         "StringEquals": {
-          "aws:RequestTag/sal-ami:status": "candidate"
+          "aws:RequestTag/sal-ami:status": "candidate",
+          "aws:RequestTag/sal-ami:git-ref": "${aws:TransactionContext/IdentityProvider/ref}"
         },
         "ForAllValues:StringEquals": {
           "aws:TagKeys": [
@@ -45,8 +46,8 @@
       "Resource": "arn:aws:ec2:*::snapshot/*",
       "Condition": {
         "StringEquals": {
-          "ec2:CreateAction": "StartSnapshot",
-          "aws:RequestTag/sal-ami:status": "candidate"
+          "aws:RequestTag/sal-ami:status": "candidate",
+          "aws:RequestTag/sal-ami:git-ref": "${aws:TransactionContext/IdentityProvider/ref}"
         },
         "ForAllValues:StringEquals": {
           "aws:TagKeys": [
@@ -59,6 +60,9 @@
             "sal-ami:git-ref",
             "sal-ami:status"
           ]
+        },
+        "Null": {
+          "aws:ResourceTag/sal-ami:status": "true"
         }
       }
     },
@@ -69,7 +73,8 @@
       "Resource": "arn:aws:ec2:*::image/*",
       "Condition": {
         "StringEquals": {
-          "aws:RequestTag/sal-ami:status": "candidate"
+          "aws:RequestTag/sal-ami:status": "candidate",
+          "aws:RequestTag/sal-ami:git-ref": "${aws:TransactionContext/IdentityProvider/ref}"
         },
         "ForAllValues:StringEquals": {
           "aws:TagKeys": [
@@ -104,7 +109,8 @@
       "Condition": {
         "StringEquals": {
           "ec2:CreateAction": "RegisterImage",
-          "aws:RequestTag/sal-ami:status": "candidate"
+          "aws:RequestTag/sal-ami:status": "candidate",
+          "aws:RequestTag/sal-ami:git-ref": "${aws:TransactionContext/IdentityProvider/ref}"
         },
         "ForAllValues:StringEquals": {
           "aws:TagKeys": [
