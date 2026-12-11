@@ -18,7 +18,20 @@
       "Resource": "arn:aws:ec2:*::snapshot/*",
       "Condition": {
         "StringEquals": {
-          "ec2:CreateAction": "StartSnapshot"
+          "ec2:CreateAction": "StartSnapshot",
+          "aws:RequestTag/sal-ami:status": "candidate"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "Name",
+            "sal-ami:distro",
+            "sal-ami:release",
+            "sal-ami:arch",
+            "sal-ami:source-commit",
+            "sal-ami:image-sha256",
+            "sal-ami:git-ref",
+            "sal-ami:status"
+          ]
         }
       }
     },
@@ -46,7 +59,20 @@
       "Resource": "arn:aws:ec2:*::image/*",
       "Condition": {
         "StringEquals": {
-          "ec2:CreateAction": "RegisterImage"
+          "ec2:CreateAction": "RegisterImage",
+          "aws:RequestTag/sal-ami:status": "candidate"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "Name",
+            "sal-ami:distro",
+            "sal-ami:release",
+            "sal-ami:arch",
+            "sal-ami:source-commit",
+            "sal-ami:image-sha256",
+            "sal-ami:git-ref",
+            "sal-ami:status"
+          ]
         }
       }
     },

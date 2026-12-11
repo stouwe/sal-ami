@@ -62,9 +62,10 @@ variables (Settings → Secrets and variables → Actions → Variables); withou
   a branch here can change the workflow in a PR and use the role;
 - `AWS_REGION`: the region to publish to.
 
-The policy only lets the role tag snapshots while creating them, register AMIs from its own
-`candidate`-tagged snapshots, and delete or deregister `candidate`-tagged resources, so it can't
-tag and then delete other snapshots in the account. If the account has EBS encryption by default
+The policy only lets the role tag snapshots and AMIs while creating them, with the script's tag keys
+and `sal-ami:status=candidate`. It can register AMIs only from its own `candidate`-tagged snapshots,
+and delete or deregister only `candidate`-tagged resources. So it can't tag and then delete other
+snapshots in the account, and it can't mark anything as tested. If the account has EBS encryption by default
 on, snapshots and AMIs come out encrypted (with a customer-managed key, the role also needs KMS
 permissions on it), and AMIs encrypted with the AWS-managed key can't be shared or made public.
 

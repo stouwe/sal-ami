@@ -37,6 +37,7 @@ echo "Verifying image checksum"
 # Deterministic, sortable name: one AMI per image (AMI names can't contain ':').
 NAME="sal-ami-$DISTRO-$RELEASE-$ARCH-$(date -u -d "$BUILT_AT" +%Y%m%d-%H%M%S)-${SHA:0:12}"
 DESC="sal-ami $DISTRO $RELEASE $ARCH, commit ${COMMIT:0:12}"
+# Keep the keys in sync with aws:TagKeys in publish/iam/publish-policy.json.
 TAGS=(
   "Name=$NAME"
   "sal-ami:distro=$DISTRO"
