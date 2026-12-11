@@ -63,7 +63,7 @@
           ]
         },
         "Null": {
-          "aws:ResourceTag/sal-ami:status": "true"
+          "ec2:ParentVolume": "true"
         }
       }
     },

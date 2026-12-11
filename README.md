@@ -67,8 +67,10 @@ variables (Settings → Secrets and variables → Actions → Variables); withou
 
 The policy only lets the role create snapshots and AMIs tagged with the script's tag keys and
 `sal-ami:status=candidate`, write blocks only to such snapshots, register AMIs only from them, and
-delete or deregister only `candidate` resources. It can't tag existing resources, so it can't relabel
-and delete other snapshots in the account, and it can't mark anything as tested. The trust policy also
+delete or deregister only `candidate` resources. It can't tag existing resources (AMI tags need
+`ec2:CreateAction=RegisterImage`; snapshot tags need `ec2:ParentVolume` to be absent, which holds only while
+`StartSnapshot` creates the snapshot), so it can't relabel and delete other snapshots in the account, and it
+can't mark anything as tested. The trust policy also
 pins the immutable repository id and the `build.yml` workflow (AWS STS's GitHub claim condition keys).
 Every create also requires `sal-ami:git-ref` to equal the `ref` claim of the run's OIDC token, so a PR build
 can't pose as a `main` build, and block writes, registration and deletes require the resource's `git-ref`
