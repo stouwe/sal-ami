@@ -119,7 +119,9 @@ and Graviton without emulation.
   this run's instances on exit, failure and cancellation, found by that tag even if the launch response never
   arrived. A workflow step does the same if the runner killed the script first
   ([tests/ec2-smoke-cleanup.sh](tests/ec2-smoke-cleanup.sh)). When the launch outcome is unknown, both keep
-  looking for about 35 s, since EC2 may not list a just-launched instance yet. As a last resort, the instance powers
+  looking for about 35 s, since EC2 may not list a just-launched instance yet. If the runner died before
+  any of that, an hourly scheduled run on `main` terminates smoke-test instances older than 90 minutes
+  ([tests/ec2-smoke-sweep.sh](tests/ec2-smoke-sweep.sh)). As a last resort, the instance powers
   itself off (and so terminates) 45 minutes after boot.
 - **Result.** Passed: the AMI is tagged `sal-ami:smoke-test=passed`. Checks failed: tagged `failed`, then
   deregistered and its snapshot deleted (principle 8). The test couldn't run (no capacity, SSH never came up,
@@ -139,7 +141,8 @@ One-time setup in the account (all free):
    `INSTANCE_CONNECT_ENDPOINT_ID`) and the same trust policy as the publish role
    ([publish/iam/trust-policy.json](publish/iam/trust-policy.json)). A PR can change the workflow, so the
    policy itself enforces the network: launches only into that VPC, with `AssociatePublicIpAddress=false`
-   set explicitly, and SSH tunnels only through that endpoint (port 22).
+   set explicitly, and SSH tunnels only through that endpoint (port 22). It also caps what a launch can
+   cost: instance types up to `*.large`, root volumes up to 8 GiB.
    It can launch only candidate AMIs published from the run's own git ref (TIP `ref` claim), tag instances
    and volumes `sal-ami:role=smoke-test`, terminate and read the console of only those, set only the
    `sal-ami:smoke-test` tag on its own candidates, and deregister/delete only those. A PR can change the

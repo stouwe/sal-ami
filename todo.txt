@@ -10,10 +10,6 @@ Known gaps
   hostname show "runnervmhf5zu", "ip-10-0-136-243"). Principle 7: nothing from the build host leaks in.
 - arm64 GRUB prints "serial port `com0' isn't found" / "terminal `serial' isn't found": the grub.cfg
   serial commands are x86-only; boot continues, but the arm64 config should not emit them.
-- Smoke-test instances have no cleanup owner outside the runner and the guest: if the runner dies and the
-  guest never reaches its runcmd timer, the instance runs until someone notices. Add a scheduled sweep that
-  terminates instances tagged sal-ami:role=smoke-test older than ~1 h (needs its own permission; its TIP ref
-  is main, event schedule).
 - Promotion: from main only, pick AMIs tagged sal-ami:smoke-test=passed (re-check the tag's git-ref is main),
   set sal-ami:status, update an SSM "latest" parameter. Separate role.
 - Candidate AMIs and snapshots from main accumulate (one pair per arch per push); add a retention

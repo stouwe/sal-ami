@@ -9,6 +9,9 @@ on:
   pull_request_target:
     types: [closed]
   workflow_dispatch:
+  # Only for sweep-smoke-instances (no build): terminates smoke-test instances nothing else did.
+  schedule:
+    - cron: "23 * * * *"
 
 permissions:
   contents: read
@@ -27,7 +30,7 @@ env:
 jobs:
   build-and-boot:
     name: ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
-    if: github.event_name != 'pull_request_target'
+    if: github.event_name != 'pull_request_target' && github.event_name != 'schedule'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -243,6 +246,28 @@ jobs:
             ${{ env.OUT }}/smoke-test.json
             ${{ env.OUT }}/console.log
           if-no-files-found: ignore
+
+  # Backstop for smoke-test instances whose runner died before any cleanup ran and whose guest never
+  # reached its deadline timer. Runs from main on a schedule; IAM lets only such a run terminate
+  # smoke-test instances of any ref (tests/ec2-smoke-sweep.sh).
+  sweep-smoke-instances:
+    name: sweep expired smoke-test instances
+    if: github.event_name == 'schedule' && vars.SMOKE_TEST_ROLE_ARN != '' && vars.AWS_REGION != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.SMOKE_TEST_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Terminate smoke-test instances older than 90 minutes
+        run: tests/ec2-smoke-sweep.sh
 
   # PR candidates only serve the EC2 smoke test; main builds and publishes its own image.
   # When a PR is closed or merged, remove the AMIs and snapshots published from it.

@@ -1,0 +1,25 @@
+#!/bin/bash
+# Backstop for smoke-test instances nothing else terminated: terminate every instance tagged
+# sal-ami:role=smoke-test that was launched more than MAX_AGE_MIN minutes ago, whatever its run or ref.
+# The smoke job, its exit trap and its workflow cleanup step need the runner; the guest's deadline
+# timer needs cloud-init to get to runcmd. This needs neither: CI runs it on a schedule from main.
+# Usage: tests/ec2-smoke-sweep.sh      Env: AWS_REGION, MAX_AGE_MIN (default 90: above the smoke job's
+# 40-minute timeout, so it never races a running test).
+set -uo pipefail
+
+MAX_AGE_MIN=${MAX_AGE_MIN:-90}
+: "${AWS_REGION:?set AWS_REGION}"
+export AWS_PAGER=""
+cutoff=$(date -u -d "-$MAX_AGE_MIN min" +%FT%T+00:00)   # the format of LaunchTime
+
+# LaunchTime is ISO 8601 UTC, so string comparison orders it.
+ids=$(aws ec2 describe-instances --output text \
+  --filters "Name=tag:sal-ami:role,Values=smoke-test" "Name=instance-state-name,Values=pending,running,stopping,stopped" \
+  --query "Reservations[].Instances[?LaunchTime<'$cutoff'].InstanceId[]") || { echo "could not list instances" >&2; exit 1; }
+rc=0
+for id in $ids; do
+  echo "Terminating $id (launched before $cutoff)"
+  aws ec2 terminate-instances --instance-ids "$id" --output text --query 'TerminatingInstances[0].CurrentState.Name' || rc=1
+done
+[[ -n "$ids" ]] || echo "No smoke-test instances older than $MAX_AGE_MIN minutes"
+exit $rc
