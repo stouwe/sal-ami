@@ -117,7 +117,9 @@ and Graviton without emulation.
   gateway, aren't accepted), so a missing internet path can't fail (and delete) a good image.
 - **Always terminated.** Every instance is tagged with the run's `sal-ami:smoke-run` id. The script terminates
   this run's instances on exit, failure and cancellation, found by that tag even if the launch response never
-  arrived. A workflow step does the same if the runner killed the script first. As a last resort, the instance powers
+  arrived. A workflow step does the same if the runner killed the script first
+  ([tests/ec2-smoke-cleanup.sh](tests/ec2-smoke-cleanup.sh)). When the launch outcome is unknown, both keep
+  looking for about 35 s, since EC2 may not list a just-launched instance yet. As a last resort, the instance powers
   itself off (and so terminates) 45 minutes after boot.
 - **Result.** Passed: the AMI is tagged `sal-ami:smoke-test=passed`. Checks failed: tagged `failed`, then
   deregistered and its snapshot deleted (principle 8). The test couldn't run (no capacity, SSH never came up,
