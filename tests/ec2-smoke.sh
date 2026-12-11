@@ -1,0 +1,317 @@
+#!/bin/bash
+# EC2 smoke test: launch a candidate AMI on the cheapest Spot instance that can run it, on a private
+# address only, and run tests/guest-checks.sh over SSH through an EC2 Instance Connect Endpoint.
+#
+#  - No public IPv4 address (no public IPv4 charge). SSH goes through an EC2 Instance Connect
+#    Endpoint (free) in the subnet's VPC. The guest still needs outbound internet for DNS, NTP and
+#    apt: an IPv6 egress-only internet gateway is free, a NAT gateway works too. If the subnet has
+#    an IPv6 CIDR, the instance gets an IPv6 address. It refuses to start if a subnet has no such
+#    route, so a network gap can't fail (and delete) a good image.
+#  - Instance type: every current Nitro type of the AMI's architecture that boots UEFI, supports Spot
+#    and has MIN_MEMORY_MIB..MAX_MEMORY_MIB of memory (or INSTANCE_TYPES), ordered by the current
+#    Spot price in the given subnets' AZs. The cheapest that launches wins; after MAX_ATTEMPTS Spot
+#    failures (e.g. no capacity) it falls back to On-Demand, unless ON_DEMAND_FALLBACK=0.
+#  - The root volume is VOLUME_SIZE GiB, larger than the image, so the root fs must grow on first boot.
+#  - First boot: guest checks. Then the guest reboots, must come back with the same SSH host keys
+#    and pass the checks again.
+#  - The instance is always terminated: on exit, on failure and on INT/TERM. As a backstop, it
+#    powers itself off (and so terminates) LIFETIME_MIN minutes after each boot (enabled late in
+#    the first boot).
+#
+# Result, as a tag on the AMI (sal-ami:status is left alone; only promotion changes it):
+#  - checks pass:  sal-ami:smoke-test=passed
+#  - checks fail:  sal-ami:smoke-test=failed, then the AMI is deregistered and its snapshot deleted
+#                  (principle 8; KEEP_FAILED=1 keeps them for debugging). Exit 1.
+#  - the test couldn't run (no instance launched, SSH never came up, Spot interruption): no tag,
+#    nothing deleted, exit 2. Such a failure may be the environment (subnet, security group,
+#    endpoint), not the image, and must not delete it. The AMI stays untested.
+#
+# Usage: tests/ec2-smoke.sh <distro> <release> <arch>
+# Input:  out/<distro>-<release>-<arch>/ami.json   (from publish/publish.sh)
+# Output: out/<distro>-<release>-<arch>/{smoke-test.json,console.log}
+# Env:    AWS_REGION, SUBNET_IDS (one or more, space- or comma-separated; more AZs = more Spot
+#         choices), SECURITY_GROUP_IDS (must allow SSH from the Instance Connect Endpoint),
+#         optional: INSTANCE_CONNECT_ENDPOINT_ID (default: the CLI finds the VPC's endpoint),
+#         INSTANCE_TYPES, MIN_MEMORY_MIB (512), MAX_MEMORY_MIB (4096), MAX_ATTEMPTS (5),
+#         ON_DEMAND_FALLBACK (1), VOLUME_SIZE (4), TIMEOUT (seconds per boot, 600),
+#         LIFETIME_MIN (45), KEEP_FAILED (0), INSTANCE_ID_FILE (instance id written here at launch).
+set -euo pipefail
+
+DISTRO=${1:?usage: $0 <distro> <release> <arch>}; RELEASE=${2:?}; ARCH=${3:?}
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OUT="$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH"
+: "${AWS_REGION:?set AWS_REGION}"
+: "${SUBNET_IDS:?set SUBNET_IDS}"
+: "${SECURITY_GROUP_IDS:?set SECURITY_GROUP_IDS}"
+INSTANCE_TYPES=${INSTANCE_TYPES:-}
+MIN_MEMORY_MIB=${MIN_MEMORY_MIB:-512}
+MAX_MEMORY_MIB=${MAX_MEMORY_MIB:-4096}
+MAX_ATTEMPTS=${MAX_ATTEMPTS:-5}
+ON_DEMAND_FALLBACK=${ON_DEMAND_FALLBACK:-1}
+VOLUME_SIZE=${VOLUME_SIZE:-4}
+TIMEOUT=${TIMEOUT:-600}
+LIFETIME_MIN=${LIFETIME_MIN:-45}
+KEEP_FAILED=${KEEP_FAILED:-0}
+GIT_REF=${GITHUB_REF:-local}
+HOSTNAME_WANT=sal-ami-smoke
+ROOT_DEV=/dev/nvme0n1p2      # EBS volumes are NVMe devices on Nitro
+export AWS_PAGER=""
+
+die()  { echo "$*" >&2; exit 2; }   # the test couldn't run; see the header
+[[ -f "$OUT/ami.json" ]] || die "missing $OUT/ami.json; run publish/publish.sh first"
+AMI=$(jq -er .image_id "$OUT/ami.json")
+SNAP=$(jq -er .snapshot_id "$OUT/ami.json")
+[[ $(jq -er .region "$OUT/ami.json") == "$AWS_REGION" ]] || die "$AMI is not in AWS_REGION=$AWS_REGION"
+case "$ARCH" in
+  amd64) EC2_ARCH=x86_64 ;;
+  arm64) EC2_ARCH=arm64 ;;
+  *) die "unsupported arch: $ARCH" ;;
+esac
+read -ra SUBNETS <<<"${SUBNET_IDS//,/ }"
+read -ra SGS <<<"${SECURITY_GROUP_IDS//,/ }"
+
+# Only candidates published from this ref (the IAM policy enforces the same).
+read -r IMG_STATE IMG_ARCH IMG_STATUS IMG_REF < <(aws ec2 describe-images --image-ids "$AMI" --output text \
+  --query "Images[0].[State,Architecture,Tags[?Key=='sal-ami:status'].Value|[0],Tags[?Key=='sal-ami:git-ref'].Value|[0]]")
+[[ "$IMG_STATE" == available ]] || die "$AMI is $IMG_STATE, not available"
+[[ "$IMG_ARCH" == "$EC2_ARCH" ]] || die "$AMI is $IMG_ARCH, not $EC2_ARCH"
+[[ "$IMG_STATUS" == candidate ]] || die "$AMI has sal-ami:status=$IMG_STATUS, not candidate"
+[[ "$IMG_REF" == "$GIT_REF" ]] || die "$AMI was published from $IMG_REF, not $GIT_REF"
+
+WORK=$(mktemp -d); IID=; DONE=; T_START=$SECONDS
+cleanup() {
+  local rc=$?
+  [[ -n "$DONE" ]] && return
+  DONE=1                           # run once (EXIT fires again after a signal trap exits)
+  set +e
+  if [[ -n "$IID" ]]; then
+    echo "Terminating $IID" >&2
+    aws ec2 terminate-instances --instance-ids "$IID" --output text --query 'TerminatingInstances[0].CurrentState.Name' >&2
+  fi
+  rm -rf "$WORK"
+  return $rc
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# --- Pick the cheapest Spot offer -------------------------------------------------------------
+
+declare -A SUBNET_AZ SUBNET_V6
+while read -r s az vpc v6; do
+  SUBNET_AZ[$s]=$az; SUBNET_V6[$s]=$v6
+  # The guest checks need outbound internet (DNS, NTP, apt). Without it they would fail, and the
+  # image would be blamed and deleted; refuse to start instead. Without a public IPv4 address, IPv4
+  # needs a NAT (an internet gateway route doesn't count); IPv6 can use an internet gateway or an
+  # egress-only one. Subnets without an explicit route table use the VPC's main one.
+  rt=$(aws ec2 describe-route-tables --filters "Name=association.subnet-id,Values=$s" --output json --query 'RouteTables[0]')
+  [[ "$rt" == null ]] && rt=$(aws ec2 describe-route-tables --output json --query 'RouteTables[0]' \
+                               --filters "Name=vpc-id,Values=$vpc" "Name=association.main,Values=true")
+  egress=$(jq -r --argjson v6 "$v6" '[.Routes[] | select(.State == "active") |
+      select((.DestinationCidrBlock == "0.0.0.0/0" and ((.GatewayId // "") | startswith("igw-") | not))
+             or (.DestinationIpv6CidrBlock == "::/0" and $v6 > 0))] | length' <<<"$rt")
+  [[ "$egress" -gt 0 ]] || die "subnet $s has no outbound internet route for an instance without a public IPv4 address
+  (needs ::/0 to an (egress-only) internet gateway with an IPv6 CIDR on the subnet, or 0.0.0.0/0 to a NAT)"
+done < <(
+  aws ec2 describe-subnets --subnet-ids "${SUBNETS[@]}" --output text \
+    --query 'Subnets[].[SubnetId,AvailabilityZone,VpcId,length(Ipv6CidrBlockAssociationSet[?Ipv6CidrBlockState.State==`associated`])]')
+
+if [[ -z "$INSTANCE_TYPES" ]]; then
+  # Nitro only: Xen types (t2, m4, ...) can't boot UEFI. Bare metal is never the cheapest.
+  INSTANCE_TYPES=$(aws ec2 describe-instance-types --output text \
+    --filters "Name=processor-info.supported-architecture,Values=$EC2_ARCH" "Name=hypervisor,Values=nitro" \
+              "Name=supported-usage-class,Values=spot" "Name=bare-metal,Values=false" "Name=current-generation,Values=true" \
+    --query "InstanceTypes[?contains(SupportedBootModes, 'uefi') && MemoryInfo.SizeInMiB >= \`$MIN_MEMORY_MIB\` && MemoryInfo.SizeInMiB <= \`$MAX_MEMORY_MIB\`].InstanceType")
+fi
+read -ra TYPES <<<"$(tr -s ',\t\n' ' ' <<<"$INSTANCE_TYPES")"   # the CLI prints one line per page
+[[ ${#TYPES[@]} -gt 0 ]] || die "no instance types match ($EC2_ARCH, UEFI, $MIN_MEMORY_MIB-$MAX_MEMORY_MIB MiB)"
+
+# Current Spot price per type and AZ (a start time of now returns the latest price), mapped to
+# the given subnets: "price type subnet", cheapest first, one line per type and subnet.
+aws ec2 describe-spot-price-history --start-time "$(date -u +%FT%TZ)" --product-descriptions Linux/UNIX \
+    --instance-types "${TYPES[@]}" --output text --query 'SpotPriceHistory[].[SpotPrice,InstanceType,AvailabilityZone]' |
+  while read -r price type az; do
+    for s in "${SUBNETS[@]}"; do if [[ ${SUBNET_AZ[$s]} == "$az" ]]; then echo "$price $type $s"; fi; done
+  done | sort -k1,1g -k2,2 | awk '!seen[$2" "$3]++' > "$WORK/offers"
+[[ -s "$WORK/offers" ]] || die "no Spot prices for ${TYPES[*]} in the AZs of ${SUBNETS[*]}"
+echo "Cheapest Spot offers (USD/hour):"; head -n "$MAX_ATTEMPTS" "$WORK/offers" | sed 's/^/  /'
+
+# --- Launch -------------------------------------------------------------------------------------
+
+ssh-keygen -q -t ed25519 -N '' -f "$WORK/key" -C sal-ami-smoke
+# Backstop in case this script never terminates the instance: a timer powers it off LIFETIME_MIN
+# minutes after each boot, and instance-initiated shutdown terminates it. runcmd enables it late in
+# the first boot. Not systemd-run in bootcmd: that runs in cloud-init.service, ordered before
+# sysinit.target, and hung the boot there (even with --no-block).
+cat > "$WORK/user-data" <<EOT
+#cloud-config
+hostname: $HOSTNAME_WANT
+ssh_authorized_keys:
+  - $(cat "$WORK/key.pub")
+write_files:
+  - path: /etc/systemd/system/sal-ami-smoke-deadline.timer
+    content: |
+      [Timer]
+      OnBootSec=${LIFETIME_MIN}min
+      [Install]
+      WantedBy=timers.target
+  - path: /etc/systemd/system/sal-ami-smoke-deadline.service
+    content: |
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/bin/systemctl poweroff
+runcmd:
+  - [systemctl, enable, --now, sal-ami-smoke-deadline.timer]
+EOT
+
+# Keep the keys in sync with publish/iam/smoke-test-policy.json.
+tags=$(jq -cn --arg name "sal-ami-smoke-$(jq -r .name "$OUT/ami.json")" --arg ami "$AMI" --arg ref "$GIT_REF" \
+  '[{Key: "Name", Value: $name}, {Key: "sal-ami:role", Value: "smoke-test"},
+    {Key: "sal-ami:smoke-test-of", Value: $ami}, {Key: "sal-ami:git-ref", Value: $ref}]')
+tag_spec=$(jq -cn --argjson t "$tags" '[{ResourceType: "instance", Tags: $t}, {ResourceType: "volume", Tags: $t}]')
+bdm=$(jq -cn --argjson size "$VOLUME_SIZE" \
+  '[{DeviceName: "/dev/xvda", Ebs: {VolumeSize: $size, VolumeType: "gp3", DeleteOnTermination: true}}]')
+
+# launch <spot|on-demand> <type> <subnet>: prints the instance id
+launch() {
+  local market=$1 type=$2 subnet=$3 args=()
+  local nic
+  nic=$(jq -cn --arg s "$subnet" --argjson v6 "${SUBNET_V6[$subnet]}" \
+    '[{DeviceIndex: 0, SubnetId: $s, Groups: $ARGS.positional, AssociatePublicIpAddress: false}
+      + (if $v6 > 0 then {Ipv6AddressCount: 1} else {} end)]' --args "${SGS[@]}")
+  [[ $market == spot ]] && args+=(--instance-market-options \
+    '{"MarketType":"spot","SpotOptions":{"SpotInstanceType":"one-time","InstanceInterruptionBehavior":"terminate"}}')
+  # Burstable types: no surplus CPU credit charges.
+  [[ $type == t* ]] && args+=(--credit-specification CpuCredits=standard)
+  aws ec2 run-instances --output text --query 'Instances[0].InstanceId' \
+    --image-id "$AMI" --instance-type "$type" --count 1 \
+    --network-interfaces "$nic" --block-device-mappings "$bdm" \
+    --metadata-options HttpTokens=required,HttpEndpoint=enabled \
+    --instance-initiated-shutdown-behavior terminate \
+    --user-data "file://$WORK/user-data" --tag-specifications "$tag_spec" "${args[@]}" </dev/null
+}
+
+MARKET= TYPE= SUBNET= PRICE=
+while read -r price type subnet; do
+  echo "Launching $type (Spot, \$$price/h) in $subnet (${SUBNET_AZ[$subnet]})"
+  if IID=$(launch spot "$type" "$subnet" 2>"$WORK/launch.err"); then
+    MARKET=spot TYPE=$type SUBNET=$subnet PRICE=$price; break
+  fi
+  IID=; sed 's/^/  /' "$WORK/launch.err" >&2
+done < <(head -n "$MAX_ATTEMPTS" "$WORK/offers")
+if [[ -z "$IID" && "$ON_DEMAND_FALLBACK" == 1 ]]; then
+  read -r _ type subnet < "$WORK/offers"
+  echo "No Spot capacity; launching $type On-Demand in $subnet"
+  IID=$(launch on-demand "$type" "$subnet") || die "could not launch an instance"
+  MARKET=on-demand TYPE=$type SUBNET=$subnet PRICE=
+fi
+[[ -n "$IID" ]] || die "could not launch a Spot instance (ON_DEMAND_FALLBACK=0)"
+[[ -n "${INSTANCE_ID_FILE:-}" ]] && echo "$IID" > "$INSTANCE_ID_FILE"
+echo "Instance: $IID ($TYPE, $MARKET, ${SUBNET_AZ[$SUBNET]})"
+
+write_result() {  # write_result <passed|failed|error> <detail>
+  jq -n --arg image_id "$AMI" --arg instance_id "$IID" --arg instance_type "$TYPE" --arg market "$MARKET" \
+    --arg spot_price "$PRICE" --arg subnet "$SUBNET" --arg az "${SUBNET_AZ[$SUBNET]}" \
+    --arg result "$1" --arg detail "$2" --argjson seconds $((SECONDS - T_START)) \
+    '{image_id: $image_id, instance_id: $instance_id, instance_type: $instance_type, market: $market,
+      spot_price: (if $spot_price == "" then null else $spot_price end), subnet: $subnet, az: $az,
+      result: $result, detail: $detail, seconds: $seconds}' > "$OUT/smoke-test.json"
+  cat "$OUT/smoke-test.json" >&2
+}
+
+save_console() {
+  # Nitro keeps the latest 64 KiB of serial output; it can lag the guest by a few minutes.
+  aws ec2 get-console-output --instance-id "$IID" --latest --output text --query Output \
+    > "$OUT/console.log" 2>/dev/null || echo "(no console output)" > "$OUT/console.log"
+}
+
+# error <detail>: the test couldn't run (exit 2, AMI untouched)
+error() {
+  echo "SMOKE TEST ERROR: $*" >&2
+  save_console; echo "--- console tail ---" >&2; tail -n 60 "$OUT/console.log" >&2
+  write_result error "$*"
+  exit 2
+}
+
+# failed <detail>: the image failed its checks (exit 1, AMI tagged failed and removed)
+failed() {
+  echo "SMOKE TEST FAILED: $*" >&2
+  save_console; echo "--- console tail ---" >&2; tail -n 60 "$OUT/console.log" >&2
+  write_result failed "$*"
+  aws ec2 create-tags --resources "$AMI" --tags Key=sal-ami:smoke-test,Value=failed
+  if [[ "$KEEP_FAILED" == 1 ]]; then
+    echo "KEEP_FAILED=1: keeping $AMI and $SNAP" >&2
+  else
+    echo "Deregistering $AMI and deleting $SNAP" >&2
+    aws ec2 deregister-image --image-id "$AMI" >/dev/null
+    # A snapshot can stay "in use" for a moment after its AMI is deregistered.
+    for attempt in 1 2 3 4 5 6; do
+      aws ec2 delete-snapshot --snapshot-id "$SNAP" && break
+      if [[ $attempt -eq 6 ]]; then echo "could not delete $SNAP" >&2; break; fi
+      sleep 10
+    done
+  fi
+  exit 1
+}
+
+# --- SSH over the Instance Connect Endpoint ------------------------------------------------------
+
+tunnel="aws ec2-instance-connect open-tunnel --instance-id $IID --max-tunnel-duration 3600"
+[[ -n "${INSTANCE_CONNECT_ENDPOINT_ID:-}" ]] && tunnel+=" --instance-connect-endpoint-id $INSTANCE_CONNECT_ENDPOINT_ID"
+# First boot: accept and pin the host key; later connections require the same key.
+SSH_OPTS=(-i "$WORK/key" -o BatchMode=yes -o ConnectTimeout=30 -o LogLevel=ERROR
+          -o ServerAliveInterval=5 -o ServerAliveCountMax=6 -o "ProxyCommand=$tunnel"
+          -o HostKeyAlias="$IID" -o UserKnownHostsFile="$WORK/known_hosts" -o StrictHostKeyChecking=accept-new)
+gssh() { local t=$1; shift; timeout "$t" ssh "${SSH_OPTS[@]}" "ubuntu@$IID" "$@"; }  # gssh <secs> <cmd...>
+
+# Fails the test if the instance went away (e.g. a Spot interruption).
+check_alive() {
+  local state reason
+  read -r state reason < <(aws ec2 describe-instances --instance-ids "$IID" --output text \
+    --query 'Reservations[0].Instances[0].[State.Name,StateReason.Message]')
+  [[ "$state" == pending || "$state" == running ]] || error "instance is $state: $reason"
+}
+
+# wait_boot <previous boot id or "">: sets BOOT_ID to the new boot id. Not run in $(...): its
+# failed/error calls must exit the script itself.
+wait_boot() {
+  local id start=$SECONDS
+  while (( SECONDS - start < TIMEOUT )); do
+    check_alive
+    if id=$(gssh 60 cat /proc/sys/kernel/random/boot_id 2>"$WORK/ssh.err" </dev/null) && [[ -n "$id" && "$id" != "$1" ]]; then
+      BOOT_ID=$id; return 0
+    fi
+    grep -q 'REMOTE HOST IDENTIFICATION HAS CHANGED' "$WORK/ssh.err" && failed "SSH host key changed across reboot"
+    sleep 5
+  done
+  # Reached SSH before (second boot): the image didn't come back. Never reached it: maybe the network.
+  [[ -n "$1" ]] && failed "no SSH login within ${TIMEOUT}s after reboot (last error: $(tail -1 "$WORK/ssh.err"))"
+  error "no SSH login within ${TIMEOUT}s (last error: $(tail -1 "$WORK/ssh.err")); check the security group, the Instance Connect Endpoint and the console log"
+}
+
+guest_checks() {  # guest_checks <first|second>
+  local rc=0
+  gssh 900 bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$((VOLUME_SIZE * 1024 * 9 / 10))" "$AWS_REGION" \
+    < "$ROOT_DIR/tests/guest-checks.sh" || rc=$?
+  [[ $rc -eq 0 ]] && return
+  check_alive                                           # interrupted: not the image's fault
+  [[ $rc -eq 1 ]] && failed "guest checks failed on $1 boot"
+  error "guest checks did not complete on $1 boot (ssh rc=$rc)"   # 124: timeout, 255: ssh
+}
+
+T0=$SECONDS
+wait_boot ""; BOOT1=$BOOT_ID
+echo "=== first boot: SSH up $((SECONDS - T0))s after launch ($TYPE) ==="
+guest_checks first
+
+T0=$SECONDS
+gssh 30 sudo -n systemctl reboot </dev/null || true
+wait_boot "$BOOT1"; BOOT2=$BOOT_ID
+echo "=== second boot: SSH up after $((SECONDS - T0))s, host key unchanged ==="
+guest_checks second
+
+save_console
+grep -aq 'Linux version' "$OUT/console.log" || echo "note: no kernel output in the console log yet (it can lag)"
+aws ec2 create-tags --resources "$AMI" --tags Key=sal-ami:smoke-test,Value=passed
+write_result passed "boots $BOOT1 -> $BOOT2"
+echo "EC2 SMOKE TEST PASSED ($AMI on $TYPE $MARKET, ${SUBNET_AZ[$SUBNET]})"

@@ -4,7 +4,8 @@
 # Input:  out/<distro>-<release>-<arch>/{image.raw,manifest.json}   (from build.sh)
 # Output: out/<distro>-<release>-<arch>/ami.json
 # Needs AWS credentials and AWS_REGION. Launches no instances; the AMI is tagged
-# sal-ami:status=candidate until an EC2 smoke test has passed (principle 8).
+# sal-ami:status=candidate; tests/ec2-smoke.sh records its result in sal-ami:smoke-test, and only
+# promotion changes the status (principle 8).
 set -euo pipefail
 
 DISTRO=${1:?usage: $0 <distro> <release> <arch>}

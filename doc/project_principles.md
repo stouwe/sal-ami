@@ -26,7 +26,7 @@ sal-ami builds minimal-size AMIs for popular OS images, starting with Ubuntu.
    - Normalize the generated `grub.cfg` so nothing probed from the build host leaks in.
    - The same image must boot on Nitro, Xen, NVMe and virtio.
 
-8. **No AMI is published until it has booted.** Every candidate AMI is launched on a real instance and must pass smoke tests: SSH or SSM access, `cloud-init status`, DNS, time sync, size report. A failed AMI is deregistered. QEMU/OVMF boots are a fast local pre-check and never replace the EC2 test.
+8. **No AMI is published until it has booted.** Every candidate AMI is launched on a real instance and must pass smoke tests: SSH or SSM access, `cloud-init status`, DNS, time sync, size report. A failed AMI is deregistered. A test that couldn't run (no capacity, unreachable, interrupted) is not a failure: it deletes nothing and leaves the AMI untested. The test instance has no public IPv4 address and must always be terminated. QEMU/OVMF boots are a fast local pre-check and never replace the EC2 test.
 
 9. **Builds are reproducible and traceable.** Package sources can be pinned to a dated snapshot mirror. The manifest records the snapshot timestamp, package versions, source commit and image sha256. Scheduled rebuilds pick up security updates.
 

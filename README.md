@@ -96,4 +96,54 @@ Locally, with AWS credentials and `coldsnap` on the PATH, after `build.sh`:
 
     AWS_REGION=eu-north-1 publish/publish.sh ubuntu noble amd64   # -> out/ubuntu-noble-amd64/ami.json
 
+## EC2 smoke test (CI)
+
+After `publish`, the `smoke-test` job launches each candidate AMI on a real instance and runs the same
+`tests/guest-checks.sh` as the QEMU test over SSH, then reboots it and runs them again
+([tests/ec2-smoke.sh](tests/ec2-smoke.sh)). It is the only test that covers real Nitro hardware, ENA
+and Graviton without emulation.
+
+- **Cheapest Spot instance.** Candidates are every current Nitro instance type of the AMI's architecture
+  that boots UEFI, supports Spot and has 512 MiB to 4 GiB of memory, sorted by the current Spot price in the
+  AZs of the given subnets (typically `t4g.nano`/`t3.nano`, well under $0.001/hour). The cheapest offer that
+  launches wins; if none does, it falls back to On-Demand. Burstable types run with standard CPU credits.
+- **Private address only.** The instance gets no public IPv4 address, so there is no public IPv4 charge.
+  SSH goes through an [EC2 Instance Connect Endpoint](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/connect-with-ec2-instance-connect-endpoint.html)
+  (`aws ec2-instance-connect open-tunnel`, free), with a throwaway key passed in user-data.
+- **The guest needs outbound internet** for the DNS, NTP and `apt-get update` checks. The cheapest way is
+  IPv6: a dual-stack subnet whose route table sends `::/0` to an egress-only internet gateway (free; the
+  instance gets an IPv6 address automatically). A NAT gateway for `0.0.0.0/0` works too but costs money.
+  The script refuses to start if a subnet has neither route, so a missing route can't fail (and delete) a good image.
+- **Always terminated.** The script terminates the instance on exit, failure and cancellation. A
+  workflow step terminates it if the runner killed the script first. As a last resort, the instance powers
+  itself off (and so terminates) 45 minutes after boot.
+- **Result.** Passed: the AMI is tagged `sal-ami:smoke-test=passed`. Checks failed: tagged `failed`, then
+  deregistered and its snapshot deleted (principle 8). The test couldn't run (no capacity, SSH never came up,
+  Spot interruption): exit code 2, the AMI is left alone and untested, since that may be the environment and
+  not the image. `sal-ami:status` stays `candidate`. Only promotion (from `main`) changes it, so PR AMIs are
+  still found by the delete-on-close job. `smoke-test.json` and the instance's console log are uploaded as artifacts.
+  A failed AMI is gone, so "re-run failed jobs" can't retest it; re-run all jobs.
+
+One-time setup in the account (all free):
+1. A VPC with an IPv6 CIDR, one or more private subnets (one per AZ for more Spot choices) with an IPv6 CIDR,
+   and an egress-only internet gateway with a `::/0` route in their route table.
+2. A security group for the instances, allowing inbound TCP 22 from the endpoint's security group, and an
+   EC2 Instance Connect Endpoint in one of the subnets whose security group allows outbound TCP 22 to it.
+3. A role with [publish/iam/smoke-test-policy.json](publish/iam/smoke-test-policy.json) and the same
+   trust policy as the publish role ([publish/iam/trust-policy.json](publish/iam/trust-policy.json)).
+   It can launch only candidate AMIs published from the run's own git ref (TIP `ref` claim), tag instances
+   and volumes `sal-ami:role=smoke-test`, terminate and read the console of only those, set only the
+   `sal-ami:smoke-test` tag on its own candidates, and deregister/delete only those. It can open SSH tunnels
+   through any Instance Connect Endpoint in the account (port 22 only); narrow the resource to your endpoint's
+   ARN if the account has others. A PR can change the workflow and tag its own AMI `passed`; that is harmless
+   because PR AMIs are never promoted. If AMIs are encrypted with a customer-managed KMS key, the role also
+   needs `kms:CreateGrant`/`kms:Decrypt` on it to launch them.
+4. Repository variables: `SMOKE_TEST_ROLE_ARN`, `SMOKE_TEST_SUBNET_IDS` (comma-separated),
+   `SMOKE_TEST_SECURITY_GROUP_IDS`, and optionally `SMOKE_TEST_INSTANCE_CONNECT_ENDPOINT_ID` (default: the
+   CLI finds the VPC's endpoint). Without the first three, the job is skipped.
+
+Locally, after `publish/publish.sh` (it reads `out/<distro>-<release>-<arch>/ami.json`):
+
+    AWS_REGION=eu-north-1 SUBNET_IDS=subnet-a,subnet-b SECURITY_GROUP_IDS=sg-x tests/ec2-smoke.sh ubuntu noble amd64
+
 Layout: `build.sh` (generic entry point), `lib/` (shared build steps), `distros/<distro>/` (packages, mirrors), `publish/`, `tests/`.

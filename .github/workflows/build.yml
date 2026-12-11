@@ -172,6 +172,79 @@ jobs:
           name: ami-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
           path: ${{ env.OUT }}/ami.json
 
+  # Launches each candidate AMI on the cheapest Spot instance, private address only, and runs the guest
+  # checks over SSH through an EC2 Instance Connect Endpoint (tests/ec2-smoke.sh). Tags the AMI
+  # sal-ami:smoke-test=passed|failed; a failed AMI is deregistered. Separate role: the publish role
+  # can't launch instances, and this one can't create AMIs.
+  smoke-test:
+    name: EC2 smoke test ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
+    needs: publish
+    # Also when another publish leg failed: the published ones still get tested.
+    if: >-
+      !cancelled() && needs.publish.result != 'skipped' && vars.SMOKE_TEST_ROLE_ARN != '' &&
+      vars.SMOKE_TEST_SUBNET_IDS != '' && vars.SMOKE_TEST_SECURITY_GROUP_IDS != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40   # below the instance's own LIFETIME_MIN backstop (45)
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { distro: ubuntu, release: noble,    arch: amd64 }
+          - { distro: ubuntu, release: resolute, arch: amd64 }
+          - { distro: ubuntu, release: noble,    arch: arm64 }
+          - { distro: ubuntu, release: resolute, arch: arm64 }
+    env:
+      OUT: out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
+      INSTANCE_ID_FILE: out/smoke-instance-id
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ami-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
+          path: ${{ env.OUT }}
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.SMOKE_TEST_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: EC2 smoke test
+        env:
+          SUBNET_IDS: ${{ vars.SMOKE_TEST_SUBNET_IDS }}
+          SECURITY_GROUP_IDS: ${{ vars.SMOKE_TEST_SECURITY_GROUP_IDS }}
+          INSTANCE_CONNECT_ENDPOINT_ID: ${{ vars.SMOKE_TEST_INSTANCE_CONNECT_ENDPOINT_ID }}
+        run: tests/ec2-smoke.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
+
+      # The script terminates its instance itself; this covers a runner that killed it first
+      # (cancellation sends SIGINT, then SIGTERM, then kills).
+      - name: Terminate instance
+        if: always()
+        run: |
+          if [ -s "$INSTANCE_ID_FILE" ]; then
+            aws ec2 terminate-instances --instance-ids "$(cat "$INSTANCE_ID_FILE")" \
+              --query 'TerminatingInstances[0].CurrentState.Name' --output text
+          fi
+
+      - name: Summary
+        if: always()
+        run: |
+          [ -f "$OUT/smoke-test.json" ] || exit 0
+          { echo "### ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}"
+            echo '```'; cat "$OUT/smoke-test.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-test-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
+          path: |
+            ${{ env.OUT }}/smoke-test.json
+            ${{ env.OUT }}/console.log
+          if-no-files-found: ignore
+
   # PR candidates only serve the EC2 smoke test; main builds and publishes its own image.
   # When a PR is closed or merged, remove the AMIs and snapshots published from it.
   delete-pr-candidates:

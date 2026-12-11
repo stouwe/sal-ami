@@ -1,9 +1,9 @@
 #!/bin/bash
-# Smoke checks run inside the booted guest (piped over SSH by tests/boot.sh).
+# Smoke checks run inside the booted guest (piped over SSH by tests/boot.sh and tests/ec2-smoke.sh).
 # Every check runs; the script exits non-zero if any failed.
-# Usage: bash -s -- <boot: first|second> <hostname> <instance-id> <root-dev> <min-root-mib>
+# Usage: bash -s -- <boot: first|second> <hostname> <instance-id> <root-dev> <min-root-mib> [region]
 set -uo pipefail
-BOOT=$1 WANT_HOST=$2 WANT_IID=$3 WANT_ROOT=$4 MIN_ROOT_MIB=$5
+BOOT=$1 WANT_HOST=$2 WANT_IID=$3 WANT_ROOT=$4 MIN_ROOT_MIB=$5 WANT_REGION=${6:-us-east-1}
 FAILS=0
 ok()   { echo "PASS $1: $2"; }
 bad()  { echo "FAIL $1: $2"; FAILS=$((FAILS + 1)); }
@@ -29,7 +29,7 @@ check cloud-init "status=done errors=0 recoverable={}" "$ci_summary"
 
 check datasource aws "$(cloud-init query v1.cloud_name 2>&1)"
 check instance-id "$WANT_IID" "$(cloud-init query v1.instance_id 2>&1)"
-check region us-east-1 "$(cloud-init query v1.region 2>&1)"
+check region "$WANT_REGION" "$(cloud-init query v1.region 2>&1)"
 check hostname "$WANT_HOST" "$(hostname)"
 check kernel-flavour aws "$(uname -r | grep -o 'aws$')"
 check console-ttyS0 yes "$(grep -qw 'console=ttyS0,115200n8' /proc/cmdline && echo yes || echo no)"
