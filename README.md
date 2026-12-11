@@ -41,4 +41,22 @@ The guest then reboots, must come back with the same SSH host keys and pass the 
 powers off. Finally the test fails if any IMDS request was made without a token (IMDSv1) or if there
 was no kernel output on `ttyS0`.
 
-Layout: `build.sh` (generic), `distros/<distro>/` (packages, mirrors), `tests/`.
+## Publish (CI)
+
+On pushes to `main` (and manual runs on `main`), after the build and boot tests pass, the `publish` job
+downloads the raw image, uploads it as an EBS snapshot with [coldsnap](https://github.com/awslabs/coldsnap)
+and registers a private AMI (`sal-ami-<distro>-<release>-<arch>-<build time>`: UEFI, ENA, IMDSv2 required).
+The AMI and snapshot are tagged with the source commit, the image sha256 and `sal-ami:status=candidate`.
+No instance is launched. If any step fails, the script deregisters the AMI and deletes the snapshot.
+
+Only the publish job can get AWS credentials. It assumes a role over GitHub OIDC and needs two repository
+variables (Settings → Secrets and variables → Actions → Variables); without them, publishing is skipped:
+- `PUBLISH_ROLE_ARN`: a role with [publish/iam/publish-policy.json](publish/iam/publish-policy.json) and
+  a trust policy like [publish/iam/trust-policy.json](publish/iam/trust-policy.json) (fill in the account and `owner/repo`);
+- `AWS_REGION`: the region to publish to.
+
+Locally, with AWS credentials and `coldsnap` on the PATH, after `build.sh`:
+
+    AWS_REGION=eu-north-1 publish/publish.sh ubuntu noble amd64   # -> out/ubuntu-noble-amd64/ami.json
+
+Layout: `build.sh` (generic), `distros/<distro>/` (packages, mirrors), `publish/`, `tests/`.

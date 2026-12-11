@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # Publishing runs only on main, and only where the repo has the AWS variables set (not on forks).
+  PUBLISH: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != '' }}
+
 jobs:
   build-and-boot:
     name: ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
@@ -73,3 +77,73 @@ jobs:
             out/*/manifest.json
             out/*/packages.tsv
             ${{ runner.temp }}/serial-*.log
+
+      # The raw image is the hand-off between build and publish (principle 4).
+      - name: Upload image for publishing
+        if: env.PUBLISH == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
+          path: |
+            out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}/image.raw
+            out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}/manifest.json
+          retention-days: 7
+
+  # Uploads the tested raw image as an EBS snapshot and registers a private candidate AMI.
+  # Only this job can get AWS credentials (OIDC -> vars.PUBLISH_ROLE_ARN).
+  publish:
+    name: publish ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
+    needs: build-and-boot
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { distro: ubuntu, release: noble, arch: amd64 }
+          - { distro: ubuntu, release: noble, arch: arm64 }
+    env:
+      COLDSNAP_VERSION: 0.12.0
+      OUT: out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: image-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
+          path: ${{ env.OUT }}
+
+      - uses: actions/cache@v4
+        id: coldsnap-cache
+        with:
+          path: ~/.cargo/bin/coldsnap
+          key: coldsnap-${{ env.COLDSNAP_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install coldsnap
+        if: steps.coldsnap-cache.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          cargo +stable install --locked coldsnap --version "$COLDSNAP_VERSION"
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.PUBLISH_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Publish candidate AMI
+        run: publish/publish.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
+
+      - name: Summary
+        run: |
+          { echo "### ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}"
+            echo '```'; cat "$OUT/ami.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      # Hand-off to the EC2 smoke test.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ami-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
+          path: ${{ env.OUT }}/ami.json

@@ -11,4 +11,7 @@ Known gaps
 - Boot test covers NVMe and virtio-blk, not Xen or ENA (EC2 test only).
 - Size reduction: kernel module pruning, intel-microcode, cloud-init's Python
   weight.
-- Publish stage (coldsnap, register-image), EC2 smoke tests, CI workflows.
+- EC2 smoke test: launch candidate AMIs (separate role), mark tested ones, remove failed ones.
+- Old candidate AMIs and snapshots accumulate (one pair per arch per push to main); add a retention policy.
+- AMIs are UEFI-only (no BIOS bootloader), so Xen-based x86 types (t2, m4, ...) can't boot them;
+  principle 7 says Xen. Either add a BIOS boot path or narrow the principle to Nitro.
