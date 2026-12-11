@@ -4,7 +4,9 @@
 # Package manifest, then strip build leftovers and unmount the chroot mounts.
 finalize_cleanup() {
   local d
-  dpkg-query --root="$MNT" -Wf '${Installed-Size}\t${Package}\t${Version}\n' | sort -rn > "$OUT/packages.tsv"
+  # Installed packages only (not ones left in config-files state).
+  dpkg-query --root="$MNT" -Wf '${db:Status-Abbrev}\t${Installed-Size}\t${Package}\t${Version}\n' \
+    | awk -F'\t' -v OFS='\t' '$1 ~ /^ii/ {print $2, $3, $4}' | sort -rn > "$OUT/packages.tsv"
 
   distro_sources_list > "$MNT/etc/apt/sources.list"   # the image uses the live mirror, not the snapshot
   umount "$MNT/var/cache/apt" "$MNT/var/lib/apt/lists"

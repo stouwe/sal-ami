@@ -67,6 +67,10 @@ none tmp "files in /tmp or /var/tmp" tmp var/tmp -mindepth 1
 none apt-cache "apt cache files" var/cache/apt -type f
 none apt-lists "apt lists" var/lib/apt/lists -type f ! -name lock
 none policy-rc "policy-rc.d" usr/sbin -name policy-rc.d
+# Guest microcode is excluded on purpose (see distros/ubuntu/config.sh); catch it creeping back.
+mc=$(dpkg-query --root="$MNT" -Wf '${db:Status-Abbrev}${Package}\n' intel-microcode amd64-microcode microcode-initrd 2>/dev/null \
+     | awk '/^ii/ {sub(/^ii. ?/, ""); print}' | xargs || true)
+[[ -z "$mc" ]] && ok microcode "no guest microcode packages" || bad microcode "installed: $mc"
 check sshd-password-auth "PasswordAuthentication no" "$(cat "$MNT"/etc/ssh/sshd_config.d/*.conf 2>/dev/null | grep -m1 -i '^PasswordAuthentication')"
 
 # --- size budget ------------------------------------------------------------

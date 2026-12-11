@@ -55,9 +55,10 @@ EOS
 # hard-Depends on microcode-initrd, which hard-Depends on intel-microcode + amd64-microcode
 # (~22 MB of packages, plus ~60 MB of early-microcode cpio in /boot and every initrd). apt cannot
 # resolve without them, so install an empty package that Provides microcode-initrd; apt then
-# never pulls the real one, on this build or on later upgrades. Called by build.sh before the
-# package install, with the chroot set up.
+# never pulls the real one, on this build or on later upgrades. Called by lib/bootstrap.sh before the
+# package install, with the chroot set up. amd64 only: arm64 kernels don't depend on it.
 distro_pre_install() {
+  [[ "$ARCH" == amd64 ]] || return 0
   local pkg="$MNT/tmp/no-microcode"
   mkdir -p "$pkg/DEBIAN"
   cat > "$pkg/DEBIAN/control" <<EOC
