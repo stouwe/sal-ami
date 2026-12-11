@@ -1,16 +1,11 @@
 Known gaps
-- Add zstd to packages (initramfs currently falls back to gzip).
-- Split shared steps out of build.sh into lib/ (principle 6).
-- manifest.json: add snapshot timestamp and package versions (principle 9).
-  The size budget is enforced by tests/check-image.sh (MAX_USED_MIB / MIN_FREE_MIB).
 - arm64 CI boots run under TCG (hosted arm runners have no /dev/kvm), with a
   neoverse-n1 CPU model (no PAuth emulation) and up to 4 vCPUs.
-- Run and verify the resolute release.
 - Time sync uses ntp.ubuntu.com; on EC2, Amazon Time Sync (169.254.169.123) works
   without internet access. The boot test needs outbound NTP (UDP 123).
 - Boot test covers NVMe and virtio-blk, not Xen or ENA (EC2 test only).
-- Size reduction: kernel module pruning, intel-microcode, cloud-init's Python
-  weight.
+- Size reduction: kernel module pruning (resolute's linux-image-aws also pulls zfs modules),
+  cloud-init's Python weight. resolute uses ~55 MiB more root fs than noble.
 - EC2 smoke test: launch candidate AMIs (separate role), mark tested ones, remove failed ones.
 - Candidate AMIs and snapshots accumulate (one pair per arch per push to main or a PR); add a
   retention policy, e.g. the smoke test removes PR AMIs once tested, keep the last N from main.
