@@ -173,7 +173,12 @@ jobs:
   # When a PR is closed or merged, remove the AMIs and snapshots published from it.
   delete-pr-candidates:
     name: delete PR candidates
-    if: github.event.action == 'closed' && vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != '' && github.event.pull_request.head.repo.full_name == github.repository
+    # A PR merged into another branch than main (a stacked PR) keeps its candidates: the role only lets
+    # merged-PR runs delete PR candidates when their ref is main (publish/iam/publish-policy.json).
+    if: >-
+      github.event.action == 'closed' && vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != '' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (!github.event.pull_request.merged || github.event.pull_request.base.ref == 'main')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -189,5 +194,8 @@ jobs:
           role-to-assume: ${{ vars.PUBLISH_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      - name: Delete candidates of ${{ github.ref }}
-        run: publish/delete-candidates.sh "$GITHUB_REF"
+      # Not $GITHUB_REF: for a merged PR that is the branch it was merged into (refs/heads/main).
+      - name: Delete candidates of PR ${{ github.event.pull_request.number }}
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: publish/delete-candidates.sh "refs/pull/$PR_NUMBER/merge"

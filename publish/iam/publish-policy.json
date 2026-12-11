@@ -154,6 +154,28 @@
           "aws:ResourceTag/sal-ami:git-ref": "${aws:TransactionContext/IdentityProvider/ref}"
         }
       }
+    },
+    {
+      "Sid": "RemoveMergedPullRequestCandidates",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DeregisterImage",
+        "ec2:DeleteSnapshot"
+      ],
+      "Resource": [
+        "arn:aws:ec2:*::image/*",
+        "arn:aws:ec2:*::snapshot/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/sal-ami:status": "candidate",
+          "aws:TransactionContext/IdentityProvider/event_name": "pull_request",
+          "aws:TransactionContext/IdentityProvider/ref": "refs/heads/main"
+        },
+        "StringLike": {
+          "aws:ResourceTag/sal-ami:git-ref": "refs/pull/*/merge"
+        }
+      }
     }
   ]
 }

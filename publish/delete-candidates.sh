@@ -1,26 +1,31 @@
 #!/bin/bash
-# Deregister the candidate AMIs and delete the candidate snapshots published from one git ref.
-# Usage: publish/delete-candidates.sh <git-ref>     e.g. publish/delete-candidates.sh refs/pull/12/merge
+# Deregister the candidate AMIs and delete the candidate snapshots published from one pull request.
+# Usage: publish/delete-candidates.sh refs/pull/<n>/merge
 # CI runs it when a pull request is closed or merged: PR candidates only serve the EC2 smoke test,
 # and main builds and publishes its own image. Needs AWS credentials and AWS_REGION. The publish role
-# may only delete candidates whose sal-ami:git-ref equals the session's own OIDC ref.
+# may delete PR candidates from that PR's own run (OIDC ref refs/pull/<n>/merge, closed unmerged), or
+# from the closed event of a PR merged into main (OIDC ref refs/heads/main, event pull_request).
 set -euo pipefail
 
-REF=${1:?usage: $0 <git-ref>}
+REF=${1:?usage: $0 refs/pull/<n>/merge}
+# Only PR candidates: a merged PR's run has ref refs/heads/main, whose candidates must stay.
+[[ "$REF" =~ ^refs/pull/[0-9]+/merge$ ]] || { echo "not a pull request ref: $REF" >&2; exit 2; }
 : "${AWS_REGION:?set AWS_REGION}"
 FILTERS=("Name=tag:sal-ami:git-ref,Values=$REF" "Name=tag:sal-ami:status,Values=candidate")
 
-for ami in $(aws ec2 describe-images --owners self --filters "${FILTERS[@]}" \
-               --query 'Images[].ImageId' --output text); do
+# Assign first so a failing listing stops the script instead of looking like an empty one.
+AMIS=$(aws ec2 describe-images --owners self --filters "${FILTERS[@]}" --query 'Images[].ImageId' --output text)
+for ami in $AMIS; do
   echo "Deregistering $ami"
   aws ec2 deregister-image --image-id "$ami"
 done
 
 # Snapshots of the AMIs above, plus any left without an AMI by an interrupted publish.
 # A snapshot can stay "in use" for a moment after its AMI is deregistered; retry briefly.
+SNAPS=$(aws ec2 describe-snapshots --owner-ids self --filters "${FILTERS[@]}" \
+          --query 'Snapshots[].SnapshotId' --output text)
 rc=0
-for snap in $(aws ec2 describe-snapshots --owner-ids self --filters "${FILTERS[@]}" \
-                --query 'Snapshots[].SnapshotId' --output text); do
+for snap in $SNAPS; do
   echo "Deleting $snap"
   for attempt in 1 2 3 4 5 6; do
     aws ec2 delete-snapshot --snapshot-id "$snap" && break

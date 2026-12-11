@@ -56,7 +56,7 @@ The AMI and snapshot are tagged with the source commit, the git ref (`sal-ami:gi
 or `refs/pull/<n>/merge`), the image sha256 and `sal-ami:status=candidate`. PR builds become AMIs too, so
 the EC2 smoke test can run against them; only `main` builds are meant to go further. When a PR is closed or
 merged, the `delete PR candidates` job deregisters its AMIs and deletes its snapshots
-(`publish/delete-candidates.sh <git-ref>`), and a new push to a PR cancels that PR's run still in progress.
+(`publish/delete-candidates.sh refs/pull/<n>/merge`), and a new push to a PR cancels that PR's run still in progress.
 No instance is launched. If a step fails or the job is cancelled, the script deregisters the AMI and deletes
 the snapshot. Re-running the job for the same image reuses the AMI it already registered, or, if there
 is none, first deletes snapshots an earlier attempt left behind.
@@ -81,7 +81,11 @@ can't mark anything as tested. The trust policy also
 pins the immutable repository id and the `build.yml` workflow (AWS STS's GitHub claim condition keys).
 Every create also requires `sal-ami:git-ref` to equal the `ref` claim of the run's OIDC token, so a PR build
 can't pose as a `main` build, and block writes, registration and deletes require the resource's `git-ref`
-to equal it too, so runs for one ref can't touch another ref's snapshots or AMIs. That uses IAM Trusted Identity Propagation: the account's GitHub OIDC provider
+to equal it too, so runs for one ref can't touch another ref's snapshots or AMIs. One exception: GitHub
+runs the closed event of a PR merged into `main` with ref `refs/heads/main`, not the PR's ref, so the role may
+also delete candidates tagged `refs/pull/*/merge` when the token has event `pull_request` and ref
+`refs/heads/main`. That run uses `main`'s workflow, but the token has no PR number, so the permission covers
+every PR's candidates. A PR merged into another branch than `main` keeps its candidates. That uses IAM Trusted Identity Propagation: the account's GitHub OIDC provider
 must carry [publish/iam/oidc-context-provider.json](publish/iam/oidc-context-provider.json), e.g.
 `aws iam update-open-id-connect-provider --open-id-connect-provider-arn <arn> --context-provider file://publish/iam/oidc-context-provider.json`
 (AWS CLI 2.43 or later). Promotion requires a `main` run (principle 4 in doc/project_principles.md). If the account has EBS encryption by default
