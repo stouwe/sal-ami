@@ -43,6 +43,10 @@ jobs:
                 --tag-specifications "ResourceType=security-group,Tags=[{Key=git-ref,Value=$REF}]"
           probe ec2-tag-forged-main    deny  aws ec2 create-security-group --dry-run --group-name tip-test --description tip \
                 --tag-specifications "ResourceType=security-group,Tags=[{Key=git-ref,Value=refs/heads/main}]"
+          probe ec2-literal-control    allow aws ec2 create-security-group --dry-run --group-name tip-test --description tip \
+                --tag-specifications "ResourceType=security-group,Tags=[{Key=lit,Value=$REF}]"
+          aws ec2 create-security-group --dry-run --group-name tip-test --description tip \
+                --tag-specifications "ResourceType=security-group,Tags=[{Key=git-ref,Value=$REF}]" 2>&1 | grep -o 'Encoded authorization failure message: .*' | head -c 4000 || true
           probe ebs-tag-forged-main    deny  aws ebs start-snapshot --volume-size 1 --timeout 10 \
                 --tags Key=git-ref,Value=refs/heads/main Key=purpose,Value=tip-test
           snap=$(aws ebs start-snapshot --volume-size 1 --timeout 10 --tags Key=git-ref,Value=$REF Key=purpose,Value=tip-test \
