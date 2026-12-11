@@ -1,0 +1,181 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "StartCandidateSnapshot",
+      "Effect": "Allow",
+      "Action": "ebs:StartSnapshot",
+      "Resource": "arn:aws:ec2:*::snapshot/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/sal-ami:status": "candidate",
+          "aws:RequestTag/sal-ami:git-ref": "${aws:TransactionContext/IdentityProvider/ref}"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "Name",
+            "sal-ami:distro",
+            "sal-ami:release",
+            "sal-ami:arch",
+            "sal-ami:source-commit",
+            "sal-ami:image-sha256",
+            "sal-ami:git-ref",
+            "sal-ami:status"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "WriteCandidateSnapshot",
+      "Effect": "Allow",
+      "Action": [
+        "ebs:PutSnapshotBlock",
+        "ebs:CompleteSnapshot"
+      ],
+      "Resource": "arn:aws:ec2:*::snapshot/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/sal-ami:status": "candidate",
+          "aws:ResourceTag/sal-ami:git-ref": "${aws:TransactionContext/IdentityProvider/ref}"
+        }
+      }
+    },
+    {
+      "Sid": "TagSnapshotOnCreate",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:*::snapshot/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/sal-ami:status": "candidate",
+          "aws:RequestTag/sal-ami:git-ref": "${aws:TransactionContext/IdentityProvider/ref}"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "Name",
+            "sal-ami:distro",
+            "sal-ami:release",
+            "sal-ami:arch",
+            "sal-ami:source-commit",
+            "sal-ami:image-sha256",
+            "sal-ami:git-ref",
+            "sal-ami:status"
+          ]
+        },
+        "Null": {
+          "ec2:ParentVolume": "true"
+        }
+      }
+    },
+    {
+      "Sid": "RegisterCandidateImage",
+      "Effect": "Allow",
+      "Action": "ec2:RegisterImage",
+      "Resource": "arn:aws:ec2:*::image/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/sal-ami:status": "candidate",
+          "aws:RequestTag/sal-ami:git-ref": "${aws:TransactionContext/IdentityProvider/ref}"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "Name",
+            "sal-ami:distro",
+            "sal-ami:release",
+            "sal-ami:arch",
+            "sal-ami:source-commit",
+            "sal-ami:image-sha256",
+            "sal-ami:git-ref",
+            "sal-ami:status"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "RegisterImageFromCandidateSnapshots",
+      "Effect": "Allow",
+      "Action": "ec2:RegisterImage",
+      "Resource": "arn:aws:ec2:*::snapshot/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/sal-ami:status": "candidate",
+          "aws:ResourceTag/sal-ami:git-ref": "${aws:TransactionContext/IdentityProvider/ref}"
+        }
+      }
+    },
+    {
+      "Sid": "TagImageOnRegister",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:*::image/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "RegisterImage",
+          "aws:RequestTag/sal-ami:status": "candidate",
+          "aws:RequestTag/sal-ami:git-ref": "${aws:TransactionContext/IdentityProvider/ref}"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "Name",
+            "sal-ami:distro",
+            "sal-ami:release",
+            "sal-ami:arch",
+            "sal-ami:source-commit",
+            "sal-ami:image-sha256",
+            "sal-ami:git-ref",
+            "sal-ami:status"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "WaitForSnapshotAndImage",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeSnapshots",
+        "ec2:DescribeImages"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "RemoveFailedCandidates",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DeregisterImage",
+        "ec2:DeleteSnapshot"
+      ],
+      "Resource": [
+        "arn:aws:ec2:*::image/*",
+        "arn:aws:ec2:*::snapshot/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/sal-ami:status": "candidate",
+          "aws:ResourceTag/sal-ami:git-ref": "${aws:TransactionContext/IdentityProvider/ref}"
+        }
+      }
+    },
+    {
+      "Sid": "RemoveClosedPullRequestCandidates",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DeregisterImage",
+        "ec2:DeleteSnapshot"
+      ],
+      "Resource": [
+        "arn:aws:ec2:*::image/*",
+        "arn:aws:ec2:*::snapshot/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/sal-ami:status": "candidate",
+          "aws:TransactionContext/IdentityProvider/event_name": "pull_request_target",
+          "aws:TransactionContext/IdentityProvider/ref": "refs/heads/main"
+        },
+        "StringLike": {
+          "aws:ResourceTag/sal-ami:git-ref": "refs/pull/*/merge"
+        }
+      }
+    }
+  ]
+}

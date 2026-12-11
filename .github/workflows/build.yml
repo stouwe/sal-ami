@@ -4,14 +4,30 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Only for delete-pr-candidates. It runs main's workflow and doesn't check out the PR, and unlike
+  # pull_request it also runs for PRs with a merge conflict.
+  pull_request_target:
+    types: [closed]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A new push to a PR, or closing it, cancels that PR's run in progress. Other runs never cancel or queue.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event.pull_request.number != null }}
+
+env:
+  # Every build of main and of same-repo PRs becomes a candidate AMI, so the EC2 smoke test can run
+  # against it. Fork PRs get no OIDC token, and repos without the AWS variables skip publishing.
+  # Keep in sync with the publish job's `if` (jobs.<id>.if can't read env).
+  PUBLISH: ${{ vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != '' && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
+
 jobs:
   build-and-boot:
     name: ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
+    if: github.event_name != 'pull_request_target'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -75,3 +91,109 @@ jobs:
             out/*/manifest.json
             out/*/packages.tsv
             ${{ runner.temp }}/serial-*.log
+
+      # The raw image is the hand-off between build and publish (principle 4).
+      - name: Upload image for publishing
+        if: env.PUBLISH == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
+          path: |
+            out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}/image.raw
+            out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}/manifest.json
+          retention-days: 7
+
+  # Uploads the tested raw image as an EBS snapshot and registers a private candidate AMI.
+  # Only this job can get AWS credentials (OIDC -> vars.PUBLISH_ROLE_ARN).
+  publish:
+    name: publish ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
+    needs: build-and-boot
+    if: vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != '' && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45   # a cold coldsnap compile is slow; later runs use the cache
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { distro: ubuntu, release: noble,    arch: amd64 }
+          - { distro: ubuntu, release: resolute, arch: amd64 }
+          - { distro: ubuntu, release: noble,    arch: arm64 }
+          - { distro: ubuntu, release: resolute, arch: arm64 }
+    env:
+      COLDSNAP_VERSION: 0.12.0
+      OUT: out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: image-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
+          path: ${{ env.OUT }}
+
+      - uses: actions/cache/restore@v4
+        id: coldsnap-cache
+        with:
+          path: ~/.cargo/bin/coldsnap
+          key: coldsnap-${{ env.COLDSNAP_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
+      # No prebuilt coldsnap releases exist. Save the binary right away, so a later failure in
+      # this job doesn't throw the compile away.
+      - name: Install coldsnap
+        if: steps.coldsnap-cache.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          cargo +stable install --locked coldsnap --version "$COLDSNAP_VERSION"
+
+      - uses: actions/cache/save@v4
+        if: steps.coldsnap-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cargo/bin/coldsnap
+          key: ${{ steps.coldsnap-cache.outputs.cache-primary-key }}
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.PUBLISH_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Publish candidate AMI
+        run: publish/publish.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
+
+      - name: Summary
+        run: |
+          { echo "### ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}"
+            echo '```'; cat "$OUT/ami.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      # Hand-off to the EC2 smoke test.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ami-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
+          path: ${{ env.OUT }}/ami.json
+
+  # PR candidates only serve the EC2 smoke test; main builds and publishes its own image.
+  # When a PR is closed or merged, remove the AMIs and snapshots published from it.
+  delete-pr-candidates:
+    name: delete PR candidates
+    if: >-
+      github.event_name == 'pull_request_target' && vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != '' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4   # main, never the PR's code
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.PUBLISH_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # $GITHUB_REF is main here; the PR's candidates are tagged with its merge ref.
+      - name: Delete candidates of PR ${{ github.event.pull_request.number }}
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: publish/delete-candidates.sh "refs/pull/$PR_NUMBER/merge"
