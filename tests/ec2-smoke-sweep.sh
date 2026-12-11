@@ -1,6 +1,9 @@
 #!/bin/bash
 # Backstop for smoke-test instances nothing else terminated: terminate every instance tagged
-# sal-ami:role=smoke-test that was launched more than MAX_AGE_MIN minutes ago, whatever its run or ref.
+# sal-ami:role=smoke-test that was launched more than MAX_AGE_MIN minutes ago, whatever its run or ref,
+# and delete detached (available) volumes with that tag. The smoke test's root volume is
+# DeleteOnTermination, but IAM can't enforce that, so a volume can outlive its instance; the role
+# requires the tag on every volume it launches.
 # The smoke job, its exit trap and its workflow cleanup step need the runner; the guest's deadline
 # timer needs cloud-init to get to runcmd. This needs neither: CI runs it on a schedule from main.
 # Usage: tests/ec2-smoke-sweep.sh      Env: AWS_REGION, MAX_AGE_MIN (default 90: above the smoke job's
@@ -23,4 +26,13 @@ for id in $ids; do
   aws ec2 terminate-instances --instance-ids "$id" --output text --query 'TerminatingInstances[0].CurrentState.Name' || rc=1
 done
 [[ -n "$ids" ]] || echo "No smoke-test instances older than $MAX_AGE_MIN minutes"
+
+vols=$(aws ec2 describe-volumes --output text --query 'Volumes[].VolumeId' \
+  --filters "Name=tag:sal-ami:role,Values=smoke-test" "Name=status,Values=available") ||
+  { echo "could not list volumes" >&2; exit 1; }
+for v in $vols; do
+  echo "Deleting detached volume $v"
+  aws ec2 delete-volume --volume-id "$v" || rc=1
+done
+[[ -n "$vols" ]] || echo "No detached smoke-test volumes"
 exit $rc
