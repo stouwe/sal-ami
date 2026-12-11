@@ -33,6 +33,7 @@
           "aws:TagKeys": [
             "Name",
             "sal-ami:role",
+            "sal-ami:smoke-run",
             "sal-ami:smoke-test-of",
             "sal-ami:git-ref"
           ]

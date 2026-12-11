@@ -198,7 +198,8 @@ jobs:
           - { distro: ubuntu, release: resolute, arch: arm64 }
     env:
       OUT: out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
-      INSTANCE_ID_FILE: out/smoke-instance-id
+      # Tagged on the instance (sal-ami:smoke-run), so the Terminate step finds it without its id.
+      RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v4
 
@@ -220,14 +221,15 @@ jobs:
         run: tests/ec2-smoke.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
 
       # The script terminates its instance itself; this covers a runner that killed it first
-      # (cancellation sends SIGINT, then SIGTERM, then kills).
+      # (cancellation sends SIGINT, then SIGTERM, then kills), even before it learned the id.
       - name: Terminate instance
         if: always()
         run: |
-          if [ -s "$INSTANCE_ID_FILE" ]; then
-            aws ec2 terminate-instances --instance-ids "$(cat "$INSTANCE_ID_FILE")" \
-              --query 'TerminatingInstances[0].CurrentState.Name' --output text
-          fi
+          ids=$(aws ec2 describe-instances --output text --query 'Reservations[].Instances[].InstanceId' \
+            --filters "Name=tag:sal-ami:smoke-run,Values=$RUN_ID" "Name=instance-state-name,Values=pending,running,stopping,stopped")
+          for id in $ids; do
+            aws ec2 terminate-instances --instance-ids "$id" --query 'TerminatingInstances[0].CurrentState.Name' --output text
+          done
 
       - name: Summary
         if: always()
