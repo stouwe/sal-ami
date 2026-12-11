@@ -56,11 +56,14 @@ write_ami_json() {
 }
 
 # Re-running a publish for the same image (e.g. "re-run failed jobs") reuses the AMI it registered.
-# The name includes the image hash, so a match is the same image.
-EXISTING=$(aws ec2 describe-images --owners self --filters "Name=name,Values=$NAME" \
-             --query 'Images[0].[ImageId,State,BlockDeviceMappings[0].Ebs.SnapshotId]' --output text)
+# The name includes the image hash, but the name is public (job summary, artifact): another ref
+# (e.g. a PR run) could register its own AMI under it first. Only reuse what this ref registered.
+EXISTING=$(aws ec2 describe-images --owners self --filters "Name=name,Values=$NAME" --output text \
+             --query "Images[0].[ImageId,State,BlockDeviceMappings[0].Ebs.SnapshotId,Tags[?Key=='sal-ami:git-ref'].Value|[0]]")
 if [[ "$EXISTING" != None* ]]; then
-  read -r AMI STATE SNAP <<<"$EXISTING"
+  read -r AMI STATE SNAP EXISTING_REF <<<"$EXISTING"
+  [[ "$EXISTING_REF" == "${GITHUB_REF:-local}" ]] ||
+    die "$NAME is already registered as $AMI for ref $EXISTING_REF, not ${GITHUB_REF:-local}"
   if [[ "$STATE" == available || "$STATE" == pending ]]; then
     echo "Already published as $AMI ($STATE)"
     aws ec2 wait image-available --image-ids "$AMI"
