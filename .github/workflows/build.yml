@@ -4,10 +4,16 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, closed]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# A new push to a PR, or closing it, cancels that PR's run in progress. Other runs never cancel or queue.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # Every build of main and of same-repo PRs becomes a candidate AMI, so the EC2 smoke test can run
@@ -18,6 +24,7 @@ env:
 jobs:
   build-and-boot:
     name: ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
+    if: github.event.action != 'closed'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -157,3 +164,26 @@ jobs:
         with:
           name: ami-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
           path: ${{ env.OUT }}/ami.json
+
+  # PR candidates only serve the EC2 smoke test; main builds and publishes its own image.
+  # When a PR is closed or merged, remove the AMIs and snapshots published from it.
+  delete-pr-candidates:
+    name: delete PR candidates
+    if: github.event.action == 'closed' && vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != '' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}   # the PR's merge ref may be gone once it is closed
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.PUBLISH_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Delete candidates of ${{ github.ref }}
+        run: publish/delete-candidates.sh "$GITHUB_REF"

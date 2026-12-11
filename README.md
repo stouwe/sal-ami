@@ -49,7 +49,9 @@ downloads the raw image, uploads it as an EBS snapshot with [coldsnap](https://g
 and registers a private AMI (`sal-ami-<distro>-<release>-<arch>-<build time>-<image sha256 prefix>`: UEFI, ENA, IMDSv2 required).
 The AMI and snapshot are tagged with the source commit, the git ref (`sal-ami:git-ref`: `refs/heads/main`
 or `refs/pull/<n>/merge`), the image sha256 and `sal-ami:status=candidate`. PR builds become AMIs too, so
-the EC2 smoke test can run against them; only `main` builds are meant to go further.
+the EC2 smoke test can run against them; only `main` builds are meant to go further. When a PR is closed or
+merged, the `delete PR candidates` job deregisters its AMIs and deletes its snapshots
+(`publish/delete-candidates.sh <git-ref>`), and a new push to a PR cancels that PR's run still in progress.
 No instance is launched. If a step fails or the job is cancelled, the script deregisters the AMI and deletes
 the snapshot. Re-running the job for the same image reuses the AMI it already registered, or, if there
 is none, first deletes snapshots an earlier attempt left behind.
