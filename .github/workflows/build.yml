@@ -19,7 +19,9 @@ jobs:
       matrix:
         include:
           - { distro: ubuntu, release: noble, arch: amd64, runner: ubuntu-24.04,     qemu: "qemu-system-x86 ovmf" }
+          - { distro: ubuntu, release: resolute, arch: amd64, runner: ubuntu-24.04,     qemu: "qemu-system-x86 ovmf" }
           - { distro: ubuntu, release: noble, arch: arm64, runner: ubuntu-24.04-arm, qemu: "qemu-system-arm qemu-efi-aarch64" }
+          - { distro: ubuntu, release: resolute, arch: arm64, runner: ubuntu-24.04-arm, qemu: "qemu-system-arm qemu-efi-aarch64" }
     steps:
       - uses: actions/checkout@v4
 

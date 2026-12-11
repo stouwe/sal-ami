@@ -4,7 +4,6 @@ Known gaps
   The size budget is enforced by tests/check-image.sh (MAX_USED_MIB / MIN_FREE_MIB).
 - arm64 CI boots run under TCG (hosted arm runners have no /dev/kvm), with a
   neoverse-n1 CPU model (no PAuth emulation) and up to 4 vCPUs.
-- Run and verify the resolute release.
 - Time sync uses ntp.ubuntu.com; on EC2, Amazon Time Sync (169.254.169.123) works
   without internet access. The boot test needs outbound NTP (UDP 123).
 - Boot test covers NVMe and virtio-blk, not Xen or ENA (EC2 test only).
