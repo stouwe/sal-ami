@@ -2,14 +2,41 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "UploadSnapshot",
+      "Sid": "StartCandidateSnapshot",
+      "Effect": "Allow",
+      "Action": "ebs:StartSnapshot",
+      "Resource": "arn:aws:ec2:*::snapshot/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/sal-ami:status": "candidate"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "Name",
+            "sal-ami:distro",
+            "sal-ami:release",
+            "sal-ami:arch",
+            "sal-ami:source-commit",
+            "sal-ami:image-sha256",
+            "sal-ami:git-ref",
+            "sal-ami:status"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "WriteCandidateSnapshot",
       "Effect": "Allow",
       "Action": [
-        "ebs:StartSnapshot",
         "ebs:PutSnapshotBlock",
         "ebs:CompleteSnapshot"
       ],
-      "Resource": "arn:aws:ec2:*::snapshot/*"
+      "Resource": "arn:aws:ec2:*::snapshot/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/sal-ami:status": "candidate"
+        }
+      }
     },
     {
       "Sid": "TagSnapshotOnCreate",
@@ -36,13 +63,30 @@
       }
     },
     {
-      "Sid": "RegisterImage",
+      "Sid": "RegisterCandidateImage",
       "Effect": "Allow",
       "Action": "ec2:RegisterImage",
-      "Resource": "arn:aws:ec2:*::image/*"
+      "Resource": "arn:aws:ec2:*::image/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/sal-ami:status": "candidate"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "Name",
+            "sal-ami:distro",
+            "sal-ami:release",
+            "sal-ami:arch",
+            "sal-ami:source-commit",
+            "sal-ami:image-sha256",
+            "sal-ami:git-ref",
+            "sal-ami:status"
+          ]
+        }
+      }
     },
     {
-      "Sid": "RegisterImageFromOwnSnapshots",
+      "Sid": "RegisterImageFromCandidateSnapshots",
       "Effect": "Allow",
       "Action": "ec2:RegisterImage",
       "Resource": "arn:aws:ec2:*::snapshot/*",

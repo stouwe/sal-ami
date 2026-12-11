@@ -13,7 +13,11 @@
           "token.actions.githubusercontent.com:sub": [
             "repo:OWNER/REPO:ref:refs/heads/main",
             "repo:OWNER/REPO:pull_request"
-          ]
+          ],
+          "token.actions.githubusercontent.com:repository_id": "REPOSITORY_ID"
+        },
+        "StringLike": {
+          "token.actions.githubusercontent.com:job_workflow_ref": "OWNER/REPO/.github/workflows/build.yml@*"
         }
       }
     }

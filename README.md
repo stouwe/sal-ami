@@ -57,15 +57,18 @@ is none, first deletes snapshots an earlier attempt left behind.
 Only the publish job can get AWS credentials. It assumes a role over GitHub OIDC and needs two repository
 variables (Settings → Secrets and variables → Actions → Variables); without them, publishing is skipped:
 - `PUBLISH_ROLE_ARN`: a role with [publish/iam/publish-policy.json](publish/iam/publish-policy.json) and
-  a trust policy like [publish/iam/trust-policy.json](publish/iam/trust-policy.json) (fill in the account and `owner/repo`).
+  a trust policy like [publish/iam/trust-policy.json](publish/iam/trust-policy.json) (fill in the account, `owner/repo`
+  and the repository id from `gh api repos/<owner>/<repo> --jq .id`).
   It accepts `main` and `pull_request` runs. GitHub gives fork PRs no OIDC token, but anyone who can push
   a branch here can change the workflow in a PR and use the role;
 - `AWS_REGION`: the region to publish to.
 
-The policy only lets the role tag snapshots and AMIs while creating them, with the script's tag keys
-and `sal-ami:status=candidate`. It can register AMIs only from its own `candidate`-tagged snapshots,
-and delete or deregister only `candidate`-tagged resources. So it can't tag and then delete other
-snapshots in the account, and it can't mark anything as tested. If the account has EBS encryption by default
+The policy only lets the role create snapshots and AMIs tagged with the script's tag keys and
+`sal-ami:status=candidate`, write blocks only to such snapshots, register AMIs only from them, and
+delete or deregister only `candidate` resources. It can't tag existing resources, so it can't relabel
+and delete other snapshots in the account, and it can't mark anything as tested. The trust policy also
+pins the immutable repository id and the `build.yml` workflow (AWS STS's GitHub claim condition keys).
+Promotion is a separate, `main`-only role (see principle 4 in doc/project_principles.md). If the account has EBS encryption by default
 on, snapshots and AMIs come out encrypted (with a customer-managed key, the role also needs KMS
 permissions on it), and AMIs encrypted with the AWS-managed key can't be shared or made public.
 
