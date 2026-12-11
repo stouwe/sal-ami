@@ -41,15 +41,38 @@
       }
     },
     {
-      "Sid": "LaunchIntoNetwork",
+      "Sid": "LaunchIntoSmokeNetwork",
       "Effect": "Allow",
       "Action": "ec2:RunInstances",
       "Resource": [
         "arn:aws:ec2:*:*:subnet/*",
-        "arn:aws:ec2:*:*:security-group/*",
-        "arn:aws:ec2:*:*:network-interface/*",
-        "arn:aws:ec2:*:*:spot-instances-request/*"
-      ]
+        "arn:aws:ec2:*:*:security-group/*"
+      ],
+      "Condition": {
+        "ArnLike": {
+          "ec2:Vpc": "arn:aws:ec2:*:*:vpc/VPC_ID"
+        }
+      }
+    },
+    {
+      "Sid": "LaunchWithoutPublicIpv4",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:*:*:network-interface/*",
+      "Condition": {
+        "ArnLike": {
+          "ec2:Vpc": "arn:aws:ec2:*:*:vpc/VPC_ID"
+        },
+        "Bool": {
+          "ec2:AssociatePublicIpAddress": "false"
+        }
+      }
+    },
+    {
+      "Sid": "LaunchAsSpot",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:*:*:spot-instances-request/*"
     },
     {
       "Sid": "TagOnLaunch",
@@ -84,7 +107,7 @@
       "Sid": "SshThroughInstanceConnectEndpoint",
       "Effect": "Allow",
       "Action": "ec2-instance-connect:OpenTunnel",
-      "Resource": "arn:aws:ec2:*:*:instance-connect-endpoint/*",
+      "Resource": "arn:aws:ec2:*:*:instance-connect-endpoint/INSTANCE_CONNECT_ENDPOINT_ID",
       "Condition": {
         "NumericEquals": {
           "ec2-instance-connect:remotePort": "22"

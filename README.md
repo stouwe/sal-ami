@@ -126,20 +126,24 @@ and Graviton without emulation.
   Spot interruption): exit code 2, the AMI is left alone and untested, since that may be the environment and
   not the image. `sal-ami:status` stays `candidate`. Only promotion (from `main`) changes it, so PR AMIs are
   still found by the delete-on-close job. `smoke-test.json` and the instance's console log are uploaded as artifacts.
-  A failed AMI is gone, so "re-run failed jobs" can't retest it; re-run all jobs.
+  A failed AMI is gone, so "re-run failed jobs" can't retest it; re-run all jobs. Exit code 3 means that,
+  whatever the result, cleanup didn't finish (an instance, or a failed AMI or snapshot, may remain); the
+  workflow then runs its own cleanup.
 
 One-time setup in the account (all free):
 1. A VPC with an IPv6 CIDR, one or more private subnets (one per AZ for more Spot choices) with an IPv6 CIDR,
    and an egress-only internet gateway with a `::/0` route in their route table.
 2. A security group for the instances, allowing inbound TCP 22 from the endpoint's security group, and an
    EC2 Instance Connect Endpoint in one of the subnets whose security group allows outbound TCP 22 to it.
-3. A role with [publish/iam/smoke-test-policy.json](publish/iam/smoke-test-policy.json) and the same
-   trust policy as the publish role ([publish/iam/trust-policy.json](publish/iam/trust-policy.json)).
+3. A role with [publish/iam/smoke-test-policy.json](publish/iam/smoke-test-policy.json) (fill in `VPC_ID` and
+   `INSTANCE_CONNECT_ENDPOINT_ID`) and the same trust policy as the publish role
+   ([publish/iam/trust-policy.json](publish/iam/trust-policy.json)). A PR can change the workflow, so the
+   policy itself enforces the network: launches only into that VPC, with `AssociatePublicIpAddress=false`
+   set explicitly, and SSH tunnels only through that endpoint (port 22).
    It can launch only candidate AMIs published from the run's own git ref (TIP `ref` claim), tag instances
    and volumes `sal-ami:role=smoke-test`, terminate and read the console of only those, set only the
-   `sal-ami:smoke-test` tag on its own candidates, and deregister/delete only those. It can open SSH tunnels
-   through any Instance Connect Endpoint in the account (port 22 only); narrow the resource to your endpoint's
-   ARN if the account has others. A PR can change the workflow and tag its own AMI `passed`; that is harmless
+   `sal-ami:smoke-test` tag on its own candidates, and deregister/delete only those. A PR can change the
+   workflow and tag its own AMI `passed`; that is harmless
    because PR AMIs are never promoted. If AMIs are encrypted with a customer-managed KMS key, the role also
    needs `kms:CreateGrant`/`kms:Decrypt` on it to launch them.
 4. Repository variables: `SMOKE_TEST_ROLE_ARN`, `SMOKE_TEST_SUBNET_IDS` (comma-separated),
