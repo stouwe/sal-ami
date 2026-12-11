@@ -6,9 +6,12 @@ Known gaps
 - Boot test covers NVMe and virtio-blk, not Xen or ENA (EC2 test only).
 - Size reduction: kernel module pruning (resolute's linux-image-aws also pulls zfs modules),
   cloud-init's Python weight. resolute uses ~55 MiB more root fs than noble.
-- EC2 smoke test: launch candidate AMIs (separate role). Record the result in its own tag
-  (e.g. sal-ami:smoke-test=passed|failed); sal-ami:status changes only on promotion (main), so PR AMIs
-  stay candidates and the delete-on-close job finds them. A cancelled test must still terminate its instance.
+- The image's /etc/hostname comes from the build host (journal lines before cloud-init sets the
+  hostname show "runnervmhf5zu", "ip-10-0-136-243"). Principle 7: nothing from the build host leaks in.
+- arm64 GRUB prints "serial port `com0' isn't found" / "terminal `serial' isn't found": the grub.cfg
+  serial commands are x86-only; boot continues, but the arm64 config should not emit them.
+- Promotion: from main only, pick AMIs tagged sal-ami:smoke-test=passed (re-check the tag's git-ref is main),
+  set sal-ami:status, update an SSM "latest" parameter. Separate role.
 - Candidate AMIs and snapshots from main accumulate (one pair per arch per push); add a retention
   policy (keep the last N, never promoted ones). PR candidates are deleted when the PR closes; a
   scheduled backstop for missed closes would need its own permission (its TIP ref is main, event schedule).
