@@ -41,4 +41,4 @@ The guest then reboots, must come back with the same SSH host keys and pass the 
 powers off. Finally the test fails if any IMDS request was made without a token (IMDSv1) or if there
 was no kernel output on `ttyS0`.
 
-Layout: `build.sh` (generic), `distros/<distro>/` (packages, mirrors), `tests/`.
+Layout: `build.sh` (generic entry point), `lib/` (shared build steps), `distros/<distro>/` (packages, mirrors), `tests/`.
