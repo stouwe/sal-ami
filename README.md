@@ -43,17 +43,22 @@ was no kernel output on `ttyS0`.
 
 ## Publish (CI)
 
-On pushes to `main` (and manual runs on `main`), after the build and boot tests pass, the `publish` job
+On pushes to `main`, manual runs on `main` and pull requests from branches in this repository, after the
+build and boot tests pass, the `publish` job
 downloads the raw image, uploads it as an EBS snapshot with [coldsnap](https://github.com/awslabs/coldsnap)
 and registers a private AMI (`sal-ami-<distro>-<release>-<arch>-<build time>-<image sha256 prefix>`: UEFI, ENA, IMDSv2 required).
-The AMI and snapshot are tagged with the source commit, the image sha256 and `sal-ami:status=candidate`.
+The AMI and snapshot are tagged with the source commit, the git ref (`sal-ami:git-ref`: `refs/heads/main`
+or `refs/pull/<n>/merge`), the image sha256 and `sal-ami:status=candidate`. PR builds become AMIs too, so
+the EC2 smoke test can run against them; only `main` builds are meant to go further.
 No instance is launched. If a step fails or the job is cancelled, the script deregisters the AMI and deletes
 the snapshot. Re-running the job for the same image reuses the AMI it already registered.
 
 Only the publish job can get AWS credentials. It assumes a role over GitHub OIDC and needs two repository
 variables (Settings → Secrets and variables → Actions → Variables); without them, publishing is skipped:
 - `PUBLISH_ROLE_ARN`: a role with [publish/iam/publish-policy.json](publish/iam/publish-policy.json) and
-  a trust policy like [publish/iam/trust-policy.json](publish/iam/trust-policy.json) (fill in the account and `owner/repo`);
+  a trust policy like [publish/iam/trust-policy.json](publish/iam/trust-policy.json) (fill in the account and `owner/repo`).
+  It accepts `main` and `pull_request` runs. GitHub gives fork PRs no OIDC token, but anyone who can push
+  a branch here can change the workflow in a PR and use the role;
 - `AWS_REGION`: the region to publish to.
 
 The policy only lets the role tag snapshots while creating them, register AMIs from its own

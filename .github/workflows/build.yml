@@ -10,9 +10,10 @@ permissions:
   contents: read
 
 env:
-  # Publishing runs only on main, and only where the repo has the AWS variables set (not on forks).
+  # Every build of main and of same-repo PRs becomes a candidate AMI, so the EC2 smoke test can run
+  # against it. Fork PRs get no OIDC token, and repos without the AWS variables skip publishing.
   # Keep in sync with the publish job's `if` (jobs.<id>.if can't read env).
-  PUBLISH: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != '' }}
+  PUBLISH: ${{ vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != '' && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
 
 jobs:
   build-and-boot:
@@ -95,7 +96,7 @@ jobs:
   publish:
     name: publish ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
     needs: build-and-boot
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != ''
+    if: vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != '' && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-24.04
     timeout-minutes: 45   # a cold coldsnap compile is slow; later runs use the cache
     permissions:

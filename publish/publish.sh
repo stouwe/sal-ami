@@ -45,6 +45,7 @@ TAGS=(
   "sal-ami:arch=$ARCH"
   "sal-ami:source-commit=$COMMIT"
   "sal-ami:image-sha256=$SHA"
+  "sal-ami:git-ref=${GITHUB_REF:-local}"   # refs/heads/main, refs/pull/<n>/merge, ...
   "sal-ami:status=candidate"
 )
 SNAP_TAGS=("${TAGS[@]}" "sal-ami:publish-id=$PUBLISH_ID")
