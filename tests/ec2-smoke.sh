@@ -80,24 +80,21 @@ read -r IMG_STATE IMG_ARCH IMG_STATUS IMG_REF < <(aws ec2 describe-images --imag
 [[ "$IMG_REF" == "$GIT_REF" ]] || die "$AMI was published from $IMG_REF, not $GIT_REF"
 
 RUN_ID=${RUN_ID:-$(cat /proc/sys/kernel/random/uuid)}
-WORK=$(mktemp -d); IID=; LAUNCHED=; DONE=; T_START=$SECONDS
-# Instances of this run that are not terminated yet. Covers a launch whose response was lost (the
-# run was cancelled before IID was set, or run-instances failed after EC2 created the instance).
-run_instances() {
-  aws ec2 describe-instances --output text --query 'Reservations[].Instances[].InstanceId' \
-    --filters "Name=tag:sal-ami:smoke-run,Values=$RUN_ID" "Name=instance-state-name,Values=pending,running,stopping,stopped"
-}
+WORK=$(mktemp -d); IID=; LAUNCHED=; UNSURE=; DONE=; T_START=$SECONDS
+# Terminates IID and every other instance tagged with this run. A launch whose response was lost
+# (cancelled while run-instances was in flight, or an attempt that failed after EC2 created the
+# instance) may take a while to show up, so then keep looking (tests/ec2-smoke-cleanup.sh).
 cleanup() {
-  local rc=$? ids
+  local rc=$?
   [[ -n "$DONE" ]] && return
   DONE=1                           # run once (EXIT fires again after a signal trap exits)
   set +e
+  if [[ -n "$IID" ]]; then
+    echo "Terminating $IID" >&2
+    aws ec2 terminate-instances --instance-ids "$IID" --output text --query 'TerminatingInstances[0].CurrentState.Name' >&2
+  fi
   if [[ -n "$LAUNCHED" ]]; then
-    ids=$(echo $IID $(run_instances) | tr ' ' '\n' | sort -u)
-    for id in $ids; do
-      echo "Terminating $id" >&2
-      aws ec2 terminate-instances --instance-ids "$id" --output text --query 'TerminatingInstances[0].CurrentState.Name' >&2
-    done
+    "$ROOT_DIR/tests/ec2-smoke-cleanup.sh" "$RUN_ID" "$([[ -z "$IID" || -n "$UNSURE" ]] && echo 4 || echo 1)"
   fi
   rm -rf "$WORK"
   return $rc
@@ -206,6 +203,11 @@ launch() {
     --user-data "file://$WORK/user-data" --tag-specifications "$tag_spec" "${args[@]}" </dev/null
 }
 
+# The run id tags this run's instances, and cleanup terminates every live instance with it.
+[[ -z $(aws ec2 describe-instances --output text \
+  --query 'Reservations[].Instances[].InstanceId' --filters "Name=tag:sal-ami:smoke-run,Values=$RUN_ID" \
+  "Name=instance-state-name,Values=pending,running,stopping,stopped") ]] ||
+  die "instances tagged sal-ami:smoke-run=$RUN_ID are still running; use a new RUN_ID (or tests/ec2-smoke-cleanup.sh $RUN_ID)"
 MARKET= TYPE= SUBNET= PRICE=
 LAUNCHED=1   # from here on, cleanup also looks for this run's instances by tag
 while read -r price type subnet; do
@@ -213,7 +215,7 @@ while read -r price type subnet; do
   if IID=$(launch spot "$type" "$subnet" 2>"$WORK/launch.err"); then
     MARKET=spot TYPE=$type SUBNET=$subnet PRICE=$price; break
   fi
-  IID=; sed 's/^/  /' "$WORK/launch.err" >&2
+  IID=; UNSURE=1; sed 's/^/  /' "$WORK/launch.err" >&2   # it may have launched anyway
 done < <(head -n "$MAX_ATTEMPTS" "$WORK/offers")
 if [[ -z "$IID" && "$ON_DEMAND_FALLBACK" == 1 ]]; then
   read -r _ type subnet < "$WORK/offers"

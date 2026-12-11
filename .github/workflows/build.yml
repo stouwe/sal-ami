@@ -214,22 +214,19 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
 
       - name: EC2 smoke test
+        id: smoke
         env:
           SUBNET_IDS: ${{ vars.SMOKE_TEST_SUBNET_IDS }}
           SECURITY_GROUP_IDS: ${{ vars.SMOKE_TEST_SECURITY_GROUP_IDS }}
           INSTANCE_CONNECT_ENDPOINT_ID: ${{ vars.SMOKE_TEST_INSTANCE_CONNECT_ENDPOINT_ID }}
         run: tests/ec2-smoke.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
 
-      # The script terminates its instance itself; this covers a runner that killed it first
+      # The script terminates its instances itself; this covers a runner that killed it first
       # (cancellation sends SIGINT, then SIGTERM, then kills), even before it learned the id.
-      - name: Terminate instance
-        if: always()
-        run: |
-          ids=$(aws ec2 describe-instances --output text --query 'Reservations[].Instances[].InstanceId' \
-            --filters "Name=tag:sal-ami:smoke-run,Values=$RUN_ID" "Name=instance-state-name,Values=pending,running,stopping,stopped")
-          for id in $ids; do
-            aws ec2 terminate-instances --instance-ids "$id" --query 'TerminatingInstances[0].CurrentState.Name' --output text
-          done
+      # Retries, since a just-launched instance may not be listed yet.
+      - name: Terminate instances
+        if: always() && (steps.smoke.outcome == 'failure' || steps.smoke.outcome == 'cancelled')
+        run: tests/ec2-smoke-cleanup.sh "$RUN_ID" 4
 
       - name: Summary
         if: always()
