@@ -58,13 +58,17 @@ write_ami_json() {
 # Re-running a publish for the same image (e.g. "re-run failed jobs") reuses the AMI it registered.
 # The name includes the image hash, so a match is the same image.
 EXISTING=$(aws ec2 describe-images --owners self --filters "Name=name,Values=$NAME" \
-             --query 'Images[0].[ImageId,BlockDeviceMappings[0].Ebs.SnapshotId]' --output text)
+             --query 'Images[0].[ImageId,State,BlockDeviceMappings[0].Ebs.SnapshotId]' --output text)
 if [[ "$EXISTING" != None* ]]; then
-  read -r AMI SNAP <<<"$EXISTING"
-  echo "Already published as $AMI"
-  aws ec2 wait image-available --image-ids "$AMI"
-  write_ami_json
-  exit 0
+  read -r AMI STATE SNAP <<<"$EXISTING"
+  if [[ "$STATE" == available || "$STATE" == pending ]]; then
+    echo "Already published as $AMI ($STATE)"
+    aws ec2 wait image-available --image-ids "$AMI"
+    write_ami_json
+    exit 0
+  fi
+  echo "Removing $AMI ($STATE) from an earlier attempt"   # e.g. failed; its snapshot goes below
+  aws ec2 deregister-image --image-id "$AMI"
 fi
 
 # Snapshots of this image (tag Name=$NAME, which includes the image hash) without an AMI are

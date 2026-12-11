@@ -57,8 +57,10 @@ is none, first deletes snapshots an earlier attempt left behind.
 Only the publish job can get AWS credentials. It assumes a role over GitHub OIDC and needs two repository
 variables (Settings → Secrets and variables → Actions → Variables); without them, publishing is skipped:
 - `PUBLISH_ROLE_ARN`: a role with [publish/iam/publish-policy.json](publish/iam/publish-policy.json) and
-  a trust policy like [publish/iam/trust-policy.json](publish/iam/trust-policy.json) (fill in the account, `owner/repo`
-  and the repository id from `gh api repos/<owner>/<repo> --jq .id`).
+  a trust policy like [publish/iam/trust-policy.json](publish/iam/trust-policy.json). Fill in the account id,
+  `OWNER/REPO`, `REPOSITORY_ID` (`gh api repos/<owner>/<repo> --jq .id`) and `SUB_CLAIM_PREFIX`
+  (`gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix`; repositories
+  using immutable subjects get e.g. `repo:owner@123/repo@456`, older ones `repo:owner/repo`).
   It accepts `main` and `pull_request` runs. GitHub gives fork PRs no OIDC token, but anyone who can push
   a branch here can change the workflow in a PR and use the role;
 - `AWS_REGION`: the region to publish to.
