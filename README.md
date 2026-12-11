@@ -147,7 +147,8 @@ One-time setup in the account (all free):
    instance types up to `*.large`, volumes up to 8 GiB. That is not a cost ceiling: the number of
    launches, volume type and provisioned IOPS aren't limited (account quotas and the sweep bound those).
    Nor is `DeleteOnTermination` (IAM has no condition key for it); every launched volume must carry the
-   `sal-ami:role=smoke-test` tag, and the sweep also deletes detached volumes with it.
+   `sal-ami:role=smoke-test` tag, and the sweep also deletes detached volumes with it. Likewise termination
+   protection: the sweep may clear it (that attribute only, only to false) before terminating.
    It can launch only candidate AMIs published from the run's own git ref (TIP `ref` claim), tag instances
    and volumes `sal-ami:role=smoke-test`, terminate and read the console of only those, set only the
    `sal-ami:smoke-test` tag on its own candidates, and deregister/delete only those. A PR can change the
