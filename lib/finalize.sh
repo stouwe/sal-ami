@@ -6,6 +6,7 @@ finalize_cleanup() {
   local d
   dpkg-query --root="$MNT" -Wf '${Installed-Size}\t${Package}\t${Version}\n' | sort -rn > "$OUT/packages.tsv"
 
+  distro_sources_list > "$MNT/etc/apt/sources.list"   # the image uses the live mirror, not the snapshot
   umount "$MNT/var/cache/apt" "$MNT/var/lib/apt/lists"
   # debootstrap's own downloads sit underneath the tmpfs mounts; keep only apt's partial/ dirs.
   find "$MNT/var/cache/apt" "$MNT/var/lib/apt/lists" -mindepth 1 -not -path '*/partial' -not -path '*/partial/*' \
@@ -25,24 +26,34 @@ finalize_manifest() {
   df -h "$MNT" | tail -1
   USED_BYTES=$(( $(stat -f -c '%b - %f' "$MNT") ))
   USED_BYTES=$(( USED_BYTES * $(stat -f -c %S "$MNT") ))
-  PKG_COUNT=$(wc -l < "$OUT/packages.tsv")
   fstrim "$MNT"                      # punch holes so the backing file stays sparse
   umount "$MNT/boot/efi"
   umount "$MNT"
   losetup -d "$LOOP"; LOOP=""
   IMG_SHA=$(sha256sum "$IMG" | cut -d' ' -f1)
-  cat > "$OUT/manifest.json" <<EOT
-{
-  "distro": "$DISTRO",
-  "release": "$RELEASE",
-  "arch": "$ARCH",
-  "image_bytes": $(stat -c %s "$IMG"),
-  "root_used_bytes": $USED_BYTES,
-  "package_count": $PKG_COUNT,
-  "image_sha256": "$IMG_SHA",
-  "source_commit": "$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || echo unknown)",
-  "built_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-}
-EOT
+  SOURCE_COMMIT=$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || echo unknown)
+  BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  DISTRO=$DISTRO RELEASE=$RELEASE ARCH=$ARCH USED_BYTES=$USED_BYTES IMG_SHA=$IMG_SHA \
+  SOURCE_COMMIT=$SOURCE_COMMIT BUILT_AT=$BUILT_AT SNAPSHOT="${SNAPSHOT:-}" \
+  python3 - "$OUT" <<'EOPY'
+import json, os, sys
+out = sys.argv[1]
+e = os.environ
+with open(f"{out}/packages.tsv") as f:
+    pkgs = dict(l.rstrip("\n").split("\t")[1:3] for l in f if l.strip())
+with open(f"{out}/manifest.json", "w") as f:
+    json.dump({
+        "distro": e["DISTRO"], "release": e["RELEASE"], "arch": e["ARCH"],
+        "image_bytes": os.path.getsize(f"{out}/image.raw"),
+        "root_used_bytes": int(e["USED_BYTES"]),
+        "package_count": len(pkgs),
+        "packages": dict(sorted(pkgs.items())),
+        "snapshot": e.get("SNAPSHOT") or None,
+        "image_sha256": e["IMG_SHA"],
+        "source_commit": e["SOURCE_COMMIT"],
+        "built_at": e["BUILT_AT"],
+    }, f, indent=2)
+    f.write("\n")
+EOPY
   chown -R "${SUDO_UID:-0}:${SUDO_GID:-0}" "$OUT"
 }

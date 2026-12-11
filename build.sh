@@ -9,7 +9,8 @@ RELEASE=${2:?}
 ARCH=${3:?}
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-[[ $EUID -eq 0 ]] || exec sudo -E "$0" "$@"
+# sudo-rs ignores -E, so name the variables the build reads.
+[[ $EUID -eq 0 ]] || exec sudo --preserve-env=SNAPSHOT,MIRROR,IMG_SIZE,ESP_SIZE "$0" "$@"
 
 DISTRO_DIR="$ROOT_DIR/distros/$DISTRO"
 [[ -f "$DISTRO_DIR/config.sh" ]] || { echo "unknown distro: $DISTRO" >&2; exit 1; }
