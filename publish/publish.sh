@@ -36,7 +36,6 @@ echo "Verifying image checksum"
 
 # Deterministic, sortable name: one AMI per image (AMI names can't contain ':').
 NAME="sal-ami-$DISTRO-$RELEASE-$ARCH-$(date -u -d "$BUILT_AT" +%Y%m%d-%H%M%S)-${SHA:0:12}"
-PUBLISH_ID=$(uuidgen)   # tags this attempt's snapshot, so cleanup can find it without coldsnap's output
 DESC="sal-ami $DISTRO $RELEASE $ARCH, commit ${COMMIT:0:12}"
 TAGS=(
   "Name=$NAME"
@@ -48,7 +47,6 @@ TAGS=(
   "sal-ami:git-ref=${GITHUB_REF:-local}"   # refs/heads/main, refs/pull/<n>/merge, ...
   "sal-ami:status=candidate"
 )
-SNAP_TAGS=("${TAGS[@]}" "sal-ami:publish-id=$PUBLISH_ID")
 
 write_ami_json() {
   jq -n --arg image_id "$AMI" --arg snapshot_id "$SNAP" --arg name "$NAME" --arg region "$AWS_REGION" \
@@ -68,6 +66,17 @@ if [[ "$EXISTING" != None* ]]; then
   exit 0
 fi
 
+# Snapshots of this image (tag Name=$NAME, which includes the image hash) without an AMI are
+# leftovers from an earlier attempt whose cleanup didn't finish. Remove them before uploading again.
+own_snapshots() {
+  aws ec2 describe-snapshots --owner-ids self --output text \
+    --filters "Name=tag:Name,Values=$NAME" --query 'Snapshots[].SnapshotId'
+}
+for s in $(own_snapshots); do
+  echo "Removing leftover snapshot $s from an earlier attempt"
+  aws ec2 delete-snapshot --snapshot-id "$s" || echo "could not delete $s; continuing" >&2
+done
+
 SNAP="" AMI="" DONE=""
 cleanup() {
   local rc=$?
@@ -76,9 +85,8 @@ cleanup() {
   set +e
   echo "publish failed or was interrupted (rc=$rc); removing what was created" >&2
   [[ -n "$AMI" ]] && aws ec2 deregister-image --image-id "$AMI" >&2
-  # Interrupted before coldsnap printed the id: find the snapshot by this attempt's tag.
-  [[ -n "$SNAP" ]] || SNAP=$(aws ec2 describe-snapshots --owner-ids self --output text \
-    --filters "Name=tag:sal-ami:publish-id,Values=$PUBLISH_ID" --query 'Snapshots[].SnapshotId')
+  # Interrupted before coldsnap printed the id: find the snapshot by its Name tag.
+  [[ -n "$SNAP" ]] || SNAP=$(own_snapshots)
   for s in $SNAP; do aws ec2 delete-snapshot --snapshot-id "$s" >&2; done
 }
 trap cleanup EXIT
@@ -86,7 +94,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 coldsnap_tags=()
-for t in "${SNAP_TAGS[@]}"; do coldsnap_tags+=(--tag "Key=${t%%=*},Value=${t#*=}"); done
+for t in "${TAGS[@]}"; do coldsnap_tags+=(--tag "Key=${t%%=*},Value=${t#*=}"); done
 
 echo "Uploading $IMG as an EBS snapshot ($AWS_REGION)"
 # The volume size defaults to the image size (1 GiB); users grow it at launch.

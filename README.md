@@ -51,7 +51,8 @@ The AMI and snapshot are tagged with the source commit, the git ref (`sal-ami:gi
 or `refs/pull/<n>/merge`), the image sha256 and `sal-ami:status=candidate`. PR builds become AMIs too, so
 the EC2 smoke test can run against them; only `main` builds are meant to go further.
 No instance is launched. If a step fails or the job is cancelled, the script deregisters the AMI and deletes
-the snapshot. Re-running the job for the same image reuses the AMI it already registered.
+the snapshot. Re-running the job for the same image reuses the AMI it already registered, or, if there
+is none, first deletes snapshots an earlier attempt left behind.
 
 Only the publish job can get AWS credentials. It assumes a role over GitHub OIDC and needs two repository
 variables (Settings → Secrets and variables → Actions → Variables); without them, publishing is skipped:
