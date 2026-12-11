@@ -34,8 +34,9 @@ BUILT_AT=$(m built_at)
 echo "Verifying image checksum"
 [[ $(sha256sum "$IMG" | cut -d' ' -f1) == "$SHA" ]] || die "image.raw does not match manifest image_sha256"
 
-# Deterministic, sortable name: one AMI per build (AMI names can't contain ':').
-NAME="sal-ami-$DISTRO-$RELEASE-$ARCH-$(date -u -d "$BUILT_AT" +%Y%m%d-%H%M%S)"
+# Deterministic, sortable name: one AMI per image (AMI names can't contain ':').
+NAME="sal-ami-$DISTRO-$RELEASE-$ARCH-$(date -u -d "$BUILT_AT" +%Y%m%d-%H%M%S)-${SHA:0:12}"
+PUBLISH_ID=$(uuidgen)   # tags this attempt's snapshot, so cleanup can find it without coldsnap's output
 DESC="sal-ami $DISTRO $RELEASE $ARCH, commit ${COMMIT:0:12}"
 TAGS=(
   "Name=$NAME"
@@ -46,6 +47,7 @@ TAGS=(
   "sal-ami:image-sha256=$SHA"
   "sal-ami:status=candidate"
 )
+SNAP_TAGS=("${TAGS[@]}" "sal-ami:publish-id=$PUBLISH_ID")
 
 write_ami_json() {
   jq -n --arg image_id "$AMI" --arg snapshot_id "$SNAP" --arg name "$NAME" --arg region "$AWS_REGION" \
@@ -53,12 +55,14 @@ write_ami_json() {
   cat "$OUT/ami.json"
 }
 
-# Re-running a publish for the same build (e.g. "re-run failed jobs") reuses the AMI it registered.
+# Re-running a publish for the same image (e.g. "re-run failed jobs") reuses the AMI it registered.
+# The name includes the image hash, so a match is the same image.
 EXISTING=$(aws ec2 describe-images --owners self --filters "Name=name,Values=$NAME" \
              --query 'Images[0].[ImageId,BlockDeviceMappings[0].Ebs.SnapshotId]' --output text)
 if [[ "$EXISTING" != None* ]]; then
   read -r AMI SNAP <<<"$EXISTING"
   echo "Already published as $AMI"
+  aws ec2 wait image-available --image-ids "$AMI"
   write_ami_json
   exit 0
 fi
@@ -71,20 +75,23 @@ cleanup() {
   set +e
   echo "publish failed or was interrupted (rc=$rc); removing what was created" >&2
   [[ -n "$AMI" ]] && aws ec2 deregister-image --image-id "$AMI" >&2
-  [[ -n "$SNAP" ]] && aws ec2 delete-snapshot --snapshot-id "$SNAP" >&2
+  # Interrupted before coldsnap printed the id: find the snapshot by this attempt's tag.
+  [[ -n "$SNAP" ]] || SNAP=$(aws ec2 describe-snapshots --owner-ids self --output text \
+    --filters "Name=tag:sal-ami:publish-id,Values=$PUBLISH_ID" --query 'Snapshots[].SnapshotId')
+  for s in $SNAP; do aws ec2 delete-snapshot --snapshot-id "$s" >&2; done
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
 coldsnap_tags=()
-for t in "${TAGS[@]}"; do coldsnap_tags+=(--tag "Key=${t%%=*},Value=${t#*=}"); done
+for t in "${SNAP_TAGS[@]}"; do coldsnap_tags+=(--tag "Key=${t%%=*},Value=${t#*=}"); done
 
 echo "Uploading $IMG as an EBS snapshot ($AWS_REGION)"
 # The volume size defaults to the image size (1 GiB); users grow it at launch.
-# If the upload itself fails, coldsnap prints no id and AWS errors out the pending snapshot
-# after coldsnap's timeout; the tags make such leftovers findable.
-SNAP=$(coldsnap upload --no-progress --omit-zero-blocks \
+# All blocks are uploaded, zeros included: with EBS encryption by default, blocks that were
+# never written don't read back as zeros.
+SNAP=$(coldsnap upload --no-progress \
          --description "$DESC" "${coldsnap_tags[@]}" "$IMG")
 echo "Snapshot: $SNAP"
 # aws's waiter allows ~10 min; coldsnap's own --wait gives up after ~3.

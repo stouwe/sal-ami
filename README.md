@@ -45,10 +45,10 @@ was no kernel output on `ttyS0`.
 
 On pushes to `main` (and manual runs on `main`), after the build and boot tests pass, the `publish` job
 downloads the raw image, uploads it as an EBS snapshot with [coldsnap](https://github.com/awslabs/coldsnap)
-and registers a private AMI (`sal-ami-<distro>-<release>-<arch>-<build time>`: UEFI, ENA, IMDSv2 required).
+and registers a private AMI (`sal-ami-<distro>-<release>-<arch>-<build time>-<image sha256 prefix>`: UEFI, ENA, IMDSv2 required).
 The AMI and snapshot are tagged with the source commit, the image sha256 and `sal-ami:status=candidate`.
 No instance is launched. If a step fails or the job is cancelled, the script deregisters the AMI and deletes
-the snapshot. Re-running the job for the same build reuses the AMI it already registered.
+the snapshot. Re-running the job for the same image reuses the AMI it already registered.
 
 Only the publish job can get AWS credentials. It assumes a role over GitHub OIDC and needs two repository
 variables (Settings → Secrets and variables → Actions → Variables); without them, publishing is skipped:
