@@ -14,7 +14,8 @@
 #  - The root volume is VOLUME_SIZE GiB, larger than the image, so the root fs must grow on first boot.
 #  - First boot: guest checks. Then the guest reboots, must come back with the same SSH host keys
 #    and pass the checks again.
-#  - The instance is always terminated: on exit, on failure and on INT/TERM. As a backstop, it
+#  - The instance is always terminated: on exit, on failure and on INT/TERM. In CI, a scheduled
+#    sweep (tests/ec2-smoke-sweep.sh) terminates any left older than 90 minutes. Also, it
 #    powers itself off (and so terminates) LIFETIME_MIN minutes after each boot (enabled late in
 #    the first boot).
 #
@@ -22,7 +23,7 @@
 #  - checks pass:  sal-ami:smoke-test=passed
 #  - checks fail:  sal-ami:smoke-test=failed, then the AMI is deregistered and its snapshot deleted
 #                  (principle 8; KEEP_FAILED=1 keeps them for debugging). Exit 1.
-#  - the test couldn't run (no instance launched, SSH never came up, Spot interruption): no tag,
+#  - the test couldn't run (no instance launched, no SSH login on either boot, Spot interruption): no tag,
 #    nothing deleted, exit 2. Such a failure may be the environment (subnet, security group,
 #    endpoint), not the image, and must not delete it. The AMI stays untested.
 #  - exit 3: whatever the result, cleanup did not finish: an instance may still run, or the failed
@@ -35,7 +36,7 @@
 #         choices), SECURITY_GROUP_IDS (must allow SSH from the Instance Connect Endpoint),
 #         optional: INSTANCE_CONNECT_ENDPOINT_ID (default: the CLI finds the VPC's endpoint),
 #         INSTANCE_TYPES, MIN_MEMORY_MIB (512), MAX_MEMORY_MIB (4096), MAX_ATTEMPTS (5),
-#         ON_DEMAND_FALLBACK (1), VOLUME_SIZE (4), TIMEOUT (seconds per boot, 600),
+#         ON_DEMAND_FALLBACK (1), VOLUME_SIZE (4; the CI role allows up to 8), TIMEOUT (seconds per boot, 600),
 #         LIFETIME_MIN (45), KEEP_FAILED (0), RUN_ID (default: random; tagged sal-ami:smoke-run on the
 #         instance, so a launch whose response got lost can still be found and terminated).
 set -euo pipefail
@@ -315,8 +316,9 @@ wait_boot() {
     grep -q 'REMOTE HOST IDENTIFICATION HAS CHANGED' "$WORK/ssh.err" && failed "SSH host key changed across reboot"
     sleep 5
   done
-  # Reached SSH before (second boot): the image didn't come back. Never reached it: maybe the network.
-  [[ -n "$1" ]] && failed "no SSH login within ${TIMEOUT}s after reboot (last error: $(tail -1 "$WORK/ssh.err"))"
+  # Not conclusive even after reboot: the image may not have come back, or the endpoint path may have
+  # gone away. An unreachable test deletes nothing (principle 8); the AMI stays untested.
+  [[ -n "$1" ]] && error "no SSH login within ${TIMEOUT}s after reboot (last error: $(tail -1 "$WORK/ssh.err")); see the console log"
   error "no SSH login within ${TIMEOUT}s (last error: $(tail -1 "$WORK/ssh.err")); check the security group, the Instance Connect Endpoint and the console log"
 }
 
@@ -343,6 +345,7 @@ guest_checks second
 
 save_console
 grep -aq 'Linux version' "$OUT/console.log" || echo "note: no kernel output in the console log yet (it can lag)"
-aws ec2 create-tags --resources "$AMI" --tags Key=sal-ami:smoke-test,Value=passed
+aws ec2 create-tags --resources "$AMI" --tags Key=sal-ami:smoke-test,Value=passed || {
+  echo "could not tag $AMI passed" >&2; CLEANUP_FAILED=1; }
 write_result passed "boots $BOOT1 -> $BOOT2"
 echo "EC2 SMOKE TEST PASSED ($AMI on $TYPE $MARKET, ${SUBNET_AZ[$SUBNET]})"

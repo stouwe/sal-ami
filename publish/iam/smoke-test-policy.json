@@ -17,13 +17,10 @@
       }
     },
     {
-      "Sid": "LaunchTaggedSmokeInstance",
+      "Sid": "LaunchSmallTaggedSmokeInstance",
       "Effect": "Allow",
       "Action": "ec2:RunInstances",
-      "Resource": [
-        "arn:aws:ec2:*:*:instance/*",
-        "arn:aws:ec2:*:*:volume/*"
-      ],
+      "Resource": "arn:aws:ec2:*:*:instance/*",
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/sal-ami:role": "smoke-test",
@@ -37,6 +34,39 @@
             "sal-ami:smoke-test-of",
             "sal-ami:git-ref"
           ]
+        },
+        "StringLike": {
+          "ec2:InstanceType": [
+            "*.nano",
+            "*.micro",
+            "*.small",
+            "*.medium",
+            "*.large"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "LaunchSmallTaggedSmokeVolume",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:*:*:volume/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/sal-ami:role": "smoke-test",
+          "aws:RequestTag/sal-ami:git-ref": "${aws:TransactionContext/IdentityProvider/ref}"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "Name",
+            "sal-ami:role",
+            "sal-ami:smoke-run",
+            "sal-ami:smoke-test-of",
+            "sal-ami:git-ref"
+          ]
+        },
+        "NumericLessThanEquals": {
+          "ec2:VolumeSize": "8"
         }
       }
     },
@@ -100,6 +130,19 @@
         "StringEquals": {
           "aws:ResourceTag/sal-ami:role": "smoke-test",
           "aws:ResourceTag/sal-ami:git-ref": "${aws:TransactionContext/IdentityProvider/ref}"
+        }
+      }
+    },
+    {
+      "Sid": "SweepExpiredSmokeInstances",
+      "Effect": "Allow",
+      "Action": "ec2:TerminateInstances",
+      "Resource": "arn:aws:ec2:*:*:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/sal-ami:role": "smoke-test",
+          "aws:TransactionContext/IdentityProvider/event_name": "schedule",
+          "aws:TransactionContext/IdentityProvider/ref": "refs/heads/main"
         }
       }
     },
