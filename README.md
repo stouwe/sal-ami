@@ -47,13 +47,20 @@ On pushes to `main` (and manual runs on `main`), after the build and boot tests 
 downloads the raw image, uploads it as an EBS snapshot with [coldsnap](https://github.com/awslabs/coldsnap)
 and registers a private AMI (`sal-ami-<distro>-<release>-<arch>-<build time>`: UEFI, ENA, IMDSv2 required).
 The AMI and snapshot are tagged with the source commit, the image sha256 and `sal-ami:status=candidate`.
-No instance is launched. If any step fails, the script deregisters the AMI and deletes the snapshot.
+No instance is launched. If a step fails or the job is cancelled, the script deregisters the AMI and deletes
+the snapshot. Re-running the job for the same build reuses the AMI it already registered.
 
 Only the publish job can get AWS credentials. It assumes a role over GitHub OIDC and needs two repository
 variables (Settings → Secrets and variables → Actions → Variables); without them, publishing is skipped:
 - `PUBLISH_ROLE_ARN`: a role with [publish/iam/publish-policy.json](publish/iam/publish-policy.json) and
   a trust policy like [publish/iam/trust-policy.json](publish/iam/trust-policy.json) (fill in the account and `owner/repo`);
 - `AWS_REGION`: the region to publish to.
+
+The policy only lets the role tag snapshots while creating them, register AMIs from its own
+`candidate`-tagged snapshots, and delete or deregister `candidate`-tagged resources, so it can't
+tag and then delete other snapshots in the account. If the account has EBS encryption by default
+on, snapshots and AMIs come out encrypted (with a customer-managed key, the role also needs KMS
+permissions on it), and AMIs encrypted with the AWS-managed key can't be shared or made public.
 
 Locally, with AWS credentials and `coldsnap` on the PATH, after `build.sh`:
 

@@ -11,6 +11,7 @@ permissions:
 
 env:
   # Publishing runs only on main, and only where the repo has the AWS variables set (not on forks).
+  # Keep in sync with the publish job's `if` (jobs.<id>.if can't read env).
   PUBLISH: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != '' }}
 
 jobs:
@@ -96,7 +97,7 @@ jobs:
     needs: build-and-boot
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45   # a cold coldsnap compile is slow; later runs use the cache
     permissions:
       contents: read
       id-token: write
@@ -117,17 +118,25 @@ jobs:
           name: image-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
           path: ${{ env.OUT }}
 
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: coldsnap-cache
         with:
           path: ~/.cargo/bin/coldsnap
           key: coldsnap-${{ env.COLDSNAP_VERSION }}-${{ runner.os }}-${{ runner.arch }}
 
+      # No prebuilt coldsnap releases exist. Save the binary right away, so a later failure in
+      # this job doesn't throw the compile away.
       - name: Install coldsnap
         if: steps.coldsnap-cache.outputs.cache-hit != 'true'
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
           cargo +stable install --locked coldsnap --version "$COLDSNAP_VERSION"
+
+      - uses: actions/cache/save@v4
+        if: steps.coldsnap-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cargo/bin/coldsnap
+          key: ${{ steps.coldsnap-cache.outputs.cache-primary-key }}
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:

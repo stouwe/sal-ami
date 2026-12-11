@@ -4,40 +4,77 @@
     {
       "Sid": "UploadSnapshot",
       "Effect": "Allow",
-      "Action": ["ebs:StartSnapshot", "ebs:PutSnapshotBlock", "ebs:CompleteSnapshot"],
+      "Action": [
+        "ebs:StartSnapshot",
+        "ebs:PutSnapshotBlock",
+        "ebs:CompleteSnapshot"
+      ],
       "Resource": "arn:aws:ec2:*::snapshot/*"
     },
     {
       "Sid": "TagSnapshotOnCreate",
       "Effect": "Allow",
       "Action": "ec2:CreateTags",
-      "Resource": "arn:aws:ec2:*::snapshot/*"
+      "Resource": "arn:aws:ec2:*::snapshot/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "StartSnapshot"
+        }
+      }
     },
     {
       "Sid": "RegisterImage",
       "Effect": "Allow",
       "Action": "ec2:RegisterImage",
-      "Resource": ["arn:aws:ec2:*::image/*", "arn:aws:ec2:*::snapshot/*"]
+      "Resource": "arn:aws:ec2:*::image/*"
+    },
+    {
+      "Sid": "RegisterImageFromOwnSnapshots",
+      "Effect": "Allow",
+      "Action": "ec2:RegisterImage",
+      "Resource": "arn:aws:ec2:*::snapshot/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/sal-ami:status": "candidate"
+        }
+      }
     },
     {
       "Sid": "TagImageOnRegister",
       "Effect": "Allow",
       "Action": "ec2:CreateTags",
       "Resource": "arn:aws:ec2:*::image/*",
-      "Condition": {"StringEquals": {"ec2:CreateAction": "RegisterImage"}}
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "RegisterImage"
+        }
+      }
     },
     {
       "Sid": "WaitForSnapshotAndImage",
       "Effect": "Allow",
-      "Action": ["ec2:DescribeSnapshots", "ec2:DescribeImages"],
+      "Action": [
+        "ec2:DescribeSnapshots",
+        "ec2:DescribeImages"
+      ],
       "Resource": "*"
     },
     {
       "Sid": "RemoveFailedCandidates",
       "Effect": "Allow",
-      "Action": ["ec2:DeregisterImage", "ec2:DeleteSnapshot"],
-      "Resource": ["arn:aws:ec2:*::image/*", "arn:aws:ec2:*::snapshot/*"],
-      "Condition": {"StringEquals": {"aws:ResourceTag/sal-ami:status": "candidate"}}
+      "Action": [
+        "ec2:DeregisterImage",
+        "ec2:DeleteSnapshot"
+      ],
+      "Resource": [
+        "arn:aws:ec2:*::image/*",
+        "arn:aws:ec2:*::snapshot/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/sal-ami:status": "candidate"
+        }
+      }
     }
   ]
 }

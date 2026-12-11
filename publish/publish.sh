@@ -47,26 +47,48 @@ TAGS=(
   "sal-ami:status=candidate"
 )
 
-SNAP="" AMI=""
+write_ami_json() {
+  jq -n --arg image_id "$AMI" --arg snapshot_id "$SNAP" --arg name "$NAME" --arg region "$AWS_REGION" \
+    '{image_id: $image_id, snapshot_id: $snapshot_id, name: $name, region: $region}' > "$OUT/ami.json"
+  cat "$OUT/ami.json"
+}
+
+# Re-running a publish for the same build (e.g. "re-run failed jobs") reuses the AMI it registered.
+EXISTING=$(aws ec2 describe-images --owners self --filters "Name=name,Values=$NAME" \
+             --query 'Images[0].[ImageId,BlockDeviceMappings[0].Ebs.SnapshotId]' --output text)
+if [[ "$EXISTING" != None* ]]; then
+  read -r AMI SNAP <<<"$EXISTING"
+  echo "Already published as $AMI"
+  write_ami_json
+  exit 0
+fi
+
+SNAP="" AMI="" DONE=""
 cleanup() {
   local rc=$?
-  [[ $rc -eq 0 ]] && return
+  [[ -n "$DONE" ]] && return
+  DONE=1                           # run once (EXIT fires again after a signal trap exits)
   set +e
-  echo "publish failed (rc=$rc); removing what was created" >&2
+  echo "publish failed or was interrupted (rc=$rc); removing what was created" >&2
   [[ -n "$AMI" ]] && aws ec2 deregister-image --image-id "$AMI" >&2
   [[ -n "$SNAP" ]] && aws ec2 delete-snapshot --snapshot-id "$SNAP" >&2
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 coldsnap_tags=()
 for t in "${TAGS[@]}"; do coldsnap_tags+=(--tag "Key=${t%%=*},Value=${t#*=}"); done
 
 echo "Uploading $IMG as an EBS snapshot ($AWS_REGION)"
-# coldsnap prints the snapshot id before waiting, so cleanup can delete it if the wait fails.
 # The volume size defaults to the image size (1 GiB); users grow it at launch.
-SNAP=$(coldsnap upload --no-progress --wait --omit-zero-blocks \
+# If the upload itself fails, coldsnap prints no id and AWS errors out the pending snapshot
+# after coldsnap's timeout; the tags make such leftovers findable.
+SNAP=$(coldsnap upload --no-progress --omit-zero-blocks \
          --description "$DESC" "${coldsnap_tags[@]}" "$IMG")
 echo "Snapshot: $SNAP"
+# aws's waiter allows ~10 min; coldsnap's own --wait gives up after ~3.
+aws ec2 wait snapshot-completed --snapshot-ids "$SNAP"
 
 tag_spec=$(jq -cn '[{ResourceType: "image",
   Tags: [$ARGS.positional[] | capture("^(?<Key>[^=]+)=(?<Value>.*)$")]}]' --args "${TAGS[@]}")
@@ -85,6 +107,5 @@ AMI=$(aws ec2 register-image --output text --query ImageId \
 echo "AMI: $AMI"
 aws ec2 wait image-available --image-ids "$AMI"
 
-jq -n --arg image_id "$AMI" --arg snapshot_id "$SNAP" --arg name "$NAME" --arg region "$AWS_REGION" \
-  '{image_id: $image_id, snapshot_id: $snapshot_id, name: $name, region: $region}' > "$OUT/ami.json"
-cat "$OUT/ami.json"
+write_ami_json
+DONE=1
