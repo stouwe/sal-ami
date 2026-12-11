@@ -71,7 +71,8 @@ delete or deregister only `candidate` resources. It can't tag existing resources
 and delete other snapshots in the account, and it can't mark anything as tested. The trust policy also
 pins the immutable repository id and the `build.yml` workflow (AWS STS's GitHub claim condition keys).
 Every create also requires `sal-ami:git-ref` to equal the `ref` claim of the run's OIDC token, so a PR build
-can't pose as a `main` build. That uses IAM Trusted Identity Propagation: the account's GitHub OIDC provider
+can't pose as a `main` build, and block writes, registration and deletes require the resource's `git-ref`
+to equal it too, so runs for one ref can't touch another ref's snapshots or AMIs. That uses IAM Trusted Identity Propagation: the account's GitHub OIDC provider
 must carry [publish/iam/oidc-context-provider.json](publish/iam/oidc-context-provider.json), e.g.
 `aws iam update-open-id-connect-provider --open-id-connect-provider-arn <arn> --context-provider file://publish/iam/oidc-context-provider.json`
 (AWS CLI 2.43 or later). Promotion requires a `main` run (principle 4 in doc/project_principles.md). If the account has EBS encryption by default

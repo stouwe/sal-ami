@@ -35,7 +35,8 @@
       "Resource": "arn:aws:ec2:*::snapshot/*",
       "Condition": {
         "StringEquals": {
-          "aws:ResourceTag/sal-ami:status": "candidate"
+          "aws:ResourceTag/sal-ami:status": "candidate",
+          "aws:ResourceTag/sal-ami:git-ref": "${aws:TransactionContext/IdentityProvider/ref}"
         }
       }
     },
@@ -97,7 +98,8 @@
       "Resource": "arn:aws:ec2:*::snapshot/*",
       "Condition": {
         "StringEquals": {
-          "aws:ResourceTag/sal-ami:status": "candidate"
+          "aws:ResourceTag/sal-ami:status": "candidate",
+          "aws:ResourceTag/sal-ami:git-ref": "${aws:TransactionContext/IdentityProvider/ref}"
         }
       }
     },
@@ -148,7 +150,8 @@
       ],
       "Condition": {
         "StringEquals": {
-          "aws:ResourceTag/sal-ami:status": "candidate"
+          "aws:ResourceTag/sal-ami:status": "candidate",
+          "aws:ResourceTag/sal-ami:git-ref": "${aws:TransactionContext/IdentityProvider/ref}"
         }
       }
     }
