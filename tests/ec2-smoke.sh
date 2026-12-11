@@ -63,9 +63,11 @@ export AWS_PAGER=""
 
 die()  { echo "$*" >&2; exit 2; }   # the test couldn't run; see the header
 [[ -f "$OUT/ami.json" ]] || die "missing $OUT/ami.json; run publish/publish.sh first"
-AMI=$(jq -er .image_id "$OUT/ami.json")
-SNAP=$(jq -er .snapshot_id "$OUT/ami.json")
-[[ $(jq -er .region "$OUT/ami.json") == "$AWS_REGION" ]] || die "$AMI is not in AWS_REGION=$AWS_REGION"
+# Read ami.json once (a new publish could replace it meanwhile); the snapshot to delete on failure
+# comes from the AMI itself (below), not from the file.
+read -r AMI AMI_REGION AMI_NAME < <(jq -er '[.image_id, .region, .name] | @tsv' "$OUT/ami.json") ||
+  die "cannot read $OUT/ami.json"
+[[ "$AMI_REGION" == "$AWS_REGION" ]] || die "$AMI is not in AWS_REGION=$AWS_REGION"
 case "$ARCH" in
   amd64) EC2_ARCH=x86_64 ;;
   arm64) EC2_ARCH=arm64 ;;
@@ -75,12 +77,17 @@ read -ra SUBNETS <<<"${SUBNET_IDS//,/ }"
 read -ra SGS <<<"${SECURITY_GROUP_IDS//,/ }"
 
 # Only candidates published from this ref (the IAM policy enforces the same).
-read -r IMG_STATE IMG_ARCH IMG_STATUS IMG_REF < <(aws ec2 describe-images --image-ids "$AMI" --output text \
-  --query "Images[0].[State,Architecture,Tags[?Key=='sal-ami:status'].Value|[0],Tags[?Key=='sal-ami:git-ref'].Value|[0]]")
+read -r IMG_STATE IMG_ARCH IMG_STATUS IMG_REF SNAP < <(aws ec2 describe-images --image-ids "$AMI" --output text \
+  --query "Images[0].[State,Architecture,Tags[?Key=='sal-ami:status'].Value|[0],Tags[?Key=='sal-ami:git-ref'].Value|[0],BlockDeviceMappings[0].Ebs.SnapshotId]")
 [[ "$IMG_STATE" == available ]] || die "$AMI is $IMG_STATE, not available"
 [[ "$IMG_ARCH" == "$EC2_ARCH" ]] || die "$AMI is $IMG_ARCH, not $EC2_ARCH"
 [[ "$IMG_STATUS" == candidate ]] || die "$AMI has sal-ami:status=$IMG_STATUS, not candidate"
 [[ "$IMG_REF" == "$GIT_REF" ]] || die "$AMI was published from $IMG_REF, not $GIT_REF"
+[[ "$SNAP" == snap-* ]] || die "$AMI has no EBS snapshot ($SNAP)"
+# CI's hourly sweep (tests/ec2-smoke-sweep.sh) terminates smoke-test instances older than 90 minutes,
+# whoever launched them: that is an account-wide limit.
+(( 2 * TIMEOUT / 60 + 15 < 90 )) ||
+  echo "warning: TIMEOUT=$TIMEOUT allows a run longer than 90 minutes; CI's sweep may terminate it" >&2
 
 RUN_ID=${RUN_ID:-$(cat /proc/sys/kernel/random/uuid)}
 WORK=$(mktemp -d); IID=; LAUNCHED=; UNSURE=; CLEANUP_FAILED=; DONE=; T_START=$SECONDS
@@ -187,7 +194,7 @@ runcmd:
 EOT
 
 # Keep the keys in sync with publish/iam/smoke-test-policy.json.
-tags=$(jq -cn --arg name "sal-ami-smoke-$(jq -r .name "$OUT/ami.json")" --arg ami "$AMI" --arg ref "$GIT_REF" \
+tags=$(jq -cn --arg name "sal-ami-smoke-$AMI_NAME" --arg ami "$AMI" --arg ref "$GIT_REF" \
   --arg run "$RUN_ID" \
   '[{Key: "Name", Value: $name}, {Key: "sal-ami:role", Value: "smoke-test"}, {Key: "sal-ami:smoke-run", Value: $run},
     {Key: "sal-ami:smoke-test-of", Value: $ami}, {Key: "sal-ami:git-ref", Value: $ref}]')
