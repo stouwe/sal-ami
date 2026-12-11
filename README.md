@@ -113,9 +113,11 @@ and Graviton without emulation.
 - **The guest needs outbound internet** for the DNS, NTP and `apt-get update` checks. The cheapest way is
   IPv6: a dual-stack subnet whose route table sends `::/0` to an egress-only internet gateway (free; the
   instance gets an IPv6 address automatically). A NAT gateway for `0.0.0.0/0` works too but costs money.
-  The script refuses to start if a subnet has neither route, so a missing route can't fail (and delete) a good image.
-- **Always terminated.** The script terminates the instance on exit, failure and cancellation. A
-  workflow step terminates it if the runner killed the script first. As a last resort, the instance powers
+  The script refuses to start unless each subnet has one of those two routes (other targets, such as a transit
+  gateway, aren't accepted), so a missing internet path can't fail (and delete) a good image.
+- **Always terminated.** Every instance is tagged with the run's `sal-ami:smoke-run` id. The script terminates
+  this run's instances on exit, failure and cancellation, found by that tag even if the launch response never
+  arrived. A workflow step does the same if the runner killed the script first. As a last resort, the instance powers
   itself off (and so terminates) 45 minutes after boot.
 - **Result.** Passed: the AMI is tagged `sal-ami:smoke-test=passed`. Checks failed: tagged `failed`, then
   deregistered and its snapshot deleted (principle 8). The test couldn't run (no capacity, SSH never came up,

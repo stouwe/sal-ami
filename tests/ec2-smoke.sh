@@ -34,7 +34,8 @@
 #         optional: INSTANCE_CONNECT_ENDPOINT_ID (default: the CLI finds the VPC's endpoint),
 #         INSTANCE_TYPES, MIN_MEMORY_MIB (512), MAX_MEMORY_MIB (4096), MAX_ATTEMPTS (5),
 #         ON_DEMAND_FALLBACK (1), VOLUME_SIZE (4), TIMEOUT (seconds per boot, 600),
-#         LIFETIME_MIN (45), KEEP_FAILED (0), INSTANCE_ID_FILE (instance id written here at launch).
+#         LIFETIME_MIN (45), KEEP_FAILED (0), RUN_ID (default: random; tagged sal-ami:smoke-run on the
+#         instance, so a launch whose response got lost can still be found and terminated).
 set -euo pipefail
 
 DISTRO=${1:?usage: $0 <distro> <release> <arch>}; RELEASE=${2:?}; ARCH=${3:?}
@@ -78,15 +79,25 @@ read -r IMG_STATE IMG_ARCH IMG_STATUS IMG_REF < <(aws ec2 describe-images --imag
 [[ "$IMG_STATUS" == candidate ]] || die "$AMI has sal-ami:status=$IMG_STATUS, not candidate"
 [[ "$IMG_REF" == "$GIT_REF" ]] || die "$AMI was published from $IMG_REF, not $GIT_REF"
 
-WORK=$(mktemp -d); IID=; DONE=; T_START=$SECONDS
+RUN_ID=${RUN_ID:-$(cat /proc/sys/kernel/random/uuid)}
+WORK=$(mktemp -d); IID=; LAUNCHED=; DONE=; T_START=$SECONDS
+# Instances of this run that are not terminated yet. Covers a launch whose response was lost (the
+# run was cancelled before IID was set, or run-instances failed after EC2 created the instance).
+run_instances() {
+  aws ec2 describe-instances --output text --query 'Reservations[].Instances[].InstanceId' \
+    --filters "Name=tag:sal-ami:smoke-run,Values=$RUN_ID" "Name=instance-state-name,Values=pending,running,stopping,stopped"
+}
 cleanup() {
-  local rc=$?
+  local rc=$? ids
   [[ -n "$DONE" ]] && return
   DONE=1                           # run once (EXIT fires again after a signal trap exits)
   set +e
-  if [[ -n "$IID" ]]; then
-    echo "Terminating $IID" >&2
-    aws ec2 terminate-instances --instance-ids "$IID" --output text --query 'TerminatingInstances[0].CurrentState.Name' >&2
+  if [[ -n "$LAUNCHED" ]]; then
+    ids=$(echo $IID $(run_instances) | tr ' ' '\n' | sort -u)
+    for id in $ids; do
+      echo "Terminating $id" >&2
+      aws ec2 terminate-instances --instance-ids "$id" --output text --query 'TerminatingInstances[0].CurrentState.Name' >&2
+    done
   fi
   rm -rf "$WORK"
   return $rc
@@ -102,16 +113,19 @@ while read -r s az vpc v6; do
   SUBNET_AZ[$s]=$az; SUBNET_V6[$s]=$v6
   # The guest checks need outbound internet (DNS, NTP, apt). Without it they would fail, and the
   # image would be blamed and deleted; refuse to start instead. Without a public IPv4 address, IPv4
-  # needs a NAT (an internet gateway route doesn't count); IPv6 can use an internet gateway or an
-  # egress-only one. Subnets without an explicit route table use the VPC's main one.
+  # needs a NAT gateway (an internet gateway route doesn't count); IPv6 needs an internet gateway or
+  # an egress-only one. Other targets (transit gateway, peering, appliance) may or may not reach the
+  # internet; they are not accepted. Subnets without an explicit route table use the VPC's main one.
   rt=$(aws ec2 describe-route-tables --filters "Name=association.subnet-id,Values=$s" --output json --query 'RouteTables[0]')
   [[ "$rt" == null ]] && rt=$(aws ec2 describe-route-tables --output json --query 'RouteTables[0]' \
                                --filters "Name=vpc-id,Values=$vpc" "Name=association.main,Values=true")
   egress=$(jq -r --argjson v6 "$v6" '[.Routes[] | select(.State == "active") |
-      select((.DestinationCidrBlock == "0.0.0.0/0" and ((.GatewayId // "") | startswith("igw-") | not))
-             or (.DestinationIpv6CidrBlock == "::/0" and $v6 > 0))] | length' <<<"$rt")
+      select((.DestinationCidrBlock == "0.0.0.0/0" and .NatGatewayId != null)
+             or (.DestinationIpv6CidrBlock == "::/0" and $v6 > 0 and
+                 (.EgressOnlyInternetGatewayId != null or ((.GatewayId // "") | startswith("igw-")))))]
+    | length' <<<"$rt")
   [[ "$egress" -gt 0 ]] || die "subnet $s has no outbound internet route for an instance without a public IPv4 address
-  (needs ::/0 to an (egress-only) internet gateway with an IPv6 CIDR on the subnet, or 0.0.0.0/0 to a NAT)"
+  (needs ::/0 to an (egress-only) internet gateway with an IPv6 CIDR on the subnet, or 0.0.0.0/0 to a NAT gateway)"
 done < <(
   aws ec2 describe-subnets --subnet-ids "${SUBNETS[@]}" --output text \
     --query 'Subnets[].[SubnetId,AvailabilityZone,VpcId,length(Ipv6CidrBlockAssociationSet[?Ipv6CidrBlockState.State==`associated`])]')
@@ -166,7 +180,8 @@ EOT
 
 # Keep the keys in sync with publish/iam/smoke-test-policy.json.
 tags=$(jq -cn --arg name "sal-ami-smoke-$(jq -r .name "$OUT/ami.json")" --arg ami "$AMI" --arg ref "$GIT_REF" \
-  '[{Key: "Name", Value: $name}, {Key: "sal-ami:role", Value: "smoke-test"},
+  --arg run "$RUN_ID" \
+  '[{Key: "Name", Value: $name}, {Key: "sal-ami:role", Value: "smoke-test"}, {Key: "sal-ami:smoke-run", Value: $run},
     {Key: "sal-ami:smoke-test-of", Value: $ami}, {Key: "sal-ami:git-ref", Value: $ref}]')
 tag_spec=$(jq -cn --argjson t "$tags" '[{ResourceType: "instance", Tags: $t}, {ResourceType: "volume", Tags: $t}]')
 bdm=$(jq -cn --argjson size "$VOLUME_SIZE" \
@@ -192,6 +207,7 @@ launch() {
 }
 
 MARKET= TYPE= SUBNET= PRICE=
+LAUNCHED=1   # from here on, cleanup also looks for this run's instances by tag
 while read -r price type subnet; do
   echo "Launching $type (Spot, \$$price/h) in $subnet (${SUBNET_AZ[$subnet]})"
   if IID=$(launch spot "$type" "$subnet" 2>"$WORK/launch.err"); then
@@ -206,7 +222,6 @@ if [[ -z "$IID" && "$ON_DEMAND_FALLBACK" == 1 ]]; then
   MARKET=on-demand TYPE=$type SUBNET=$subnet PRICE=
 fi
 [[ -n "$IID" ]] || die "could not launch a Spot instance (ON_DEMAND_FALLBACK=0)"
-[[ -n "${INSTANCE_ID_FILE:-}" ]] && echo "$IID" > "$INSTANCE_ID_FILE"
 echo "Instance: $IID ($TYPE, $MARKET, ${SUBNET_AZ[$SUBNET]})"
 
 write_result() {  # write_result <passed|failed|error> <detail>
