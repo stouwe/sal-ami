@@ -1,5 +1,4 @@
 Known gaps
-- Add zstd to packages (initramfs currently falls back to gzip).
 - manifest.json: add snapshot timestamp and package versions (principle 9).
   The size budget is enforced by tests/check-image.sh (MAX_USED_MIB / MIN_FREE_MIB).
 - arm64 CI boots run under TCG (hosted arm runners have no /dev/kvm), with a

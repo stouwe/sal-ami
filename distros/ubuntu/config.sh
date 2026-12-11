@@ -17,12 +17,15 @@ BOOTSTRAP_VARIANT=minbase
 #  cloud-guest-utils  growpart, so the root fs grows to the launched volume size
 #  lsb-release        cloud-init's apt module reads the codename from lsb_release; without it
 #                     sources.list is written with "UNAVAILABLE" and apt-get update fails
+#  zstd               initramfs-tools COMPRESS=zstd (its default) needs the binary; without it
+#                     mkinitramfs silently falls back to gzip (zstd decompresses faster at
+#                     boot, but is ~0.8 MB larger than gzip here)
 #  dbus, sudo, iproute2, iputils-ping, less: basic admin usability
 PACKAGES=(
   "$GRUB_PKG" initramfs-tools linux-image-aws
   cloud-init cloud-guest-utils lsb-release openssh-server ec2-instance-connect
   systemd-sysv systemd-resolved systemd-timesyncd netplan.io dbus sudo
-  iproute2 iputils-ping less
+  iproute2 iputils-ping less zstd
 )
 SERVICES=(systemd-networkd systemd-networkd.socket systemd-resolved systemd-timesyncd)
 
