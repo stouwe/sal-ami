@@ -147,6 +147,19 @@
       }
     },
     {
+      "Sid": "SweepLeftoverSmokeVolumes",
+      "Effect": "Allow",
+      "Action": "ec2:DeleteVolume",
+      "Resource": "arn:aws:ec2:*:*:volume/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/sal-ami:role": "smoke-test",
+          "aws:TransactionContext/IdentityProvider/event_name": "schedule",
+          "aws:TransactionContext/IdentityProvider/ref": "refs/heads/main"
+        }
+      }
+    },
+    {
       "Sid": "SshThroughInstanceConnectEndpoint",
       "Effect": "Allow",
       "Action": "ec2-instance-connect:OpenTunnel",
@@ -209,7 +222,8 @@
         "ec2:DescribeSpotPriceHistory",
         "ec2:DescribeSubnets",
         "ec2:DescribeRouteTables",
-        "ec2:DescribeInstanceConnectEndpoints"
+        "ec2:DescribeInstanceConnectEndpoints",
+        "ec2:DescribeVolumes"
       ],
       "Resource": "*"
     },
