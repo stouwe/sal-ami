@@ -10,8 +10,7 @@ Known gaps
   (e.g. sal-ami:smoke-test=passed|failed); sal-ami:status changes only on promotion (main), so PR AMIs
   stay candidates and the delete-on-close job finds them. A cancelled test must still terminate its instance.
 - Candidate AMIs and snapshots from main accumulate (one pair per arch per push); add a retention
-  policy (keep the last N, never promoted ones). PR candidates are deleted when the PR closes,
-  except for PRs merged into another branch than main (stacked PRs); a scheduled backstop for those and
-  for missed closes would need its own permission (its TIP ref is main, event schedule).
+  policy (keep the last N, never promoted ones). PR candidates are deleted when the PR closes; a
+  scheduled backstop for missed closes would need its own permission (its TIP ref is main, event schedule).
 - AMIs are UEFI-only (no BIOS bootloader), so Xen-based x86 types (t2, m4, ...) can't boot them;
   principle 7 says Xen. Either add a BIOS boot path or narrow the principle to Nitro.

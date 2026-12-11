@@ -156,7 +156,7 @@
       }
     },
     {
-      "Sid": "RemoveMergedPullRequestCandidates",
+      "Sid": "RemoveClosedPullRequestCandidates",
       "Effect": "Allow",
       "Action": [
         "ec2:DeregisterImage",
@@ -169,7 +169,7 @@
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/sal-ami:status": "candidate",
-          "aws:TransactionContext/IdentityProvider/event_name": "pull_request",
+          "aws:TransactionContext/IdentityProvider/event_name": "pull_request_target",
           "aws:TransactionContext/IdentityProvider/ref": "refs/heads/main"
         },
         "StringLike": {

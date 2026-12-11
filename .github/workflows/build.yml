@@ -4,7 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, closed]
+  # Only for delete-pr-candidates. It runs main's workflow and doesn't check out the PR, and unlike
+  # pull_request it also runs for PRs with a merge conflict.
+  pull_request_target:
+    types: [closed]
   workflow_dispatch:
 
 permissions:
@@ -13,7 +16,7 @@ permissions:
 # A new push to a PR, or closing it, cancels that PR's run in progress. Other runs never cancel or queue.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event.pull_request.number != null }}
 
 env:
   # Every build of main and of same-repo PRs becomes a candidate AMI, so the EC2 smoke test can run
@@ -24,7 +27,7 @@ env:
 jobs:
   build-and-boot:
     name: ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
-    if: github.event.action != 'closed'
+    if: github.event_name != 'pull_request_target'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -173,28 +176,23 @@ jobs:
   # When a PR is closed or merged, remove the AMIs and snapshots published from it.
   delete-pr-candidates:
     name: delete PR candidates
-    # A PR merged into another branch than main (a stacked PR) keeps its candidates: the role only lets
-    # merged-PR runs delete PR candidates when their ref is main (publish/iam/publish-policy.json).
     if: >-
-      github.event.action == 'closed' && vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != '' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      (!github.event.pull_request.merged || github.event.pull_request.base.ref == 'main')
+      github.event_name == 'pull_request_target' && vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != '' &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.base.ref }}   # the PR's merge ref may be gone once it is closed
+      - uses: actions/checkout@v4   # main, never the PR's code
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.PUBLISH_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      # Not $GITHUB_REF: for a merged PR that is the branch it was merged into (refs/heads/main).
+      # $GITHUB_REF is main here; the PR's candidates are tagged with its merge ref.
       - name: Delete candidates of PR ${{ github.event.pull_request.number }}
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}

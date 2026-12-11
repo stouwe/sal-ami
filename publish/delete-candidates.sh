@@ -3,12 +3,12 @@
 # Usage: publish/delete-candidates.sh refs/pull/<n>/merge
 # CI runs it when a pull request is closed or merged: PR candidates only serve the EC2 smoke test,
 # and main builds and publishes its own image. Needs AWS credentials and AWS_REGION. The publish role
-# may delete PR candidates from that PR's own run (OIDC ref refs/pull/<n>/merge, closed unmerged), or
-# from the closed event of a PR merged into main (OIDC ref refs/heads/main, event pull_request).
+# may delete PR candidates from a pull_request_target run (OIDC ref refs/heads/main), or from that PR's
+# own pull_request run (OIDC ref refs/pull/<n>/merge).
 set -euo pipefail
 
 REF=${1:?usage: $0 refs/pull/<n>/merge}
-# Only PR candidates: a merged PR's run has ref refs/heads/main, whose candidates must stay.
+# Only PR candidates: the CI run has ref refs/heads/main, whose candidates must stay.
 [[ "$REF" =~ ^refs/pull/[0-9]+/merge$ ]] || { echo "not a pull request ref: $REF" >&2; exit 2; }
 : "${AWS_REGION:?set AWS_REGION}"
 FILTERS=("Name=tag:sal-ami:git-ref,Values=$REF" "Name=tag:sal-ami:status,Values=candidate")
