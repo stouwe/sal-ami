@@ -21,6 +21,11 @@ Read/write access to `/dev/kvm` makes the boot test fast; without it QEMU falls 
     tests/boot.sh ubuntu noble amd64           # boots in QEMU/OVMF, NVMe root disk
     DISK=virtio tests/boot.sh ubuntu noble amd64
 
+Set `SNAPSHOT=<YYYYMMDDTHHMMSSZ>` (e.g. `SNAPSHOT=20261201T000000Z ./build.sh ubuntu noble amd64`) to build
+from Ubuntu's snapshot service (snapshot.ubuntu.com) for reproducible package versions. The image's own
+`sources.list` still points at the live mirror, so instances keep getting updates. `manifest.json` records
+the snapshot (or `null`) and every installed package version.
+
 `tests/check-image.sh` attaches the image read-only and checks:
 - boot config: GPT/ESP, fstab and grub.cfg by UUID, removable EFI loader, `console=ttyS0`;
 - build leftovers: no SSH host keys, machine-id, passwords, authorized_keys, logs, apt caches or cloud-init state;
@@ -87,4 +92,4 @@ Locally, with AWS credentials and `coldsnap` on the PATH, after `build.sh`:
 
     AWS_REGION=eu-north-1 publish/publish.sh ubuntu noble amd64   # -> out/ubuntu-noble-amd64/ami.json
 
-Layout: `build.sh` (generic), `distros/<distro>/` (packages, mirrors), `publish/`, `tests/`.
+Layout: `build.sh` (generic entry point), `lib/` (shared build steps), `distros/<distro>/` (packages, mirrors), `publish/`, `tests/`.

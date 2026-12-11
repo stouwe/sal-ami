@@ -32,7 +32,9 @@ jobs:
       matrix:
         include:
           - { distro: ubuntu, release: noble, arch: amd64, runner: ubuntu-24.04,     qemu: "qemu-system-x86 ovmf" }
+          - { distro: ubuntu, release: resolute, arch: amd64, runner: ubuntu-24.04,     qemu: "qemu-system-x86 ovmf" }
           - { distro: ubuntu, release: noble, arch: arm64, runner: ubuntu-24.04-arm, qemu: "qemu-system-arm qemu-efi-aarch64" }
+          - { distro: ubuntu, release: resolute, arch: arm64, runner: ubuntu-24.04-arm, qemu: "qemu-system-arm qemu-efi-aarch64" }
     steps:
       - uses: actions/checkout@v4
 
@@ -40,7 +42,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            debootstrap ubuntu-keyring gdisk dosfstools mtools e2fsprogs qemu-utils openssh-client ${{ matrix.qemu }}
+            debootstrap ubuntu-keyring distro-info-data gdisk dosfstools mtools e2fsprogs qemu-utils openssh-client ${{ matrix.qemu }}
 
       - name: Build raw image
         run: ./build.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
@@ -50,7 +52,7 @@ jobs:
           d=out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
           {
             echo "### ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}"
-            echo '```'; cat $d/manifest.json; echo '```'
+            echo '```'; jq 'del(.packages)' $d/manifest.json; echo '```'
             echo "Largest packages (installed KiB):"
             echo '```'; head -15 $d/packages.tsv; echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -113,8 +115,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { distro: ubuntu, release: noble, arch: amd64 }
-          - { distro: ubuntu, release: noble, arch: arm64 }
+          - { distro: ubuntu, release: noble,    arch: amd64 }
+          - { distro: ubuntu, release: resolute, arch: amd64 }
+          - { distro: ubuntu, release: noble,    arch: arm64 }
+          - { distro: ubuntu, release: resolute, arch: arm64 }
     env:
       COLDSNAP_VERSION: 0.12.0
       OUT: out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
