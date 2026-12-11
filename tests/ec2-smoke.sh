@@ -25,6 +25,8 @@
 #  - the test couldn't run (no instance launched, SSH never came up, Spot interruption): no tag,
 #    nothing deleted, exit 2. Such a failure may be the environment (subnet, security group,
 #    endpoint), not the image, and must not delete it. The AMI stays untested.
+#  - exit 3: whatever the result, cleanup did not finish: an instance may still run, or the failed
+#    AMI or its snapshot may still exist. Check the run's resources (tag sal-ami:smoke-run).
 #
 # Usage: tests/ec2-smoke.sh <distro> <release> <arch>
 # Input:  out/<distro>-<release>-<arch>/ami.json   (from publish/publish.sh)
@@ -80,7 +82,7 @@ read -r IMG_STATE IMG_ARCH IMG_STATUS IMG_REF < <(aws ec2 describe-images --imag
 [[ "$IMG_REF" == "$GIT_REF" ]] || die "$AMI was published from $IMG_REF, not $GIT_REF"
 
 RUN_ID=${RUN_ID:-$(cat /proc/sys/kernel/random/uuid)}
-WORK=$(mktemp -d); IID=; LAUNCHED=; UNSURE=; DONE=; T_START=$SECONDS
+WORK=$(mktemp -d); IID=; LAUNCHED=; UNSURE=; CLEANUP_FAILED=; DONE=; T_START=$SECONDS
 # Terminates IID and every other instance tagged with this run. A launch whose response was lost
 # (cancelled while run-instances was in flight, or an attempt that failed after EC2 created the
 # instance) may take a while to show up, so then keep looking (tests/ec2-smoke-cleanup.sh).
@@ -91,13 +93,21 @@ cleanup() {
   set +e
   if [[ -n "$IID" ]]; then
     echo "Terminating $IID" >&2
-    aws ec2 terminate-instances --instance-ids "$IID" --output text --query 'TerminatingInstances[0].CurrentState.Name' >&2
+    aws ec2 terminate-instances --instance-ids "$IID" --output text --query 'TerminatingInstances[0].CurrentState.Name' >&2 ||
+      CLEANUP_FAILED=1
   fi
   if [[ -n "$LAUNCHED" ]]; then
-    "$ROOT_DIR/tests/ec2-smoke-cleanup.sh" "$RUN_ID" "$([[ -z "$IID" || -n "$UNSURE" ]] && echo 4 || echo 1)"
+    "$ROOT_DIR/tests/ec2-smoke-cleanup.sh" "$RUN_ID" "$([[ -z "$IID" || -n "$UNSURE" ]] && echo 4 || echo 1)" ||
+      CLEANUP_FAILED=1
   fi
   rm -rf "$WORK"
-  return $rc
+  # The trap's return value doesn't change the script's exit status; exit does. A passed test whose
+  # instance may still run must not look like success (the workflow then runs its own cleanup).
+  if [[ -n "$CLEANUP_FAILED" ]]; then
+    echo "CLEANUP INCOMPLETE: resources of run $RUN_ID may remain" >&2
+    exit 3
+  fi
+  exit $rc
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -255,18 +265,22 @@ failed() {
   echo "SMOKE TEST FAILED: $*" >&2
   save_console; echo "--- console tail ---" >&2; tail -n 60 "$OUT/console.log" >&2
   write_result failed "$*"
-  aws ec2 create-tags --resources "$AMI" --tags Key=sal-ami:smoke-test,Value=failed
+  set +e   # try every step; a failed one makes the exit status 3 (see cleanup)
+  aws ec2 create-tags --resources "$AMI" --tags Key=sal-ami:smoke-test,Value=failed || CLEANUP_FAILED=1
   if [[ "$KEEP_FAILED" == 1 ]]; then
     echo "KEEP_FAILED=1: keeping $AMI and $SNAP" >&2
   else
     echo "Deregistering $AMI and deleting $SNAP" >&2
-    aws ec2 deregister-image --image-id "$AMI" >/dev/null
-    # A snapshot can stay "in use" for a moment after its AMI is deregistered.
-    for attempt in 1 2 3 4 5 6; do
-      aws ec2 delete-snapshot --snapshot-id "$SNAP" && break
-      if [[ $attempt -eq 6 ]]; then echo "could not delete $SNAP" >&2; break; fi
-      sleep 10
-    done
+    if aws ec2 deregister-image --image-id "$AMI" >/dev/null; then
+      # A snapshot can stay "in use" for a moment after its AMI is deregistered.
+      for attempt in 1 2 3 4 5 6; do
+        aws ec2 delete-snapshot --snapshot-id "$SNAP" && break
+        if [[ $attempt -eq 6 ]]; then echo "could not delete $SNAP" >&2; CLEANUP_FAILED=1; break; fi
+        sleep 10
+      done
+    else
+      echo "could not deregister $AMI" >&2; CLEANUP_FAILED=1
+    fi
   fi
   exit 1
 }
