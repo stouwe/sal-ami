@@ -39,7 +39,7 @@ sal-ami builds minimal-size AMIs for popular OS images, starting with Ubuntu.
 
 ```
 distros/ubuntu/<release>/   per-release config (packages, excludes)
-lib/                        shared build steps (partition, bootstrap, grub, cleanup)
+lib/                        shared build steps (disk, bootstrap, bootloader, finalize)
 build.sh <distro> <release> <arch>   -> image.raw + manifest.json
 publish/                    raw image -> snapshot -> AMI, multi-region
 tests/                      QEMU pre-check, EC2 smoke tests, size budget
