@@ -3,11 +3,11 @@
 
 # debootstrap the base system and write the static config files.
 bootstrap_base() {
-  debootstrap --variant="$BOOTSTRAP_VARIANT" --arch="$ARCH" "$RELEASE" "$MNT" "$MIRROR"
+  debootstrap --variant="$BOOTSTRAP_VARIANT" "${BOOTSTRAP_EXTRA[@]}" --arch="$ARCH" "$RELEASE" "$MNT" "$BUILD_MIRROR"
 
   mkdir -p "$MNT/etc/dpkg/dpkg.cfg.d"
   cp "$DISTRO_DIR/dpkg-nodoc.conf" "$MNT/etc/dpkg/dpkg.cfg.d/01-nodoc"
-  distro_sources_list > "$MNT/etc/apt/sources.list"
+  distro_sources_list "$BUILD_MIRROR" > "$MNT/etc/apt/sources.list"   # finalize_cleanup switches to the live mirror
   rm -f "$MNT/etc/apt/sources.list.d/"*.sources   # noble+ ships deb822 sources; we use sources.list
 
   cat > "$MNT/etc/fstab" <<EOT
@@ -22,18 +22,21 @@ EOT
 # Bind/tmpfs mounts the chroot needs. build.sh's cleanup trap unmounts them (umount -R).
 bootstrap_mounts() {
   local d
-  for d in dev dev/pts proc sys; do mount --bind "/$d" "$MNT/$d"; done
+  # rslave: mounts made under these binds must not propagate back to the host (or into a
+  # concurrent build's chroot) through the host's shared /dev peer group.
+  for d in dev dev/pts proc sys; do mount --bind "/$d" "$MNT/$d"; mount --make-rslave "$MNT/$d"; done
   mount -t tmpfs tmpfs "$MNT/run"
   # Keep apt downloads/indices off the (1 GiB) image while building.
   mount -t tmpfs tmpfs "$MNT/var/cache/apt"
   mount -t tmpfs tmpfs "$MNT/var/lib/apt/lists"
 }
 
-# Install PACKAGES, enable SERVICES, apply locale and SSH defaults.
+# Run the optional distro_pre_install hook, install PACKAGES, enable SERVICES, apply locale and SSH defaults.
 bootstrap_packages() {
   export DEBIAN_FRONTEND=noninteractive LC_ALL=C
   chroot "$MNT" apt-get update -q
   chroot "$MNT" apt-get upgrade -y -q
+  declare -F distro_pre_install >/dev/null && distro_pre_install
   chroot "$MNT" apt-get install -y -q --no-install-recommends "${PACKAGES[@]}"
   chroot "$MNT" systemctl enable "${SERVICES[@]}"
 
