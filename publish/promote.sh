@@ -81,12 +81,13 @@ fi
 # The newest promoted main AMI of this distro/release/arch. Names sort by build time. EC2 tags are
 # eventually consistent: retry until the search sees the AMI we just promoted (or a newer one).
 for attempt in $(seq 1 12); do
-  NEWEST=$(aws ec2 describe-images --owners self --output text \
+  # JSON output: the CLI merges all result pages before --query runs (text output queries each page).
+  NEWEST=$(aws ec2 describe-images --owners self --output json \
     --filters "Name=state,Values=available" "Name=tag:sal-ami:status,Values=promoted" \
               "Name=tag:sal-ami:git-ref,Values=$MAIN_REF" "Name=tag:sal-ami:smoke-test,Values=passed" \
               "Name=tag:sal-ami:distro,Values=$DISTRO" "Name=tag:sal-ami:release,Values=$RELEASE" \
               "Name=tag:sal-ami:arch,Values=$ARCH" \
-    --query 'sort_by(Images, &Name)[-1].[ImageId,Name]')
+    --query 'sort_by(Images, &Name)[-1].[ImageId,Name]' | jq -r 'if . == null then "" else @tsv end')
   NEWEST_AMI="" NEWEST_NAME=""
   read -r NEWEST_AMI NEWEST_NAME <<<"$NEWEST" || true
   [[ "$NEWEST_AMI" == ami-* && ! "$NEWEST_NAME" < "$NAME" ]] && break
@@ -96,8 +97,15 @@ done
 [[ "$NEWEST_AMI" == "$AMI" ]] || echo "$NEWEST_AMI ($NEWEST_NAME) is newer than $AMI; latest points there"
 
 CURRENT=$(aws ssm get-parameter --name "$PARAM" --query Parameter.Value --output text 2>/dev/null || true)
+# Never move "latest" back: a stale search can return an older AMI than the one already published.
+CURRENT_NAME=""
+[[ "$CURRENT" =~ ^ami-[0-9a-f]+$ ]] && CURRENT_NAME=$(aws ec2 describe-images --owners self --image-ids "$CURRENT" \
+  --query 'Images[0].Name' --output text 2>/dev/null || true)
 if [[ "$CURRENT" == "$NEWEST_AMI" ]]; then
   echo "$PARAM already is $NEWEST_AMI"
+elif [[ -n "$CURRENT_NAME" && "$CURRENT_NAME" != None && "$CURRENT_NAME" > "$NEWEST_NAME" ]]; then
+  echo "$PARAM is $CURRENT ($CURRENT_NAME), newer than $NEWEST_AMI; leaving it"
+  NEWEST_AMI=$CURRENT
 else
   echo "Setting $PARAM: ${CURRENT:-(none)} -> $NEWEST_AMI"
   # aws:ec2:image makes SSM check that the AMI exists; the check is asynchronous, and a parameter
