@@ -71,7 +71,10 @@ none policy-rc "policy-rc.d" usr/sbin -name policy-rc.d
 check hostname-file localhost "$(cat "$MNT/etc/hostname" 2>/dev/null)"
 bh=$(hostname -s 2>/dev/null || true)
 if [[ -n "$bh" && "$bh" != localhost ]]; then
-  check hosts-no-build-host ok "$(grep -qiw -- "$bh" "$MNT/etc/hostname" "$MNT/etc/hosts" && echo "'$bh' present" || echo ok)"
+  # Drop the canonical ip6-* alias lines first: a build host named "ip6" must not match them.
+  hits=$(cat "$MNT/etc/hostname" "$MNT/etc/hosts" | grep -vE '^(::1|fe00::0|ff00::0|ff02::[12])[[:space:]]+ip6-' \
+         | grep -iwF -- "$bh" || true)
+  check hosts-no-build-host ok "$([[ -z "$hits" ]] && echo ok || echo "'$bh' present")"
 else
   ok hosts-no-build-host "build host name is localhost or unset (nothing to compare)"
 fi
