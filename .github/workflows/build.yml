@@ -247,6 +247,56 @@ jobs:
             ${{ env.OUT }}/console.log
           if-no-files-found: ignore
 
+  # Marks this run's AMIs sal-ami:status=promoted and points the SSM parameter
+  # /sal-ami/<distro>/<release>/<arch>/latest at the newest promoted one (publish/promote.sh).
+  # Only pushes and manual runs on main, and only when every smoke-test leg passed. Separate role:
+  # only a main run can assume it, and it can only promote main candidates tagged smoke-test=passed.
+  promote:
+    name: promote ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
+    needs: smoke-test
+    if: >-
+      needs.smoke-test.result == 'success' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.PROMOTE_ROLE_ARN != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # One promotion per image at a time, so an older run can't overwrite "latest" after a newer one.
+    concurrency:
+      group: promote-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { distro: ubuntu, release: noble,    arch: amd64 }
+          - { distro: ubuntu, release: resolute, arch: amd64 }
+          - { distro: ubuntu, release: noble,    arch: arm64 }
+          - { distro: ubuntu, release: resolute, arch: arm64 }
+    env:
+      OUT: out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ami-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
+          path: ${{ env.OUT }}
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.PROMOTE_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Promote
+        run: publish/promote.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
+
+      - name: Summary
+        run: |
+          { echo "### ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}"
+            echo '```'; cat "$OUT/promote.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
   # Backstop for smoke-test instances whose runner died before any cleanup ran and whose guest never
   # reached its deadline timer. Runs from main on a schedule; IAM lets only such a run terminate
   # smoke-test instances of any ref (tests/ec2-smoke-sweep.sh).

@@ -1,0 +1,53 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "PromoteTestedMainCandidate",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:*::image/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/sal-ami:status": "candidate",
+          "aws:ResourceTag/sal-ami:git-ref": "refs/heads/main",
+          "aws:ResourceTag/sal-ami:smoke-test": "passed",
+          "aws:RequestTag/sal-ami:status": "promoted",
+          "aws:TransactionContext/IdentityProvider/ref": "refs/heads/main",
+          "aws:TransactionContext/IdentityProvider/event_name": [
+            "push",
+            "workflow_dispatch"
+          ]
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "sal-ami:status"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "UpdateLatestParameter",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:PutParameter"
+      ],
+      "Resource": "arn:aws:ssm:*:*:parameter/sal-ami/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:TransactionContext/IdentityProvider/ref": "refs/heads/main",
+          "aws:TransactionContext/IdentityProvider/event_name": [
+            "push",
+            "workflow_dispatch"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "FindImages",
+      "Effect": "Allow",
+      "Action": "ec2:DescribeImages",
+      "Resource": "*"
+    }
+  ]
+}

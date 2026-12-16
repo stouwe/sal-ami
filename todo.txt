@@ -10,10 +10,23 @@ Known gaps
   hostname show "runnervmhf5zu", "ip-10-0-136-243"). Principle 7: nothing from the build host leaks in.
 - arm64 GRUB prints "serial port `com0' isn't found" / "terminal `serial' isn't found": the grub.cfg
   serial commands are x86-only; boot continues, but the arm64 config should not emit them.
-- Promotion: from main only, pick AMIs tagged sal-ami:smoke-test=passed (re-check the tag's git-ref is main),
-  set sal-ami:status, update an SSM "latest" parameter. Separate role.
 - Candidate AMIs and snapshots from main accumulate (one pair per arch per push); add a retention
-  policy (keep the last N, never promoted ones). PR candidates are deleted when the PR closes; a
-  scheduled backstop for missed closes would need its own permission (its TIP ref is main, event schedule).
+  policy (keep the last N candidates per distro/release/arch). PR candidates are deleted when the PR
+  closes; a scheduled backstop for missed closes would need its own permission (its TIP ref is main,
+  event schedule). Interaction with promotion (publish/promote.sh):
+  - Promoted AMIs are out of reach already: every delete permission requires sal-ami:status=candidate.
+    Select by status=candidate, never by "not latest".
+  - Promotion retags only the AMI. Its snapshot keeps status=candidate and is protected only by being
+    in use (DeleteSnapshot fails while an AMI uses it). Deregister AMIs first, then delete only
+    candidate snapshots that no remaining AMI references (and that are older than a publish in progress).
+  - A main candidate tagged smoke-test=passed but never promoted (another matrix leg failed, or the
+    promote job didn't run) is an ordinary candidate: retention may delete it. Untested ones (exit 2)
+    likewise, but maybe keep them longer so the smoke test can be re-run.
+  - Retention runs on main between publish and promote can race promote: a candidate the promote job
+    is about to tag may be deregistered. Run retention on a schedule (TIP event schedule) and skip
+    candidates younger than a run's duration.
+  - Promoted AMIs accumulate too. Retiring old ones (deprecate, then deregister) needs a separate
+    permission on status=promoted, must never touch the AMI any SSM "latest" points at, and should keep
+    a few for rollback.
 - AMIs are UEFI-only (no BIOS bootloader), so Xen-based x86 types (t2, m4, ...) can't boot them;
   principle 7 says Xen. Either add a BIOS boot path or narrow the principle to Nitro.
