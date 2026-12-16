@@ -14,7 +14,7 @@ sal-ami builds minimal-size AMIs for popular OS images, starting with Ubuntu.
    - Publishing uploads the image as an EBS snapshot with `coldsnap` and registers the AMI. It does not launch an instance.
    - Main and pull-request builds both publish, but only as candidates: the publish role can create nothing but `sal-ami:status=candidate` resources.
    - `sal-ami:git-ref` is enforced: IAM requires it to equal the `ref` claim of the run's GitHub OIDC token (Trusted Identity Propagation), so a PR can't label its AMI as built from `main`.
-   - Promotion (marking tested, sharing, the "latest" pointer) requires a `main` run: a separate role only `main` can assume, or conditions on the TIP `ref`/`event_name` claims.
+   - Promotion (`sal-ami:status=promoted`, the SSM "latest" pointer, later sharing) requires a push or manual run on `main`: a separate role only `main` can assume, whose policy also checks the TIP `ref`/`event_name` claims. It promotes only AMIs tagged `sal-ami:git-ref=refs/heads/main` and `sal-ami:smoke-test=passed`, so a PR that tags its own AMI `passed` gains nothing.
 
 5. **Nothing environment-specific in the repo.** No hardcoded account, VPC, subnet, instance profile or region. Everything comes from parameters or environment variables, so anyone can fork and run it.
 

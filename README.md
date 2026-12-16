@@ -88,7 +88,7 @@ candidates tagged `refs/pull/*/merge` when the token has event `pull_request_tar
 `refs/heads/main`. The token has no PR number, so that permission covers every PR's candidates. That uses IAM Trusted Identity Propagation: the account's GitHub OIDC provider
 must carry [publish/iam/oidc-context-provider.json](publish/iam/oidc-context-provider.json), e.g.
 `aws iam update-open-id-connect-provider --open-id-connect-provider-arn <arn> --context-provider file://publish/iam/oidc-context-provider.json`
-(AWS CLI 2.43 or later). Promotion requires a `main` run (principle 4 in doc/project_principles.md). If the account has EBS encryption by default
+(AWS CLI 2.43 or later). Promotion requires a `main` run and a separate role (see below; principle 4 in doc/project_principles.md). If the account has EBS encryption by default
 on, snapshots and AMIs come out encrypted (with a customer-managed key, the role also needs KMS
 permissions on it), and AMIs encrypted with the AWS-managed key can't be shared or made public.
 
@@ -151,7 +151,7 @@ One-time setup in the account (all free):
    protection: the sweep may clear it (that attribute only, only to false) before terminating.
    It can launch only candidate AMIs published from the run's own git ref (TIP `ref` claim), tag instances
    and volumes `sal-ami:role=smoke-test`, terminate and read the console of only those, set only the
-   `sal-ami:smoke-test` tag on its own candidates, and deregister/delete only those. A PR can change the
+   `sal-ami:smoke-test` tag on its own candidate AMIs, and deregister/delete only those. A PR can change the
    workflow and tag its own AMI `passed`; that is harmless
    because PR AMIs are never promoted. If AMIs are encrypted with a customer-managed KMS key, the role also
    needs `kms:CreateGrant`/`kms:Decrypt` on it to launch them.
@@ -162,5 +162,45 @@ One-time setup in the account (all free):
 Locally, after `publish/publish.sh` (it reads `out/<distro>-<release>-<arch>/ami.json`):
 
     AWS_REGION=eu-north-1 SUBNET_IDS=subnet-a,subnet-b SECURITY_GROUP_IDS=sg-x tests/ec2-smoke.sh ubuntu noble amd64
+
+## Promotion (CI)
+
+On pushes and manual runs on `main`, when every `smoke-test` leg passed, the `promote` job runs
+[publish/promote.sh](publish/promote.sh) for each image of the run:
+- It reads the AMI's tags from EC2 (not from the `ami.json` artifact) and refuses unless the AMI is
+  available, matches the distro/release/arch, was built from the run's commit, has
+  `sal-ami:git-ref=refs/heads/main` and `sal-ami:smoke-test=passed`.
+- It sets `sal-ami:status=promoted` on the AMI only (re-runs are fine). The snapshot stays `candidate`;
+  AWS won't delete a snapshot while an AMI uses it.
+- In CI it promotes only the head of `main`: if the run's commit is no longer the head (a re-run of an older
+  push, or a newer push landed), it exits without promoting (`status: superseded` in `promote.json`).
+- It points the SSM parameter `/sal-ami/<distro>/<release>/<arch>/latest` (data type `aws:ec2:image`, so
+  SSM checks the AMI exists) at the newest promoted AMI of that distro/release/arch, by name, which embeds
+  the build time. So "latest" never moves backwards when an older run finishes last; the job also runs one
+  promotion per image at a time. Launch the newest image with
+  `--image-id resolve:ssm:/sal-ami/ubuntu/noble/amd64/latest`.
+
+Note the role's SSM permission is not tied to a particular AMI: "latest" is only as trustworthy as
+`promote.sh` and the workflow on `main`, which is why only `main` can assume the role.
+
+The parameter lives in the publishing region (regional copies come later). `promote.json` is in the job summary.
+
+Setup: a third role, with [publish/iam/promote-policy.json](publish/iam/promote-policy.json) and the trust
+policy [publish/iam/promote-trust-policy.json](publish/iam/promote-trust-policy.json) (same placeholders as
+the publish role's). Only a `main` run of `build.yml` can assume it (`sub` `…:ref:refs/heads/main`, exact
+`job_workflow_ref`), so PR runs and `pull_request_target` runs (whose `sub` is `…:pull_request`) can't.
+The policy also requires TIP `ref` `refs/heads/main` and event `push` or `workflow_dispatch`, and it can only
+add the tag `sal-ami:status=promoted` to AMIs tagged `candidate`, `refs/heads/main` and
+`smoke-test=passed`,
+and read and write parameters under `/sal-ami/`. It can't create, launch, share or delete anything. Set the
+repository variable `PROMOTE_ROLE_ARN`; without it, the job is skipped. Locally `SSM_PREFIX` changes the
+parameter path (the policy's resource must match).
+
+The smoke-test role can tag a `main` candidate `passed`, but only from a `main` run, which runs the workflow
+from `main`. A failed or untested leg blocks promotion of the whole run; the next push to `main` promotes again.
+
+Locally, after `tests/ec2-smoke.sh` (or with `AMI_ID=ami-...`):
+
+    AWS_REGION=eu-north-1 publish/promote.sh ubuntu noble amd64   # -> out/ubuntu-noble-amd64/promote.json
 
 Layout: `build.sh` (generic entry point), `lib/` (shared build steps), `distros/<distro>/` (packages, mirrors), `publish/`, `tests/`.
