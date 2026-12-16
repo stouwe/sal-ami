@@ -6,8 +6,6 @@ Known gaps
 - Boot test covers NVMe and virtio-blk, not Xen or ENA (EC2 test only).
 - Size reduction: kernel module pruning (resolute's linux-image-aws also pulls zfs modules),
   cloud-init's Python weight. resolute uses ~55 MiB more root fs than noble.
-- The image's /etc/hostname comes from the build host (journal lines before cloud-init sets the
-  hostname show "runnervmhf5zu", "ip-10-0-136-243"). Principle 7: nothing from the build host leaks in.
 - arm64 GRUB prints "serial port `com0' isn't found" / "terminal `serial' isn't found": the grub.cfg
   serial commands are x86-only; boot continues, but the arm64 config should not emit them.
 - Candidate AMIs and snapshots from main accumulate (one pair per arch per push); add a retention
