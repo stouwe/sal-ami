@@ -19,7 +19,7 @@
 #    powers itself off (and so terminates) LIFETIME_MIN minutes after each boot (enabled late in
 #    the first boot).
 #
-# Result, as a tag on the AMI and its snapshot (sal-ami:status is left alone; only promotion changes it):
+# Result, as a tag on the AMI (sal-ami:status is left alone; only promotion changes it):
 #  - checks pass:  sal-ami:smoke-test=passed
 #  - checks fail:  sal-ami:smoke-test=failed, then the AMI is deregistered and its snapshot deleted
 #                  (principle 8; KEEP_FAILED=1 keeps them for debugging). Exit 1.
@@ -274,7 +274,7 @@ failed() {
   save_console; echo "--- console tail ---" >&2; tail -n 60 "$OUT/console.log" >&2
   write_result failed "$*"
   set +e   # try every step; a failed one makes the exit status 3 (see cleanup)
-  aws ec2 create-tags --resources "$AMI" "$SNAP" --tags Key=sal-ami:smoke-test,Value=failed || CLEANUP_FAILED=1
+  aws ec2 create-tags --resources "$AMI" --tags Key=sal-ami:smoke-test,Value=failed || CLEANUP_FAILED=1
   if [[ "$KEEP_FAILED" == 1 ]]; then
     echo "KEEP_FAILED=1: keeping $AMI and $SNAP" >&2
   else
@@ -352,7 +352,7 @@ guest_checks second
 
 save_console
 grep -aq 'Linux version' "$OUT/console.log" || echo "note: no kernel output in the console log yet (it can lag)"
-aws ec2 create-tags --resources "$AMI" "$SNAP" --tags Key=sal-ami:smoke-test,Value=passed || {
-  echo "could not tag $AMI and $SNAP passed" >&2; CLEANUP_FAILED=1; }
+aws ec2 create-tags --resources "$AMI" --tags Key=sal-ami:smoke-test,Value=passed || {
+  echo "could not tag $AMI passed" >&2; CLEANUP_FAILED=1; }
 write_result passed "boots $BOOT1 -> $BOOT2"
 echo "EC2 SMOKE TEST PASSED ($AMI on $TYPE $MARKET, ${SUBNET_AZ[$SUBNET]})"

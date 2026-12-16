@@ -1,6 +1,6 @@
 #!/bin/bash
-# Promote a candidate AMI that passed the EC2 smoke test: set sal-ami:status=promoted on the AMI and its
-# snapshot (whose tags follow the AMI's), and point the SSM "latest" parameter for its distro/release/arch at the newest promoted AMI.
+# Promote a candidate AMI that passed the EC2 smoke test: set sal-ami:status=promoted on the AMI (its snapshot
+# stays "candidate": AWS won't delete a snapshot an AMI uses), and point the SSM "latest" parameter for its distro/release/arch at the newest promoted AMI.
 # Usage: publish/promote.sh <distro> <release> <arch>     e.g. publish/promote.sh ubuntu noble amd64
 # Input:  out/<distro>-<release>-<arch>/ami.json   (from publish/publish.sh), or AMI_ID=ami-...
 # Output: out/<distro>-<release>-<arch>/promote.json
@@ -10,8 +10,7 @@
 # Only main builds are promoted (principle 4): the AMI must be tagged sal-ami:git-ref=refs/heads/main,
 # sal-ami:status=candidate (or already promoted: re-runs are idempotent) and sal-ami:smoke-test=passed
 # (principle 8). The tags are read from EC2, not from ami.json, which is a CI artifact. In CI, the AMI
-# must also come from the commit being built (GITHUB_SHA). Its snapshot must carry the same git-ref,
-# image hash, smoke-test result and status; both are retagged in one call. The promote role enforces the same tags,
+# must also come from the commit being built (GITHUB_SHA). The promote role enforces the same tags,
 # and that the run is a push or manual run on main (publish/iam/promote-policy.json).
 #
 # "latest" never moves backwards: it is set to the promoted AMI with the newest name (names embed the
@@ -42,9 +41,9 @@ fi
 [[ "$AMI" =~ ^ami-[0-9a-f]+$ ]] || die "not an AMI id: $AMI"
 
 tag() { printf "Tags[?Key=='sal-ami:%s'].Value|[0]" "$1"; }
-read -r STATE IMG_DISTRO IMG_RELEASE IMG_ARCH IMG_REF IMG_STATUS IMG_SMOKE IMG_COMMIT IMG_SHA NAME SNAP < <(
+read -r STATE IMG_DISTRO IMG_RELEASE IMG_ARCH IMG_REF IMG_STATUS IMG_SMOKE IMG_COMMIT NAME < <(
   aws ec2 describe-images --owners self --image-ids "$AMI" --output text --query "Images[0].[State,\
-$(tag distro),$(tag release),$(tag arch),$(tag git-ref),$(tag status),$(tag smoke-test),$(tag source-commit),$(tag image-sha256),Name,BlockDeviceMappings[0].Ebs.SnapshotId]") ||
+$(tag distro),$(tag release),$(tag arch),$(tag git-ref),$(tag status),$(tag smoke-test),$(tag source-commit),Name]") ||
   die "cannot describe $AMI"
 [[ "$STATE" == available ]] || die "$AMI is $STATE, not available"
 [[ "$IMG_DISTRO/$IMG_RELEASE/$IMG_ARCH" == "$DISTRO/$RELEASE/$ARCH" ]] ||
@@ -58,36 +57,42 @@ fi
 [[ "$IMG_STATUS" == candidate || "$IMG_STATUS" == promoted ]] ||
   die "$AMI has sal-ami:status=$IMG_STATUS, not candidate"
 
-# The snapshot belongs to this image: publish.sh tags both with the same ref and image hash.
-[[ "$SNAP" == snap-* ]] || die "$AMI has no EBS snapshot ($SNAP)"
-read -r SNAP_REF SNAP_STATUS SNAP_SHA SNAP_SMOKE < <(aws ec2 describe-snapshots --owner-ids self --snapshot-ids "$SNAP" \
-  --output text --query "Snapshots[0].[$(tag git-ref),$(tag status),$(tag image-sha256),$(tag smoke-test)]") || die "cannot describe $SNAP"
-[[ "$SNAP_REF" == "$MAIN_REF" ]] || die "$SNAP (of $AMI) was published from $SNAP_REF, not $MAIN_REF"
-[[ "$SNAP_SHA" == "$IMG_SHA" ]] || die "$SNAP has image hash $SNAP_SHA, $AMI has $IMG_SHA"
-[[ "$SNAP_SMOKE" == passed ]] || die "$SNAP (of $AMI) has sal-ami:smoke-test=$SNAP_SMOKE, not passed"
-[[ "$SNAP_STATUS" == candidate || "$SNAP_STATUS" == promoted ]] ||
-  die "$SNAP has sal-ami:status=$SNAP_STATUS, not candidate"
-
-# One call for both, so their tags stay in step (a re-run finishes a partial earlier attempt).
-todo=()
-[[ "$IMG_STATUS" == candidate ]] && todo+=("$AMI")
-[[ "$SNAP_STATUS" == candidate ]] && todo+=("$SNAP")
-if (( ${#todo[@]} )); then
-  echo "Promoting ${todo[*]} ($NAME)"
-  aws ec2 create-tags --resources "${todo[@]}" --tags Key=sal-ami:status,Value=promoted
-else
-  echo "$AMI and $SNAP ($NAME) are already promoted"
+# In CI, only the head of main is promoted. A re-run of an older push run, or a build that finishes
+# late, would otherwise rebuild old code under a newer name and move "latest" back to it.
+if [[ -n "${GITHUB_SHA:-}" ]]; then
+  MAIN_HEAD=$(git -C "$ROOT_DIR" ls-remote origin "$MAIN_REF" | cut -f1)
+  [[ -n "$MAIN_HEAD" ]] || die "cannot read the head of $MAIN_REF"
+  if [[ "$GITHUB_SHA" != "$MAIN_HEAD" ]]; then
+    echo "$GITHUB_SHA is not the head of main ($MAIN_HEAD); not promoting $AMI"
+    mkdir -p "$OUT"
+    jq -n --arg image_id "$AMI" --arg head "$MAIN_HEAD" '{image_id: $image_id, status: "superseded", main_head: $head}' > "$OUT/promote.json"
+    cat "$OUT/promote.json"
+    exit 0
+  fi
 fi
 
-# The newest promoted main AMI of this distro/release/arch. Names sort by build time.
-NEWEST=$(aws ec2 describe-images --owners self --output text \
-  --filters "Name=state,Values=available" "Name=tag:sal-ami:status,Values=promoted" \
-            "Name=tag:sal-ami:git-ref,Values=$MAIN_REF" "Name=tag:sal-ami:smoke-test,Values=passed" \
-            "Name=tag:sal-ami:distro,Values=$DISTRO" "Name=tag:sal-ami:release,Values=$RELEASE" \
-            "Name=tag:sal-ami:arch,Values=$ARCH" \
-  --query 'sort_by(Images, &Name)[-1].[ImageId,Name]')
-read -r NEWEST_AMI NEWEST_NAME <<<"$NEWEST"
-[[ "$NEWEST_AMI" == ami-* ]] || die "no promoted AMI found for $DISTRO/$RELEASE/$ARCH (just tagged $AMI?)"
+if [[ "$IMG_STATUS" == candidate ]]; then
+  echo "Promoting $AMI ($NAME)"
+  aws ec2 create-tags --resources "$AMI" --tags Key=sal-ami:status,Value=promoted
+else
+  echo "$AMI ($NAME) is already promoted"
+fi
+
+# The newest promoted main AMI of this distro/release/arch. Names sort by build time. EC2 tags are
+# eventually consistent: retry until the search sees the AMI we just promoted (or a newer one).
+for attempt in $(seq 1 12); do
+  NEWEST=$(aws ec2 describe-images --owners self --output text \
+    --filters "Name=state,Values=available" "Name=tag:sal-ami:status,Values=promoted" \
+              "Name=tag:sal-ami:git-ref,Values=$MAIN_REF" "Name=tag:sal-ami:smoke-test,Values=passed" \
+              "Name=tag:sal-ami:distro,Values=$DISTRO" "Name=tag:sal-ami:release,Values=$RELEASE" \
+              "Name=tag:sal-ami:arch,Values=$ARCH" \
+    --query 'sort_by(Images, &Name)[-1].[ImageId,Name]')
+  NEWEST_AMI="" NEWEST_NAME=""
+  read -r NEWEST_AMI NEWEST_NAME <<<"$NEWEST" || true
+  [[ "$NEWEST_AMI" == ami-* && ! "$NEWEST_NAME" < "$NAME" ]] && break
+  (( attempt < 12 )) || die "promoted AMIs of $DISTRO/$RELEASE/$ARCH do not include $AMI after 60s (found ${NEWEST_AMI:-none})"
+  sleep 5
+done
 [[ "$NEWEST_AMI" == "$AMI" ]] || echo "$NEWEST_AMI ($NEWEST_NAME) is newer than $AMI; latest points there"
 
 CURRENT=$(aws ssm get-parameter --name "$PARAM" --query Parameter.Value --output text 2>/dev/null || true)
@@ -109,6 +114,6 @@ fi
 
 mkdir -p "$OUT"
 jq -n --arg image_id "$AMI" --arg name "$NAME" --arg region "$AWS_REGION" --arg parameter "$PARAM" \
-  --arg latest "$NEWEST_AMI" --arg snapshot_id "$SNAP" '{image_id: $image_id, snapshot_id: $snapshot_id, name: $name, region: $region, status: "promoted",
+  --arg latest "$NEWEST_AMI" '{image_id: $image_id, name: $name, region: $region, status: "promoted",
   latest_parameter: $parameter, latest: $latest}' > "$OUT/promote.json"
 cat "$OUT/promote.json"

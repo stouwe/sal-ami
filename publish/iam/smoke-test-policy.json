@@ -191,10 +191,7 @@
       "Sid": "RecordSmokeTestResult",
       "Effect": "Allow",
       "Action": "ec2:CreateTags",
-      "Resource": [
-        "arn:aws:ec2:*::image/*",
-        "arn:aws:ec2:*::snapshot/*"
-      ],
+      "Resource": "arn:aws:ec2:*::image/*",
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/sal-ami:status": "candidate",
