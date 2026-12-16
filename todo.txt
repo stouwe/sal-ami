@@ -16,9 +16,9 @@ Known gaps
   event schedule). Interaction with promotion (publish/promote.sh):
   - Promoted AMIs are out of reach already: every delete permission requires sal-ami:status=candidate.
     Select by status=candidate, never by "not latest".
-  - Promotion retags only the AMI. Its snapshot keeps status=candidate and is protected only by being
-    in use (DeleteSnapshot fails while an AMI uses it). Deregister AMIs first, then delete only
-    candidate snapshots that no remaining AMI references (and that are older than a publish in progress).
+  - Snapshot tags follow the AMI's (smoke-test result, status=promoted), so a snapshot can be selected
+    by its own tags. Still deregister AMIs before deleting their snapshots, and skip candidate
+    snapshots younger than a publish in progress (no AMI registered yet).
   - A main candidate tagged smoke-test=passed but never promoted (another matrix leg failed, or the
     promote job didn't run) is an ordinary candidate: retention may delete it. Untested ones (exit 2)
     likewise, but maybe keep them longer so the smoke test can be re-run.

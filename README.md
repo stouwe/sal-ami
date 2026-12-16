@@ -125,7 +125,7 @@ and Graviton without emulation.
   ([tests/ec2-smoke-sweep.sh](tests/ec2-smoke-sweep.sh)). That limit is account-wide: it also ends local
   runs in the same account and region. As a last resort, the instance powers
   itself off (and so terminates) 45 minutes after boot.
-- **Result.** Passed: the AMI is tagged `sal-ami:smoke-test=passed`. Checks failed: tagged `failed`, then
+- **Result.** Passed: the AMI and its snapshot are tagged `sal-ami:smoke-test=passed`. Checks failed: tagged `failed`, then
   deregistered and its snapshot deleted (principle 8). The test couldn't run (no capacity, SSH never came up,
   Spot interruption): exit code 2, the AMI is left alone and untested, since that may be the environment and
   not the image. `sal-ami:status` stays `candidate`. Only promotion (from `main`) changes it, so PR AMIs are
@@ -151,7 +151,7 @@ One-time setup in the account (all free):
    protection: the sweep may clear it (that attribute only, only to false) before terminating.
    It can launch only candidate AMIs published from the run's own git ref (TIP `ref` claim), tag instances
    and volumes `sal-ami:role=smoke-test`, terminate and read the console of only those, set only the
-   `sal-ami:smoke-test` tag on its own candidates, and deregister/delete only those. A PR can change the
+   `sal-ami:smoke-test` tag on its own candidate AMIs and snapshots, and deregister/delete only those. A PR can change the
    workflow and tag its own AMI `passed`; that is harmless
    because PR AMIs are never promoted. If AMIs are encrypted with a customer-managed KMS key, the role also
    needs `kms:CreateGrant`/`kms:Decrypt` on it to launch them.
@@ -169,9 +169,10 @@ On pushes and manual runs on `main`, when every `smoke-test` leg passed, the `pr
 [publish/promote.sh](publish/promote.sh) for each image of the run:
 - It reads the AMI's tags from EC2 (not from the `ami.json` artifact) and refuses unless the AMI is
   available, matches the distro/release/arch, was built from the run's commit, has
-  `sal-ami:git-ref=refs/heads/main` and `sal-ami:smoke-test=passed`.
-- It sets `sal-ami:status=promoted` on the AMI (re-runs of an already promoted AMI are fine). Its snapshot
-  keeps `candidate`; it can't be deleted while the AMI uses it.
+  `sal-ami:git-ref=refs/heads/main` and `sal-ami:smoke-test=passed`, and its snapshot carries the same
+  git-ref, image hash and smoke-test result.
+- It sets `sal-ami:status=promoted` on the AMI and its snapshot in one call, so the snapshot's tags follow
+  the AMI's (re-runs are fine and finish a partial earlier attempt).
 - It points the SSM parameter `/sal-ami/<distro>/<release>/<arch>/latest` (data type `aws:ec2:image`, so
   SSM checks the AMI exists) at the newest promoted AMI of that distro/release/arch, by name, which embeds
   the build time. So "latest" never moves backwards when an older run finishes last; the job also runs one
@@ -185,7 +186,8 @@ policy [publish/iam/promote-trust-policy.json](publish/iam/promote-trust-policy.
 the publish role's). Only a `main` run of `build.yml` can assume it (`sub` `…:ref:refs/heads/main`, exact
 `job_workflow_ref`), so PR runs and `pull_request_target` runs (whose `sub` is `…:pull_request`) can't.
 The policy also requires TIP `ref` `refs/heads/main` and event `push` or `workflow_dispatch`, and it can only
-add the tag `sal-ami:status=promoted` to AMIs tagged `candidate`, `refs/heads/main` and `smoke-test=passed`,
+add the tag `sal-ami:status=promoted` to AMIs and snapshots tagged `candidate`, `refs/heads/main` and
+`smoke-test=passed`,
 and read and write parameters under `/sal-ami/`. It can't create, launch, share or delete anything. Set the
 repository variable `PROMOTE_ROLE_ARN`; without it, the job is skipped. Locally `SSM_PREFIX` changes the
 parameter path (the policy's resource must match).
