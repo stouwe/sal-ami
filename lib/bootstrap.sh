@@ -10,6 +10,21 @@ bootstrap_base() {
   distro_sources_list "$BUILD_MIRROR" > "$MNT/etc/apt/sources.list"   # finalize_cleanup switches to the live mirror
   rm -f "$MNT/etc/apt/sources.list.d/"*.sources   # noble+ ships deb822 sources; we use sources.list
 
+  # debootstrap copies the build host's name into /etc/hostname (and some versions into /etc/hosts).
+  # Principle 7: nothing from the build host. "localhost" is the neutral value systemd treats as
+  # "unset"; cloud-init sets the real hostname from EC2 metadata on first boot.
+  echo localhost > "$MNT/etc/hostname"
+  cat > "$MNT/etc/hosts" <<EOT
+127.0.0.1 localhost
+
+# The following lines are desirable for IPv6 capable hosts
+::1 ip6-localhost ip6-loopback
+fe00::0 ip6-localnet
+ff00::0 ip6-mcastprefix
+ff02::1 ip6-allnodes
+ff02::2 ip6-allrouters
+EOT
+
   cat > "$MNT/etc/fstab" <<EOT
 UUID=$ROOT_UUID  /          ext4  defaults,noatime  0 1
 UUID=$EFI_UUID   /boot/efi  vfat  umask=0077        0 2

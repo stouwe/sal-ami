@@ -67,6 +67,17 @@ none tmp "files in /tmp or /var/tmp" tmp var/tmp -mindepth 1
 none apt-cache "apt cache files" var/cache/apt -type f
 none apt-lists "apt lists" var/lib/apt/lists -type f ! -name lock
 none policy-rc "policy-rc.d" usr/sbin -name policy-rc.d
+# Nothing from the build host: /etc/hostname is neutral and neither file names this machine.
+check hostname-file localhost "$(cat "$MNT/etc/hostname" 2>/dev/null)"
+bh=$(hostname -s 2>/dev/null || true)
+if [[ -n "$bh" && "$bh" != localhost ]]; then
+  # Drop the canonical ip6-* alias lines first: a build host named "ip6" must not match them.
+  hits=$(cat "$MNT/etc/hostname" "$MNT/etc/hosts" | grep -vE '^(::1|fe00::0|ff00::0|ff02::[12])[[:space:]]+ip6-' \
+         | grep -iwF -- "$bh" || true)
+  check hosts-no-build-host ok "$([[ -z "$hits" ]] && echo ok || echo "'$bh' present")"
+else
+  ok hosts-no-build-host "build host name is localhost or unset (nothing to compare)"
+fi
 # Guest microcode is excluded on purpose (see distros/ubuntu/config.sh); catch it creeping back.
 mc=$(dpkg-query --root="$MNT" -Wf '${db:Status-Abbrev}${Package}\n' intel-microcode amd64-microcode microcode-initrd 2>/dev/null \
      | awk '/^ii/ {sub(/^ii. ?/, ""); print}' | xargs || true)
