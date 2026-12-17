@@ -25,11 +25,8 @@
     {
       "Sid": "ReadLatestParameters",
       "Effect": "Allow",
-      "Action": "ssm:GetParametersByPath",
-      "Resource": [
-        "arn:aws:ssm:*:*:parameter/sal-ami",
-        "arn:aws:ssm:*:*:parameter/sal-ami/*"
-      ]
+      "Action": "ssm:GetParameter",
+      "Resource": "arn:aws:ssm:*:*:parameter/sal-ami/*"
     },
     {
       "Sid": "FindImages",

@@ -5,7 +5,7 @@
 # Env:   AWS_REGION, KEEP (default 3), GRACE_DAYS (default 30), SSM_PREFIX (default /sal-ami), DRY_RUN=1 (list only)
 # - Selects AMIs tagged sal-ami:status=promoted and sal-ami:git-ref=refs/heads/main.
 # - Keeps the KEEP newest available ones (by name, which embeds the build time) of each distro/release/arch
-#   for rollback, and every AMI an SSM parameter under SSM_PREFIX points at ("latest"), however old.
+#   for rollback, and every AMI an SSM "latest" parameter points at, however old.
 # - Deprecates the others first (ec2 enable-image-deprecation: hidden from searches by other accounts,
 #   still launchable by id), and deregisters an AMI only once it has been deprecated for GRACE_DAYS.
 # - A kept AMI that is deprecated (KEEP was raised, or "latest" was rolled back to it) is un-deprecated.
@@ -34,11 +34,20 @@ deprecate_at=$(date -u -d "+5 minutes" +%FT%TZ)   # EC2 refuses a time in the pa
 
 run() { if [[ "${DRY_RUN:-}" == 1 ]]; then echo "  (dry run) $*"; else "$@"; fi; }
 
-# The AMIs SSM parameters point at. Read after listing the AMIs (and again before deregistering), so a
-# promotion that moved "latest" in between is seen. A failing read stops the script.
+# The AMIs the "latest" parameters ($SSM_PREFIX/<distro>/<release>/<arch>/latest) of the listed images point at.
+# One GetParameter each: GetParametersByPath may be denied (e.g. by an SCP). Read after listing the AMIs
+# (and again before deregistering), so a promotion that moved "latest" in between is seen. A missing
+# parameter is fine; any other failing read stops the script.
 protected() {
-  aws ssm get-parameters-by-path --path "$SSM_PREFIX" --recursive --output json --query 'Parameters[].Value' |
-    jq -c 'map(select(test("^ami-[0-9a-f]+$")))'
+  local key out ids=()
+  for key in $(jq -r '[.[].key | select(test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"))] | unique[]' <<<"$AMIS"); do
+    if out=$(aws ssm get-parameter --name "$SSM_PREFIX/$key/latest" --query Parameter.Value --output text 2>&1); then
+      ids+=("$out")
+    elif [[ "$out" != *ParameterNotFound* ]]; then
+      echo "$out" >&2; return 1
+    fi
+  done
+  printf '%s\n' "${ids[@]}" | jq -Rsc 'split("\n") | map(select(test("^ami-[0-9a-f]+$")))'
 }
 
 # JSON output: the CLI merges all result pages before --query runs. Assign first so a failing listing
