@@ -52,7 +52,7 @@ On pushes to `main`, manual runs on `main` and pull requests from branches in th
 build and boot tests pass, the `publish` job
 downloads the raw image, uploads it as an EBS snapshot with [coldsnap](https://github.com/awslabs/coldsnap)
 and registers a private AMI (`sal-ami-<distro>-<release>-<arch>-<build time>-<image sha256 prefix>`: UEFI, ENA, IMDSv2 required).
-UEFI-only means Nitro instance types only; Xen-based types (t2, m4, ...) can't boot it.
+UEFI-only means Nitro instance types that support UEFI; Xen-based types (t2, m4, ...) can't boot it.
 The AMI and snapshot are tagged with the source commit, the git ref (`sal-ami:git-ref`: `refs/heads/main`
 or `refs/pull/<n>/merge`), the image sha256 and `sal-ami:status=candidate`. PR builds become AMIs too, so
 the EC2 smoke test can run against them; only `main` builds are meant to go further. When a PR is closed or
