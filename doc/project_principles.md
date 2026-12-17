@@ -24,7 +24,7 @@ sal-ami builds minimal-size AMIs for popular OS images, starting with Ubuntu.
    - Locate the root filesystem and ESP by UUID.
    - Install GRUB with `--removable`, no NVRAM entries.
    - Normalize the generated `grub.cfg` so nothing probed from the build host leaks in.
-   - The same image must boot on Nitro, Xen, NVMe and virtio.
+   - The same image must boot on every current (Nitro) instance type, x86 and Graviton, from NVMe or virtio disks. The image is UEFI-only: Xen-based types (t2, m4, ...) would need a second, BIOS boot path, which costs size and test effort for legacy hardware.
 
 8. **No AMI is published until it has booted.** Every candidate AMI is launched on a real instance and must pass smoke tests: SSH or SSM access, `cloud-init status`, DNS, time sync, size report. A failed AMI is deregistered. A test that couldn't run (no capacity, unreachable, interrupted) is not a failure: it deletes nothing and leaves the AMI untested. The test instance has no public IPv4 address and must always be terminated. QEMU/OVMF boots are a fast local pre-check and never replace the EC2 test.
 
