@@ -3,8 +3,8 @@
 # address only, and run tests/guest-checks.sh over SSH through an EC2 Instance Connect Endpoint.
 #
 #  - No public IPv4 address (no public IPv4 charge). SSH goes through an EC2 Instance Connect
-#    Endpoint (free) in the subnet's VPC. The guest still needs outbound internet for DNS, NTP and
-#    apt: an IPv6 egress-only internet gateway is free, a NAT gateway works too. If the subnet has
+#    Endpoint (free) in the subnet's VPC. The guest still needs outbound internet for DNS and apt
+#    (time comes from Amazon Time Sync, which needs none): an IPv6 egress-only internet gateway is free, a NAT gateway works too. If the subnet has
 #    an IPv6 CIDR, the instance gets an IPv6 address. It refuses to start if a subnet has no such
 #    route, so a network gap can't fail (and delete) a good image.
 #  - Instance type: every current Nitro type of the AMI's architecture that boots UEFI, supports Spot
@@ -126,7 +126,7 @@ trap 'exit 143' TERM
 declare -A SUBNET_AZ SUBNET_V6
 while read -r s az vpc v6; do
   SUBNET_AZ[$s]=$az; SUBNET_V6[$s]=$v6
-  # The guest checks need outbound internet (DNS, NTP, apt). Without it they would fail, and the
+  # The guest checks need outbound internet (DNS, apt). Without it they would fail, and the
   # image would be blamed and deleted; refuse to start instead. Without a public IPv4 address, IPv4
   # needs a NAT gateway (an internet gateway route doesn't count); IPv6 needs an internet gateway or
   # an egress-only one. Other targets (transit gateway, peering, appliance) may or may not reach the

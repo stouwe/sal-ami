@@ -56,6 +56,8 @@ if [[ $ARCH == arm64 ]]; then
   check grub-no-serial-terminal ok "$(grep -qE '^[[:space:]]*(serial|terminal_(input|output).*serial)' "$MNT/boot/grub/grub.cfg" && echo 'serial terminal present' || echo ok)"
 fi
 
+check ntp-server NTP=169.254.169.123 "$(grep -h '^NTP=' "$MNT"/etc/systemd/timesyncd.conf.d/*.conf 2>/dev/null | xargs)"
+
 # --- security defaults and build leftovers ----------------------------------
 none ssh-host-keys "SSH host keys" etc/ssh -name 'ssh_host_*'
 check machine-id empty "$([[ -s "$MNT/etc/machine-id" ]] && echo set || echo empty)"
