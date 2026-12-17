@@ -197,7 +197,7 @@ repository variable `PROMOTE_ROLE_ARN`; without it, the job is skipped. Locally 
 parameter path (the policy's resource must match).
 
 The smoke-test role can tag a `main` candidate `passed`, but only from a `main` run, which runs the workflow
-from `main`. A failed or untested leg blocks promotion of the whole run; the next push to `main` promotes again.
+from `main`. A failed or untested leg blocks promotion of the whole run; the next push, manual or weekly run on `main` promotes again.
 
 Locally, after `tests/ec2-smoke.sh` (or with `AMI_ID=ami-...`):
 
@@ -230,6 +230,11 @@ same trust policy as the promote role ([publish/iam/promote-trust-policy.json](p
 The policy can only deregister and delete resources tagged `candidate` and `refs/heads/main`, and only when
 the TIP claims are `ref` `refs/heads/main` and event `schedule` or `workflow_dispatch`; otherwise it can only
 describe images and snapshots. Set the repository variable `RETENTION_ROLE_ARN`; without it, the job is skipped.
+A manual run on `main` prunes too, so it can be triggered without waiting for Monday.
+
+The weekly run's smoke-test jobs carry the same OIDC claims as the hourly sweep (`ref` main, event `schedule`),
+so they also hold the smoke-test role's sweep permissions (terminate any `sal-ami:role=smoke-test` instance,
+delete detached smoke-test volumes). That is the same workflow from `main`, which only uses them in the sweep job.
 
 Locally (`DRY_RUN=1` lists what would go):
 

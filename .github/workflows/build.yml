@@ -261,7 +261,7 @@ jobs:
     needs: smoke-test
     if: >-
       needs.smoke-test.result == 'success' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.schedule == '17 5 * * 1') &&
       vars.PROMOTE_ROLE_ARN != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -331,6 +331,10 @@ jobs:
   # delete main candidates, and only from a weekly scheduled or manual run on main.
   prune-candidates:
     name: prune old main candidates
+    # Overlapping manual/weekly runs would race each other's deletes (and fail on already-gone resources).
+    concurrency:
+      group: prune-candidates
+      cancel-in-progress: false
     if: >-
       github.ref == 'refs/heads/main' && (github.event.schedule == '17 5 * * 1' || github.event_name == 'workflow_dispatch') &&
       vars.RETENTION_ROLE_ARN != '' && vars.AWS_REGION != ''

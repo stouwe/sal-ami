@@ -20,7 +20,7 @@ MIN_AGE_HOURS=${MIN_AGE_HOURS:-24}
 MAIN_REF=refs/heads/main
 : "${AWS_REGION:?set AWS_REGION}"
 export AWS_PAGER=""
-[[ "$KEEP" =~ ^[0-9]+$ && "$KEEP" -ge 1 ]] || { echo "KEEP must be >= 1" >&2; exit 2; }
+[[ "$KEEP" =~ ^[0-9]+$ ]] && (( 10#$KEEP >= 1 )) || { echo "KEEP must be >= 1" >&2; exit 2; }
 [[ "$MIN_AGE_HOURS" =~ ^[0-9]+$ ]] || { echo "MIN_AGE_HOURS must be a number" >&2; exit 2; }
 cutoff=$(date -u -d "-$MIN_AGE_HOURS hours" +%FT%T)   # CreationDate/StartTime are ISO 8601 UTC
 FILTERS=("Name=tag:sal-ami:status,Values=candidate" "Name=tag:sal-ami:git-ref,Values=$MAIN_REF")
@@ -29,7 +29,8 @@ run() { if [[ "${DRY_RUN:-}" == 1 ]]; then echo "  (dry run) $*"; else "$@"; fi;
 
 # JSON output: the CLI merges all result pages before --query runs (text output queries each page).
 # Assign first so a failing listing stops the script instead of looking like an empty one.
-AMIS=$(aws ec2 describe-images --owners self --filters "${FILTERS[@]}" --output json \
+# --include-disabled: a disabled AMI still holds its snapshot, and disabled candidates age out too.
+AMIS=$(aws ec2 describe-images --owners self --include-disabled --filters "${FILTERS[@]}" --output json \
   --query "Images[].{id: ImageId, name: Name, state: State, created: CreationDate,
            key: join('/', [Tags[?Key=='sal-ami:distro'].Value|[0] || '?', Tags[?Key=='sal-ami:release'].Value|[0] || '?',
                             Tags[?Key=='sal-ami:arch'].Value|[0] || '?'])}")
@@ -51,7 +52,7 @@ done <<<"$DOOMED"
 
 # Snapshots any AMI of this account still uses, whatever its tags (promoted ones included), except
 # the AMIs deregistered above (a listing right after may still show them, and a dry run didn't remove them).
-USED=$(aws ec2 describe-images --owners self --output json \
+USED=$(aws ec2 describe-images --owners self --include-disabled --output json \
   --query 'Images[].{id: ImageId, snaps: BlockDeviceMappings[].Ebs.SnapshotId}' |
   jq -c --arg gone "${GONE[*]}" '($gone | split(" ")) as $g | [.[] | select(.id | IN($g[]) | not) | .snaps[]?]')
 SNAPS=$(aws ec2 describe-snapshots --owner-ids self --filters "${FILTERS[@]}" --output json \
