@@ -8,21 +8,13 @@ Known gaps
   cloud-init's Python weight. resolute uses ~55 MiB more root fs than noble.
 - arm64 GRUB prints "serial port `com0' isn't found" / "terminal `serial' isn't found": the grub.cfg
   serial commands are x86-only; boot continues, but the arm64 config should not emit them.
-- Candidate AMIs and snapshots from main accumulate (one pair per arch per push); add a retention
-  policy (keep the last N candidates per distro/release/arch). PR candidates are deleted when the PR
-  closes; a scheduled backstop for missed closes would need its own permission (its TIP ref is main,
-  event schedule). Interaction with promotion (publish/promote.sh):
-  - Promoted AMIs are out of reach already: every delete permission requires sal-ami:status=candidate.
-    Select by status=candidate, never by "not latest".
-  - Only the AMI is retagged on promotion; a promoted AMI's snapshot stays "candidate". Deregister AMIs
-    first, then delete only candidate snapshots no remaining AMI uses, and skip snapshots younger
-    than a publish in progress (no AMI registered yet).
-  - A main candidate tagged smoke-test=passed but never promoted (another matrix leg failed, or the
-    promote job didn't run) is an ordinary candidate: retention may delete it. Untested ones (exit 2)
-    likewise, but maybe keep them longer so the smoke test can be re-run.
-  - Retention runs on main between publish and promote can race promote: a candidate the promote job
-    is about to tag may be deregistered. Run retention on a schedule (TIP event schedule) and skip
-    candidates younger than a run's duration.
+- Main candidates have a retention policy (publish/prune-candidates.sh, weekly). Still open:
+  - PR candidates are deleted when the PR closes; a scheduled backstop for missed closes would need its
+    own permission (its TIP ref is main, event schedule). The delete-pr-candidates job currently never
+    runs: every pull_request_target run of build.yml ends in startup_failure, so PR candidates of
+    PRs 3-10 are still in the account.
+  - Untested main candidates (smoke test exit 2) are pruned like any other; maybe keep them longer so
+    the smoke test can be re-run.
   - Promoted AMIs accumulate too. Retiring old ones (deprecate, then deregister) needs a separate
     permission on status=promoted, must never touch the AMI any SSM "latest" points at, and should keep
     a few for rollback.

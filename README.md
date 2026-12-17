@@ -165,7 +165,7 @@ Locally, after `publish/publish.sh` (it reads `out/<distro>-<release>-<arch>/ami
 
 ## Promotion (CI)
 
-On pushes and manual runs on `main`, when every `smoke-test` leg passed, the `promote` job runs
+On pushes, manual runs and the weekly scheduled run on `main`, when every `smoke-test` leg passed, the `promote` job runs
 [publish/promote.sh](publish/promote.sh) for each image of the run:
 - It reads the AMI's tags from EC2 (not from the `ami.json` artifact) and refuses unless the AMI is
   available, matches the distro/release/arch, was built from the run's commit, has
@@ -189,7 +189,7 @@ Setup: a third role, with [publish/iam/promote-policy.json](publish/iam/promote-
 policy [publish/iam/promote-trust-policy.json](publish/iam/promote-trust-policy.json) (same placeholders as
 the publish role's). Only a `main` run of `build.yml` can assume it (`sub` `…:ref:refs/heads/main`, exact
 `job_workflow_ref`), so PR runs and `pull_request_target` runs (whose `sub` is `…:pull_request`) can't.
-The policy also requires TIP `ref` `refs/heads/main` and event `push` or `workflow_dispatch`, and it can only
+The policy also requires TIP `ref` `refs/heads/main` and event `push`, `workflow_dispatch` or `schedule`, and it can only
 add the tag `sal-ami:status=promoted` to AMIs tagged `candidate`, `refs/heads/main` and
 `smoke-test=passed`,
 and read and write parameters under `/sal-ami/`. It can't create, launch, share or delete anything. Set the
@@ -202,5 +202,37 @@ from `main`. A failed or untested leg blocks promotion of the whole run; the nex
 Locally, after `tests/ec2-smoke.sh` (or with `AMI_ID=ami-...`):
 
     AWS_REGION=eu-north-1 publish/promote.sh ubuntu noble amd64   # -> out/ubuntu-noble-amd64/promote.json
+
+## Scheduled rebuilds and retention (CI)
+
+`build.yml` has two crons, which jobs tell apart by `github.event.schedule`:
+- hourly (`23 * * * *`): only the smoke-test instance sweep (see above);
+- weekly (`17 5 * * 1`, Monday 05:17 UTC): a full build of `main` (build → publish → smoke test → promote),
+  so promoted AMIs and "latest" pick up security updates without a push (principle 9), plus
+  `prune old main candidates`. A manual run (`gh workflow run build.yml --ref main`) does the same.
+
+GitHub disables scheduled workflows in a public repository after 60 days without activity; re-enable the
+workflow if that happens.
+
+Every `main` run leaves a candidate AMI and snapshot per image; promotion retags only the AMIs it promotes.
+`prune old main candidates` ([publish/prune-candidates.sh](publish/prune-candidates.sh)):
+- selects AMIs and snapshots tagged `sal-ami:status=candidate` and `sal-ami:git-ref=refs/heads/main`, so
+  promoted AMIs (and PR candidates) are never touched;
+- keeps the `KEEP` (3) newest available candidate AMIs of each distro/release/arch, by name, and deregisters
+  the others, including ones tagged `smoke-test=passed` that were never promoted;
+- then deletes the main candidate snapshots no AMI of the account uses. A promoted AMI's snapshot stays
+  `candidate` but is in use, so it stays;
+- skips everything younger than `MIN_AGE_HOURS` (24), longer than any run, so it can't race a publish
+  that hasn't registered its AMI yet or a promote job about to tag a candidate.
+
+Setup: a fourth role with [publish/iam/retention-policy.json](publish/iam/retention-policy.json) and the
+same trust policy as the promote role ([publish/iam/promote-trust-policy.json](publish/iam/promote-trust-policy.json)).
+The policy can only deregister and delete resources tagged `candidate` and `refs/heads/main`, and only when
+the TIP claims are `ref` `refs/heads/main` and event `schedule` or `workflow_dispatch`; otherwise it can only
+describe images and snapshots. Set the repository variable `RETENTION_ROLE_ARN`; without it, the job is skipped.
+
+Locally (`DRY_RUN=1` lists what would go):
+
+    AWS_REGION=eu-north-1 DRY_RUN=1 publish/prune-candidates.sh
 
 Layout: `build.sh` (generic entry point), `lib/` (shared build steps), `distros/<distro>/` (packages, mirrors), `publish/`, `tests/`.

@@ -15,7 +15,8 @@
           "aws:TransactionContext/IdentityProvider/ref": "refs/heads/main",
           "aws:TransactionContext/IdentityProvider/event_name": [
             "push",
-            "workflow_dispatch"
+            "workflow_dispatch",
+            "schedule"
           ]
         },
         "ForAllValues:StringEquals": {
@@ -38,7 +39,8 @@
           "aws:TransactionContext/IdentityProvider/ref": "refs/heads/main",
           "aws:TransactionContext/IdentityProvider/event_name": [
             "push",
-            "workflow_dispatch"
+            "workflow_dispatch",
+            "schedule"
           ]
         }
       }

@@ -1,0 +1,37 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "PruneMainCandidates",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DeregisterImage",
+        "ec2:DeleteSnapshot"
+      ],
+      "Resource": [
+        "arn:aws:ec2:*::image/*",
+        "arn:aws:ec2:*::snapshot/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/sal-ami:status": "candidate",
+          "aws:ResourceTag/sal-ami:git-ref": "refs/heads/main",
+          "aws:TransactionContext/IdentityProvider/ref": "refs/heads/main",
+          "aws:TransactionContext/IdentityProvider/event_name": [
+            "schedule",
+            "workflow_dispatch"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "FindCandidates",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeImages",
+        "ec2:DescribeSnapshots"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
