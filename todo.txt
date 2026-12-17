@@ -6,13 +6,7 @@ Known gaps
 - Boot test covers NVMe and virtio-blk, not ENA (EC2 test only).
 - Size reduction: kernel module pruning (resolute's linux-image-aws also pulls zfs modules),
   cloud-init's Python weight. resolute uses ~55 MiB more root fs than noble.
-- Main candidates have a retention policy (publish/prune-candidates.sh, weekly). Still open:
-  - PR candidates are deleted when the PR closes; a scheduled backstop for missed closes would need its
-    own permission (its TIP ref is main, event schedule). The delete-pr-candidates job currently never
-    runs: every pull_request_target run of build.yml ends in startup_failure, so PR candidates of
-    PRs 3-10 are still in the account.
+- Main candidates have a retention policy (publish/prune-candidates.sh, weekly); closed PRs' candidates are
+  deleted on close and by a weekly backstop; old promoted AMIs are retired (publish/retire-promoted.sh). Still open:
   - Untested main candidates (smoke test exit 2) are pruned like any other; maybe keep them longer so
     the smoke test can be re-run.
-  - Promoted AMIs accumulate too. Retiring old ones (deprecate, then deregister) needs a separate
-    permission on status=promoted, must never touch the AMI any SSM "latest" points at, and should keep
-    a few for rollback.

@@ -58,8 +58,10 @@ UEFI-only means Nitro instance types that support UEFI; Xen-based types (t2, m4,
 The AMI and snapshot are tagged with the source commit, the git ref (`sal-ami:git-ref`: `refs/heads/main`
 or `refs/pull/<n>/merge`), the image sha256 and `sal-ami:status=candidate`. PR builds become AMIs too, so
 the EC2 smoke test can run against them; only `main` builds are meant to go further. When a PR is closed or
-merged, the `delete PR candidates` job deregisters its AMIs and deletes its snapshots
-(`publish/delete-candidates.sh refs/pull/<n>/merge`), and a new push to a PR cancels that PR's run still in progress.
+merged, the `delete PR candidates` job (on the PR's own `pull_request` `closed` event) deregisters its AMIs and
+deletes its snapshots (`publish/delete-candidates.sh refs/pull/<n>/merge`), and a new push to a PR cancels that
+PR's run still in progress. GitHub sends no `pull_request` event for a PR with a merge conflict, so the weekly
+run also deletes the candidates of every closed PR (see [retention](#scheduled-rebuilds-and-retention-ci)).
 No instance is launched. If a step fails or the job is cancelled, the script deregisters the AMI and deletes
 the snapshot. Re-running the job for the same image reuses the AMI it already registered, or, if there
 is none, first deletes snapshots an earlier attempt left behind.
@@ -84,11 +86,11 @@ can't mark anything as tested. The trust policy also
 pins the immutable repository id and the `build.yml` workflow (AWS STS's GitHub claim condition keys).
 Every create also requires `sal-ami:git-ref` to equal the `ref` claim of the run's OIDC token, so a PR build
 can't pose as a `main` build, and block writes, registration and deletes require the resource's `git-ref`
-to equal it too, so runs for one ref can't touch another ref's snapshots or AMIs. One exception: the
-`delete PR candidates` job runs on `pull_request_target` (which, unlike `pull_request`, also fires for PRs
-with a merge conflict) and so with `main`'s workflow and ref `refs/heads/main`. The role may delete
-candidates tagged `refs/pull/*/merge` when the token has event `pull_request_target` and ref
-`refs/heads/main`. The token has no PR number, so that permission covers every PR's candidates. That uses IAM Trusted Identity Propagation: the account's GitHub OIDC provider
+to equal it too, so runs for one ref can't touch another ref's snapshots or AMIs; the `delete PR candidates`
+job runs with the closed PR's ref, so it can delete that PR's candidates only. (It doesn't use
+`pull_request_target`: GitHub blocks that event on public repositories unless an Actions policy allows it, and
+its token's ref is `main`, so deleting would need a permission covering every PR's candidates.) That uses IAM
+Trusted Identity Propagation: the account's GitHub OIDC provider
 must carry [publish/iam/oidc-context-provider.json](publish/iam/oidc-context-provider.json), e.g.
 `aws iam update-open-id-connect-provider --open-id-connect-provider-arn <arn> --context-provider file://publish/iam/oidc-context-provider.json`
 (AWS CLI 2.43 or later). Promotion requires a `main` run and a separate role (see below; principle 4 in doc/project_principles.md). If the account has EBS encryption by default
@@ -192,7 +194,7 @@ The parameter lives in the publishing region (regional copies come later). `prom
 Setup: a third role, with [publish/iam/promote-policy.json](publish/iam/promote-policy.json) and the trust
 policy [publish/iam/promote-trust-policy.json](publish/iam/promote-trust-policy.json) (same placeholders as
 the publish role's). Only a `main` run of `build.yml` can assume it (`sub` `…:ref:refs/heads/main`, exact
-`job_workflow_ref`), so PR runs and `pull_request_target` runs (whose `sub` is `…:pull_request`) can't.
+`job_workflow_ref`), so PR runs (whose `sub` is `…:pull_request`) can't.
 The policy also requires TIP `ref` `refs/heads/main` and event `push`, `workflow_dispatch` or `schedule`, and it can only
 add the tag `sal-ami:status=promoted` to AMIs tagged `candidate`, `refs/heads/main` and
 `smoke-test=passed`,
@@ -213,7 +215,8 @@ Locally, after `tests/ec2-smoke.sh` (or with `AMI_ID=ami-...`):
 - hourly (`23 * * * *`): only the smoke-test instance sweep (see above);
 - weekly (`17 5 * * 1`, Monday 05:17 UTC): a full build of `main` (build → publish → smoke test → promote),
   so promoted AMIs and "latest" pick up security updates without a push (principle 9), plus
-  `prune old main candidates`. A manual run (`gh workflow run build.yml --ref main`) does the same.
+  `retire old promoted AMIs` and then `prune old main candidates`. A manual run
+  (`gh workflow run build.yml --ref main`) does the same.
 
 GitHub disables scheduled workflows in a public repository after 60 days without activity; re-enable the
 workflow if that happens.
@@ -229,12 +232,38 @@ Every `main` run leaves a candidate AMI and snapshot per image; promotion retags
 - skips everything younger than `MIN_AGE_HOURS` (24), longer than any run, so it can't race a publish
   that hasn't registered its AMI yet or a promote job about to tag a candidate.
 
+Before that, the same job runs [publish/delete-closed-pr-candidates.sh](publish/delete-closed-pr-candidates.sh),
+the backstop for `delete PR candidates`: it finds candidates tagged `refs/pull/<n>/merge`, asks GitHub for each
+PR's state and deletes the candidates of closed PRs (`publish/delete-candidates.sh`). Open PRs keep theirs.
+
 Setup: a fourth role with [publish/iam/retention-policy.json](publish/iam/retention-policy.json) and the
 same trust policy as the promote role ([publish/iam/promote-trust-policy.json](publish/iam/promote-trust-policy.json)).
-The policy can only deregister and delete resources tagged `candidate` and `refs/heads/main`, and only when
-the TIP claims are `ref` `refs/heads/main` and event `schedule` or `workflow_dispatch`; otherwise it can only
-describe images and snapshots. Set the repository variable `RETENTION_ROLE_ARN`; without it, the job is skipped.
-A manual run on `main` prunes too, so it can be triggered without waiting for Monday.
+The policy can only deregister and delete resources tagged `candidate` and either `refs/heads/main` or
+`refs/pull/*/merge`, and only when the TIP claims are `ref` `refs/heads/main` and event `schedule` or
+`workflow_dispatch`; otherwise it can only describe images and snapshots. IAM can't tell an open PR from a
+closed one, so the script makes that check. Set the repository variable `RETENTION_ROLE_ARN`; without it, the
+job is skipped. A manual run on `main` prunes too, so it can be triggered without waiting for Monday.
+
+Promoted AMIs accumulate too, one per image per promotion. `retire old promoted AMIs`
+([publish/retire-promoted.sh](publish/retire-promoted.sh)):
+- selects AMIs tagged `sal-ami:status=promoted` and `sal-ami:git-ref=refs/heads/main`;
+- keeps the `KEEP` (3) newest available ones of each distro/release/arch, by name, for rollback, and every AMI
+  an SSM parameter under `/sal-ami/` points at ("latest"), however old; it reads the parameters after listing
+  the AMIs and again right before deregistering;
+- deprecates the others (`ec2 enable-image-deprecation`: other accounts no longer find them in searches,
+  launching by id still works) and deregisters an AMI only once it has been deprecated for `GRACE_DAYS` (30);
+- un-deprecates a kept AMI (after `KEEP` was raised, or "latest" was pointed back at it);
+- doesn't delete snapshots. A promoted AMI's snapshot stays tagged `candidate`; once the AMI is deregistered,
+  `prune old main candidates`, which runs after it, deletes the snapshot as an unused main candidate snapshot
+  (a week later if EC2 still lists the just-deregistered AMI).
+
+`KEEP` and `GRACE_DAYS` come from the optional repository variables `RETIRE_KEEP` and `RETIRE_GRACE_DAYS`.
+
+Setup: a fifth role with [publish/iam/retire-policy.json](publish/iam/retire-policy.json) and the same trust
+policy as the promote role. The policy can only enable or disable deprecation of, and deregister, AMIs tagged
+`promoted` and `refs/heads/main`, and only when the TIP claims are `ref` `refs/heads/main` and event `schedule`
+or `workflow_dispatch`; otherwise it can only describe images and read parameters under `/sal-ami/`. Set the
+repository variable `RETIRE_ROLE_ARN`; without it, the job is skipped (and pruning still runs).
 
 The weekly run's smoke-test jobs carry the same OIDC claims as the hourly sweep (`ref` main, event `schedule`),
 so they also hold the smoke-test role's sweep permissions (terminate any `sal-ami:role=smoke-test` instance,
@@ -243,5 +272,7 @@ delete detached smoke-test volumes). That is the same workflow from `main`, whic
 Locally (`DRY_RUN=1` lists what would go):
 
     AWS_REGION=eu-north-1 DRY_RUN=1 publish/prune-candidates.sh
+    AWS_REGION=eu-north-1 DRY_RUN=1 GITHUB_REPOSITORY=owner/repo publish/delete-closed-pr-candidates.sh
+    AWS_REGION=eu-north-1 DRY_RUN=1 publish/retire-promoted.sh
 
 Layout: `build.sh` (generic entry point), `lib/` (shared build steps), `distros/<distro>/` (packages, mirrors), `publish/`, `tests/`.

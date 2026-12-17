@@ -3,18 +3,18 @@
 # Usage: publish/delete-candidates.sh refs/pull/<n>/merge
 # CI runs it when a pull request is closed or merged: PR candidates only serve the EC2 smoke test,
 # and main builds and publishes its own image. Needs AWS credentials and AWS_REGION. The publish role
-# may delete PR candidates from a pull_request_target run (OIDC ref refs/heads/main), or from that PR's
-# own pull_request run (OIDC ref refs/pull/<n>/merge).
+# may delete them from that PR's own pull_request run (OIDC ref refs/pull/<n>/merge); the retention role
+# from a scheduled or manual run on main (publish/delete-closed-pr-candidates.sh, the backstop).
 set -euo pipefail
 
 REF=${1:?usage: $0 refs/pull/<n>/merge}
-# Only PR candidates: the CI run has ref refs/heads/main, whose candidates must stay.
+# Only PR candidates: main's candidates must stay.
 [[ "$REF" =~ ^refs/pull/[0-9]+/merge$ ]] || { echo "not a pull request ref: $REF" >&2; exit 2; }
 : "${AWS_REGION:?set AWS_REGION}"
 FILTERS=("Name=tag:sal-ami:git-ref,Values=$REF" "Name=tag:sal-ami:status,Values=candidate")
 
 # Assign first so a failing listing stops the script instead of looking like an empty one.
-AMIS=$(aws ec2 describe-images --owners self --filters "${FILTERS[@]}" --query 'Images[].ImageId' --output text)
+AMIS=$(aws ec2 describe-images --owners self --include-disabled --filters "${FILTERS[@]}" --query 'Images[].ImageId' --output text)
 for ami in $AMIS; do
   echo "Deregistering $ami"
   aws ec2 deregister-image --image-id "$ami"
