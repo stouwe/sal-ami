@@ -11,7 +11,7 @@
 # - A kept AMI that is deprecated (KEEP was raised, or "latest" was rolled back to it) is un-deprecated.
 # - It doesn't delete snapshots: a promoted AMI's snapshot stays tagged "candidate", and once its AMI is
 #   deregistered, publish/prune-candidates.sh deletes it as an unused main candidate snapshot (CI runs
-#   prune after this script).
+#   prune after this script; if EC2 still lists the AMI then, the snapshot goes a week later).
 # CI runs it from main on the weekly schedule (and manual runs); IAM allows the changes only then and only
 # on promoted main AMIs (publish/iam/retire-policy.json).
 set -euo pipefail
@@ -69,10 +69,10 @@ while read -r action ami key name deprecation; do
   case "$action" in
     undeprecate)
       echo "Un-deprecating kept $ami ($key, $name, deprecated $deprecation)"
-      run aws ec2 disable-image-deprecation --image-id "$ami" >/dev/null || rc=1 ;;
+      run aws ec2 disable-image-deprecation --image-id "$ami" --output text || rc=1 ;;
     deprecate)
       echo "Deprecating $ami ($key, $name) at $deprecate_at; deregistered after $GRACE_DAYS days"
-      run aws ec2 enable-image-deprecation --image-id "$ami" --deprecate-at "$deprecate_at" >/dev/null || rc=1 ;;
+      run aws ec2 enable-image-deprecation --image-id "$ami" --deprecate-at "$deprecate_at" --output text || rc=1 ;;
   esac
 done <<<"$PLAN"
 

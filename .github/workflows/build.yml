@@ -328,7 +328,8 @@ jobs:
 
   # Retirement of old promoted AMIs (publish/retire-promoted.sh): keeps the newest few per image and every
   # AMI an SSM "latest" parameter points at, deprecates the others, and deregisters them after a grace
-  # period. Their snapshots go in prune-candidates, which runs after it. Separate role: it can only
+  # period. Their snapshots go in prune-candidates, which runs after it (or a week later, if EC2 still lists
+  # the AMI then). Separate role: it can only
   # deprecate and deregister promoted main AMIs, and only from a weekly scheduled or manual run on main.
   retire-promoted:
     name: retire old promoted AMIs
@@ -352,6 +353,9 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
 
       - name: Retire old promoted AMIs
+        env:   # optional repository variables; empty means the script's default (3, 30)
+          KEEP: ${{ vars.RETIRE_KEEP }}
+          GRACE_DAYS: ${{ vars.RETIRE_GRACE_DAYS }}
         run: publish/retire-promoted.sh
 
   # Retention for main's candidates (publish/prune-candidates.sh): keeps the newest few per image,
@@ -372,7 +376,7 @@ jobs:
       github.ref == 'refs/heads/main' && (github.event.schedule == '17 5 * * 1' || github.event_name == 'workflow_dispatch') &&
       vars.RETENTION_ROLE_ARN != '' && vars.AWS_REGION != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30   # a snapshot still "in use" right after its AMI is deregistered retries for 60s
     permissions:
       contents: read
       id-token: write

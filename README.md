@@ -251,7 +251,10 @@ Promoted AMIs accumulate too, one per image per promotion. `retire old promoted 
   launching by id still works) and deregisters an AMI only once it has been deprecated for `GRACE_DAYS` (30);
 - un-deprecates a kept AMI (after `KEEP` was raised, or "latest" was pointed back at it);
 - doesn't delete snapshots. A promoted AMI's snapshot stays tagged `candidate`; once the AMI is deregistered,
-  `prune old main candidates`, which runs after it, deletes the snapshot as an unused main candidate snapshot.
+  `prune old main candidates`, which runs after it, deletes the snapshot as an unused main candidate snapshot
+  (a week later if EC2 still lists the just-deregistered AMI).
+
+`KEEP` and `GRACE_DAYS` come from the optional repository variables `RETIRE_KEEP` and `RETIRE_GRACE_DAYS`.
 
 Setup: a fifth role with [publish/iam/retire-policy.json](publish/iam/retire-policy.json) and the same trust
 policy as the promote role. The policy can only enable or disable deprecation of, and deregister, AMIs tagged

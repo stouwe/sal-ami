@@ -14,7 +14,7 @@ REF=${1:?usage: $0 refs/pull/<n>/merge}
 FILTERS=("Name=tag:sal-ami:git-ref,Values=$REF" "Name=tag:sal-ami:status,Values=candidate")
 
 # Assign first so a failing listing stops the script instead of looking like an empty one.
-AMIS=$(aws ec2 describe-images --owners self --filters "${FILTERS[@]}" --query 'Images[].ImageId' --output text)
+AMIS=$(aws ec2 describe-images --owners self --include-disabled --filters "${FILTERS[@]}" --query 'Images[].ImageId' --output text)
 for ami in $AMIS; do
   echo "Deregistering $ami"
   aws ec2 deregister-image --image-id "$ami"
