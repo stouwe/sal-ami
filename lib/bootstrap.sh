@@ -66,11 +66,11 @@ EOT
 
   # Time from the Amazon Time Sync Service: link-local, so it works on every EC2 instance, including
   # private subnets without internet access (the default, ntp.ubuntu.com, needs outbound UDP 123).
-  # NTP= lists from all drop-ins are appended in file order; to replace this server, start a later-
-  # sorting drop-in with an empty "NTP=". Setting NTP= also disables the FallbackNTP list.
+  # FallbackNTP, not NTP: any server configured elsewhere (an NTP= drop-in such as cloud-init's ntp
+  # module writes, or DHCP via networkd) replaces it instead of being listed after it.
   mkdir -p "$MNT/etc/systemd/timesyncd.conf.d"
   cat > "$MNT/etc/systemd/timesyncd.conf.d/60-sal-ami.conf" <<EOT
 [Time]
-NTP=169.254.169.123
+FallbackNTP=169.254.169.123
 EOT
 }

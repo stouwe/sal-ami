@@ -79,7 +79,6 @@ write_files:
   - path: /etc/systemd/timesyncd.conf.d/90-qemu-test.conf
     content: |
       [Time]
-      NTP=
       NTP=ntp.ubuntu.com
 runcmd:
   - [systemctl, restart, systemd-timesyncd]
