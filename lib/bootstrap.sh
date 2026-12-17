@@ -63,4 +63,14 @@ bootstrap_packages() {
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 EOT
+
+  # Time from the Amazon Time Sync Service: link-local, so it works on every EC2 instance, including
+  # private subnets without internet access (the default, ntp.ubuntu.com, needs outbound UDP 123).
+  # FallbackNTP, not NTP: any server configured elsewhere (an NTP= drop-in such as cloud-init's ntp
+  # module writes, or DHCP via networkd) replaces it instead of being listed after it.
+  mkdir -p "$MNT/etc/systemd/timesyncd.conf.d"
+  cat > "$MNT/etc/systemd/timesyncd.conf.d/60-sal-ami.conf" <<EOT
+[Time]
+FallbackNTP=169.254.169.123
+EOT
 }
