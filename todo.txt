@@ -3,7 +3,7 @@ Known gaps
   neoverse-n1 CPU model (no PAuth emulation) and up to 4 vCPUs.
 - Time sync uses ntp.ubuntu.com; on EC2, Amazon Time Sync (169.254.169.123) works
   without internet access. The boot test needs outbound NTP (UDP 123).
-- Boot test covers NVMe and virtio-blk, not Xen or ENA (EC2 test only).
+- Boot test covers NVMe and virtio-blk, not ENA (EC2 test only).
 - Size reduction: kernel module pruning (resolute's linux-image-aws also pulls zfs modules),
   cloud-init's Python weight. resolute uses ~55 MiB more root fs than noble.
 - Candidate AMIs and snapshots from main accumulate (one pair per arch per push); add a retention
@@ -24,5 +24,3 @@ Known gaps
   - Promoted AMIs accumulate too. Retiring old ones (deprecate, then deregister) needs a separate
     permission on status=promoted, must never touch the AMI any SSM "latest" points at, and should keep
     a few for rollback.
-- AMIs are UEFI-only (no BIOS bootloader), so Xen-based x86 types (t2, m4, ...) can't boot them;
-  principle 7 says Xen. Either add a BIOS boot path or narrow the principle to Nitro.
