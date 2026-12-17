@@ -250,8 +250,8 @@ Promoted AMIs accumulate too, one per image per promotion. `retire old promoted 
 ([publish/retire-promoted.sh](publish/retire-promoted.sh)):
 - selects AMIs tagged `sal-ami:status=promoted` and `sal-ami:git-ref=refs/heads/main`;
 - keeps the `KEEP` (3) newest available ones of each distro/release/arch, by name, for rollback, and every AMI
-  an SSM parameter under `/sal-ami/` points at ("latest"), however old; it reads the parameters after listing
-  the AMIs and again right before deregistering;
+  the SSM parameter `/sal-ami/<distro>/<release>/<arch>/latest` points at, however old; it reads the parameters
+  after listing the AMIs and again right before deregistering;
 - deprecates the others (`ec2 enable-image-deprecation`: other accounts no longer find them in searches,
   launching by id still works) and deregisters an AMI only once it has been deprecated for `GRACE_DAYS` (30);
 - un-deprecates a kept AMI (after `KEEP` was raised, or "latest" was pointed back at it);
