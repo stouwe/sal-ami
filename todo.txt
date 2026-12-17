@@ -6,8 +6,6 @@ Known gaps
 - Boot test covers NVMe and virtio-blk, not ENA (EC2 test only).
 - Size reduction: kernel module pruning (resolute's linux-image-aws also pulls zfs modules),
   cloud-init's Python weight. resolute uses ~55 MiB more root fs than noble.
-- arm64 GRUB prints "serial port `com0' isn't found" / "terminal `serial' isn't found": the grub.cfg
-  serial commands are x86-only; boot continues, but the arm64 config should not emit them.
 - Candidate AMIs and snapshots from main accumulate (one pair per arch per push); add a retention
   policy (keep the last N candidates per distro/release/arch). PR candidates are deleted when the PR
   closes; a scheduled backstop for missed closes would need its own permission (its TIP ref is main,

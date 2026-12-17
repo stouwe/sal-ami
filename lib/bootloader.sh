@@ -3,6 +3,16 @@
 # Must run before bootstrap_packages.
 # grub's postinst hooks run during kernel install; give them a sane config first.
 bootloader_defaults() {
+  # GRUB's serial terminal: x86 only. GRUB's "serial" there means the 16550 port com0; arm64-efi
+  # has no com0 ("serial port `com0' isn't found") and its firmware console (ConOut) already
+  # includes the UART. The kernel console= args cover both arches.
+  local grub_terminal=""
+  if [[ $ARCH == amd64 ]]; then
+    grub_terminal='GRUB_TERMINAL="console serial"
+GRUB_SERIAL_COMMAND="serial --speed=115200 --unit=0 --word=8 --parity=no --stop=1"'
+  else
+    grub_terminal='GRUB_TERMINAL=console'
+  fi
   cat > "$MNT/etc/default/grub" <<EOT
 GRUB_DEFAULT=0
 GRUB_TIMEOUT=0
@@ -11,8 +21,7 @@ GRUB_CMDLINE_LINUX="root=UUID=$ROOT_UUID console=tty0 console=ttyS0,115200n8 nvm
 GRUB_CMDLINE_LINUX_DEFAULT=""
 GRUB_DISABLE_OS_PROBER=true
 GRUB_DISABLE_RECOVERY=true
-GRUB_TERMINAL="console serial"
-GRUB_SERIAL_COMMAND="serial --speed=115200 --unit=0 --word=8 --parity=no --stop=1"
+$grub_terminal
 EOT
 }
 
