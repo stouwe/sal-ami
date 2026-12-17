@@ -21,6 +21,7 @@ MAIN_REF=refs/heads/main
 : "${AWS_REGION:?set AWS_REGION}"
 export AWS_PAGER=""
 [[ "$KEEP" =~ ^[0-9]+$ ]] && (( 10#$KEEP >= 1 )) || { echo "KEEP must be >= 1" >&2; exit 2; }
+KEEP=$((10#$KEEP))
 [[ "$MIN_AGE_HOURS" =~ ^[0-9]+$ ]] || { echo "MIN_AGE_HOURS must be a number" >&2; exit 2; }
 cutoff=$(date -u -d "-$MIN_AGE_HOURS hours" +%FT%T)   # CreationDate/StartTime are ISO 8601 UTC
 FILTERS=("Name=tag:sal-ami:status,Values=candidate" "Name=tag:sal-ami:git-ref,Values=$MAIN_REF")
