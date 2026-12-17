@@ -1,9 +1,9 @@
 #!/bin/bash
 # Smoke checks run inside the booted guest (piped over SSH by tests/boot.sh and tests/ec2-smoke.sh).
 # Every check runs; the script exits non-zero if any failed.
-# Usage: bash -s -- <boot: first|second> <hostname> <instance-id> <root-dev> <min-root-mib> [region]
+# Usage: bash -s -- <boot: first|second> <hostname> <instance-id> <root-dev> <min-root-mib> [region] [ntp-server]
 set -uo pipefail
-BOOT=$1 WANT_HOST=$2 WANT_IID=$3 WANT_ROOT=$4 MIN_ROOT_MIB=$5 WANT_REGION=${6:-us-east-1}
+BOOT=$1 WANT_HOST=$2 WANT_IID=$3 WANT_ROOT=$4 MIN_ROOT_MIB=$5 WANT_REGION=${6:-us-east-1} WANT_NTP=${7:-169.254.169.123}
 FAILS=0
 ok()   { echo "PASS $1: $2"; }
 bad()  { echo "FAIL $1: $2"; FAILS=$((FAILS + 1)); }
@@ -56,11 +56,12 @@ check default-route present "$(ip -4 route show default | grep -q . && echo pres
 check resolv-conf /run/systemd/resolve/stub-resolv.conf "$(readlink -f /etc/resolv.conf)"
 check dns ok "$(getent ahosts archive.ubuntu.com >/dev/null && echo ok)"
 
-# Time sync (systemd-timesyncd) within 90 s.
+# Time sync (systemd-timesyncd) within 90 s, from the expected server (on EC2: Amazon Time Sync).
 for _ in $(seq 90); do
   [[ $(timedatectl show -p NTPSynchronized --value) == yes ]] && break; sleep 1
 done
 check ntp-synchronized yes "$(timedatectl show -p NTPSynchronized --value)"
+check ntp-server "$WANT_NTP" "$(timedatectl show-timesync -p ServerName --value 2>&1)"
 
 if [[ $BOOT == first ]]; then
   # A normal server can update its package index (sources, keyring, DNS, HTTP all work).

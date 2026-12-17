@@ -69,9 +69,19 @@ MIN_ROOT_MIB=$(( $(qemu-img info --output=json "$WORK/disk.qcow2" | python3 -c '
 
 # EC2 IMDSv2 shim: guest reaches 169.254.169.254:80 via slirp guestfwd -> local python server.
 ssh-keygen -q -t ed25519 -N '' -f "$WORK/key" -C smoke
+# Amazon Time Sync (169.254.169.123) doesn't exist here, and slirp can't forward UDP to the host, so
+# the guest replaces it with ntp.ubuntu.com (the host needs outbound UDP 123). The EC2 smoke test
+# covers the image's own server.
 cat > "$WORK/user-data" <<EOT
 #cloud-config
 hostname: $HOSTNAME_WANT
+write_files:
+  - path: /etc/systemd/timesyncd.conf.d/90-qemu-test.conf
+    content: |
+      [Time]
+      NTP=ntp.ubuntu.com
+runcmd:
+  - [systemctl, restart, systemd-timesyncd]
 EOT
 python3 "$ROOT_DIR/tests/imds.py" "$WORK/port" "$WORK/user-data" "$WORK/key.pub" "$WORK/imds.log" "$ARCH" "$MAC" &
 IPID=$!
@@ -124,7 +134,7 @@ wait_boot() {
 }
 
 guest_checks() {  # guest_checks <first|second>
-  gssh 900 bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$MIN_ROOT_MIB" \
+  gssh 900 bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$MIN_ROOT_MIB" us-east-1 ntp.ubuntu.com \
     < "$ROOT_DIR/tests/guest-checks.sh" || fail "guest checks failed on $1 boot"
 }
 

@@ -25,7 +25,7 @@ fi
 #  systemd-sysv       provides /sbin/init
 #  netplan.io         renderer cloud-init drives (-> systemd-networkd)
 #  systemd-resolved   /etc/resolv.conf points at its stub
-#  systemd-timesyncd  time sync
+#  systemd-timesyncd  time sync (from Amazon Time Sync, see lib/bootstrap.sh)
 #  cloud-guest-utils  growpart, so the root fs grows to the launched volume size
 #  lsb-release        cloud-init's apt module reads the codename from lsb_release; without it
 #                     sources.list is written with "UNAVAILABLE" and apt-get update fails

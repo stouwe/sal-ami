@@ -40,7 +40,9 @@ IMDSv2 (token-required) metadata service on 169.254.169.254. The guest boots fro
 - the `aws` datasource, instance id, region and hostname from IMDS and user-data;
 - `sudo`, locked passwords, key-only sshd, generated host keys and machine-id;
 - the root device and filesystem, and that the root fs was grown;
-- networking from IMDS metadata, a default route, DNS via systemd-resolved, NTP sync, `apt-get update`.
+- networking from IMDS metadata, a default route, DNS via systemd-resolved, NTP sync from the expected server, `apt-get update`.
+  The image syncs from Amazon Time Sync (169.254.169.123), which QEMU can't provide, so this test's user-data
+  switches the guest to ntp.ubuntu.com; the EC2 smoke test checks the real server.
 
 The guest then reboots, must come back with the same SSH host keys and pass the checks again, and
 powers off. Finally the test fails if any IMDS request was made without a token (IMDSv1) or if there
@@ -113,7 +115,8 @@ and Graviton without emulation.
 - **Private address only.** The instance gets no public IPv4 address, so there is no public IPv4 charge.
   SSH goes through an [EC2 Instance Connect Endpoint](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/connect-with-ec2-instance-connect-endpoint.html)
   (`aws ec2-instance-connect open-tunnel`, free), with a throwaway key passed in user-data.
-- **The guest needs outbound internet** for the DNS, NTP and `apt-get update` checks. The cheapest way is
+- **The guest needs outbound internet** for the DNS and `apt-get update` checks (time sync uses Amazon Time
+  Sync at 169.254.169.123, which needs none; the check also verifies that server is the one in use). The cheapest way is
   IPv6: a dual-stack subnet whose route table sends `::/0` to an egress-only internet gateway (free; the
   instance gets an IPv6 address automatically). A NAT gateway for `0.0.0.0/0` works too but costs money.
   The script refuses to start unless each subnet has one of those two routes (other targets, such as a transit
