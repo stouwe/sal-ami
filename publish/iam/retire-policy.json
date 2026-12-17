@@ -1,0 +1,41 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RetireOldPromotedMainImages",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:EnableImageDeprecation",
+        "ec2:DisableImageDeprecation",
+        "ec2:DeregisterImage"
+      ],
+      "Resource": "arn:aws:ec2:*::image/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/sal-ami:status": "promoted",
+          "aws:ResourceTag/sal-ami:git-ref": "refs/heads/main",
+          "aws:TransactionContext/IdentityProvider/ref": "refs/heads/main",
+          "aws:TransactionContext/IdentityProvider/event_name": [
+            "schedule",
+            "workflow_dispatch"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ReadLatestParameters",
+      "Effect": "Allow",
+      "Action": "ssm:GetParametersByPath",
+      "Resource": [
+        "arn:aws:ssm:*:*:parameter/sal-ami",
+        "arn:aws:ssm:*:*:parameter/sal-ami/*"
+      ]
+    },
+    {
+      "Sid": "FindImages",
+      "Effect": "Allow",
+      "Action": "ec2:DescribeImages",
+      "Resource": "*"
+    }
+  ]
+}

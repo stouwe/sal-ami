@@ -25,6 +25,31 @@
       }
     },
     {
+      "Sid": "DeleteClosedPullRequestCandidates",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DeregisterImage",
+        "ec2:DeleteSnapshot"
+      ],
+      "Resource": [
+        "arn:aws:ec2:*::image/*",
+        "arn:aws:ec2:*::snapshot/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/sal-ami:status": "candidate",
+          "aws:TransactionContext/IdentityProvider/ref": "refs/heads/main",
+          "aws:TransactionContext/IdentityProvider/event_name": [
+            "schedule",
+            "workflow_dispatch"
+          ]
+        },
+        "StringLike": {
+          "aws:ResourceTag/sal-ami:git-ref": "refs/pull/*/merge"
+        }
+      }
+    },
+    {
       "Sid": "FindCandidates",
       "Effect": "Allow",
       "Action": [

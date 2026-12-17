@@ -3,19 +3,20 @@ name: build
 on:
   push:
     branches: [main]
+  # closed: only delete-pr-candidates runs. GitHub sends no pull_request event for a PR with a merge
+  # conflict; prune-candidates' weekly backstop deletes the candidates of those (and of any missed close).
+  # Not pull_request_target: GitHub blocks it on public repositories unless an Actions policy allows it.
   pull_request:
-  # Only for delete-pr-candidates. It runs main's workflow and doesn't check out the PR, and unlike
-  # pull_request it also runs for PRs with a merge conflict.
-  pull_request_target:
-    types: [closed]
-  # Does what the weekly schedule does: build -> publish -> smoke test -> promote, and prune-candidates.
+    types: [opened, synchronize, reopened, closed]
+  # Does what the weekly schedule does: build -> publish -> smoke test -> promote, retire-promoted and
+  # prune-candidates.
   workflow_dispatch:
   # Jobs tell the two apart by github.event.schedule; keep those `if`s in sync with these strings.
   schedule:
     # Hourly: only sweep-smoke-instances (no build), terminates smoke-test instances nothing else did.
     - cron: "23 * * * *"
     # Weekly rebuild, so promoted AMIs and "latest" pick up security updates without a push
-    # (principle 9), and prune-candidates.
+    # (principle 9), retire-promoted and prune-candidates.
     - cron: "17 5 * * 1"
 
 permissions:
@@ -35,7 +36,7 @@ env:
 jobs:
   build-and-boot:
     name: ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
-    if: github.event_name != 'pull_request_target' && (github.event_name != 'schedule' || github.event.schedule == '17 5 * * 1')
+    if: github.event.action != 'closed' && (github.event_name != 'schedule' || github.event.schedule == '17 5 * * 1')
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -325,21 +326,20 @@ jobs:
       - name: Terminate smoke-test instances older than 90 minutes
         run: tests/ec2-smoke-sweep.sh
 
-  # Retention for main's candidates (publish/prune-candidates.sh): keeps the newest few per image,
-  # deregisters the rest and deletes their unused snapshots; never touches anything younger than a day,
-  # so it can't race this or another run's publish/promote. Separate role: it can only deregister and
-  # delete main candidates, and only from a weekly scheduled or manual run on main.
-  prune-candidates:
-    name: prune old main candidates
-    # Overlapping manual/weekly runs would race each other's deletes (and fail on already-gone resources).
+  # Retirement of old promoted AMIs (publish/retire-promoted.sh): keeps the newest few per image and every
+  # AMI an SSM "latest" parameter points at, deprecates the others, and deregisters them after a grace
+  # period. Their snapshots go in prune-candidates, which runs after it. Separate role: it can only
+  # deprecate and deregister promoted main AMIs, and only from a weekly scheduled or manual run on main.
+  retire-promoted:
+    name: retire old promoted AMIs
     concurrency:
-      group: prune-candidates
+      group: retire-promoted
       cancel-in-progress: false
     if: >-
       github.ref == 'refs/heads/main' && (github.event.schedule == '17 5 * * 1' || github.event_name == 'workflow_dispatch') &&
-      vars.RETENTION_ROLE_ARN != '' && vars.AWS_REGION != ''
+      vars.RETIRE_ROLE_ARN != '' && vars.AWS_REGION != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
@@ -348,18 +348,61 @@ jobs:
 
       - uses: aws-actions/configure-aws-credentials@v6
         with:
+          role-to-assume: ${{ vars.RETIRE_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Retire old promoted AMIs
+        run: publish/retire-promoted.sh
+
+  # Retention for main's candidates (publish/prune-candidates.sh): keeps the newest few per image,
+  # deregisters the rest and deletes their unused snapshots; never touches anything younger than a day,
+  # so it can't race this or another run's publish/promote. Separate role: it can only deregister and
+  # delete main candidates and closed PRs' candidates, and only from a weekly scheduled or manual run on main.
+  prune-candidates:
+    name: prune old main candidates
+    # After retire-promoted, so the snapshots of AMIs it deregistered go in the same run; also when it
+    # failed or was skipped.
+    needs: retire-promoted
+    # Overlapping manual/weekly runs would race each other's deletes (and fail on already-gone resources).
+    concurrency:
+      group: prune-candidates
+      cancel-in-progress: false
+    if: >-
+      !cancelled() &&
+      github.ref == 'refs/heads/main' && (github.event.schedule == '17 5 * * 1' || github.event_name == 'workflow_dispatch') &&
+      vars.RETENTION_ROLE_ARN != '' && vars.AWS_REGION != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: read   # delete-closed-pr-candidates.sh reads PR states
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
           role-to-assume: ${{ vars.RETENTION_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
+      # Before pruning main candidates, so a failure here doesn't hide one there (and vice versa).
+      - name: Delete closed pull requests' candidates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: publish/delete-closed-pr-candidates.sh
+
       - name: Prune main candidates
+        if: ${{ !cancelled() }}
         run: publish/prune-candidates.sh
 
   # PR candidates only serve the EC2 smoke test; main builds and publishes its own image.
-  # When a PR is closed or merged, remove the AMIs and snapshots published from it.
+  # When a PR is closed or merged, remove the AMIs and snapshots published from it. The run has the PR's
+  # ref refs/pull/<n>/merge, so the publish role may delete exactly that PR's candidates (TIP ref check).
   delete-pr-candidates:
     name: delete PR candidates
     if: >-
-      github.event_name == 'pull_request_target' && vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != '' &&
+      github.event_name == 'pull_request' && github.event.action == 'closed' &&
+      vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != '' &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -367,15 +410,12 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v7   # main, never the PR's code
+      - uses: actions/checkout@v7
 
       - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.PUBLISH_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      # $GITHUB_REF is main here; the PR's candidates are tagged with its merge ref.
       - name: Delete candidates of PR ${{ github.event.pull_request.number }}
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: publish/delete-candidates.sh "refs/pull/$PR_NUMBER/merge"
+        run: publish/delete-candidates.sh "$GITHUB_REF"
