@@ -11,7 +11,7 @@
 # sal-ami:status=candidate (or already promoted: re-runs are idempotent) and sal-ami:smoke-test=passed
 # (principle 8). The tags are read from EC2, not from ami.json, which is a CI artifact. In CI, the AMI
 # must also come from the commit being built (GITHUB_SHA). The promote role enforces the same tags,
-# and that the run is a push or manual run on main (publish/iam/promote-policy.json).
+# and that the run is a push, manual or scheduled run on main (publish/iam/promote-policy.json).
 #
 # "latest" never moves backwards: it is set to the promoted AMI with the newest name (names embed the
 # build time), so an older run that finishes last doesn't replace a newer image.

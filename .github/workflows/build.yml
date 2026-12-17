@@ -8,10 +8,15 @@ on:
   # pull_request it also runs for PRs with a merge conflict.
   pull_request_target:
     types: [closed]
+  # Does what the weekly schedule does: build -> publish -> smoke test -> promote, and prune-candidates.
   workflow_dispatch:
-  # Only for sweep-smoke-instances (no build): terminates smoke-test instances nothing else did.
+  # Jobs tell the two apart by github.event.schedule; keep those `if`s in sync with these strings.
   schedule:
+    # Hourly: only sweep-smoke-instances (no build), terminates smoke-test instances nothing else did.
     - cron: "23 * * * *"
+    # Weekly rebuild, so promoted AMIs and "latest" pick up security updates without a push
+    # (principle 9), and prune-candidates.
+    - cron: "17 5 * * 1"
 
 permissions:
   contents: read
@@ -30,7 +35,7 @@ env:
 jobs:
   build-and-boot:
     name: ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
-    if: github.event_name != 'pull_request_target' && github.event_name != 'schedule'
+    if: github.event_name != 'pull_request_target' && (github.event_name != 'schedule' || github.event.schedule == '17 5 * * 1')
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -249,14 +254,15 @@ jobs:
 
   # Marks this run's AMIs sal-ami:status=promoted and points the SSM parameter
   # /sal-ami/<distro>/<release>/<arch>/latest at the newest promoted one (publish/promote.sh).
-  # Only pushes and manual runs on main, and only when every smoke-test leg passed. Separate role:
+  # Only pushes, manual and weekly scheduled runs on main, and only when every smoke-test leg passed. Separate role:
   # only a main run can assume it, and it can only promote main candidates tagged smoke-test=passed.
   promote:
     name: promote ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
     needs: smoke-test
     if: >-
       needs.smoke-test.result == 'success' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.PROMOTE_ROLE_ARN != ''
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.schedule == '17 5 * * 1') &&
+      vars.PROMOTE_ROLE_ARN != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # One promotion per image at a time, so an older run can't overwrite "latest" after a newer one.
@@ -302,7 +308,7 @@ jobs:
   # smoke-test instances of any ref (tests/ec2-smoke-sweep.sh).
   sweep-smoke-instances:
     name: sweep expired smoke-test instances
-    if: github.event_name == 'schedule' && vars.SMOKE_TEST_ROLE_ARN != '' && vars.AWS_REGION != ''
+    if: github.event.schedule == '23 * * * *' && vars.SMOKE_TEST_ROLE_ARN != '' && vars.AWS_REGION != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -318,6 +324,35 @@ jobs:
 
       - name: Terminate smoke-test instances older than 90 minutes
         run: tests/ec2-smoke-sweep.sh
+
+  # Retention for main's candidates (publish/prune-candidates.sh): keeps the newest few per image,
+  # deregisters the rest and deletes their unused snapshots; never touches anything younger than a day,
+  # so it can't race this or another run's publish/promote. Separate role: it can only deregister and
+  # delete main candidates, and only from a weekly scheduled or manual run on main.
+  prune-candidates:
+    name: prune old main candidates
+    # Overlapping manual/weekly runs would race each other's deletes (and fail on already-gone resources).
+    concurrency:
+      group: prune-candidates
+      cancel-in-progress: false
+    if: >-
+      github.ref == 'refs/heads/main' && (github.event.schedule == '17 5 * * 1' || github.event_name == 'workflow_dispatch') &&
+      vars.RETENTION_ROLE_ARN != '' && vars.AWS_REGION != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.RETENTION_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Prune main candidates
+        run: publish/prune-candidates.sh
 
   # PR candidates only serve the EC2 smoke test; main builds and publishes its own image.
   # When a PR is closed or merged, remove the AMIs and snapshots published from it.
