@@ -400,8 +400,10 @@ jobs:
         run: publish/prune-candidates.sh
 
   # PR candidates only serve the EC2 smoke test; main builds and publishes its own image.
-  # When a PR is closed or merged, remove the AMIs and snapshots published from it. The run has the PR's
-  # ref refs/pull/<n>/merge, so the publish role may delete exactly that PR's candidates (TIP ref check).
+  # When a PR is closed or merged, remove the AMIs and snapshots published from it. A closed PR's run has
+  # its ref refs/pull/<n>/merge, so the publish role may delete exactly that PR's candidates (TIP ref check).
+  # A merged PR's run has ref refs/heads/main and runs main's workflow (the merge commit); the publish role
+  # lets such a run (event pull_request, ref main) delete any PR's candidates.
   delete-pr-candidates:
     name: delete PR candidates
     if: >-
@@ -422,4 +424,6 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
 
       - name: Delete candidates of PR ${{ github.event.pull_request.number }}
-        run: publish/delete-candidates.sh "$GITHUB_REF"
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: publish/delete-candidates.sh "refs/pull/$PR_NUMBER/merge"

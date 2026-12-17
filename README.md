@@ -85,9 +85,11 @@ pins the immutable repository id and the `build.yml` workflow (AWS STS's GitHub 
 Every create also requires `sal-ami:git-ref` to equal the `ref` claim of the run's OIDC token, so a PR build
 can't pose as a `main` build, and block writes, registration and deletes require the resource's `git-ref`
 to equal it too, so runs for one ref can't touch another ref's snapshots or AMIs; the `delete PR candidates`
-job runs with the closed PR's ref, so it can delete that PR's candidates only. (It doesn't use
-`pull_request_target`: GitHub blocks that event on public repositories unless an Actions policy allows it, and
-its token's ref is `main`, so deleting would need a permission covering every PR's candidates.) That uses IAM
+job runs with the closed PR's ref, so it can delete that PR's candidates only. One exception: when a PR is
+merged, its `closed` run has ref `refs/heads/main` (and runs `main`'s workflow, the merge commit), so the role
+may delete candidates tagged `refs/pull/*/merge` when the token has event `pull_request` and ref
+`refs/heads/main`; the token has no PR number, so that covers every PR's candidates. (It doesn't use
+`pull_request_target`: GitHub blocks that event on public repositories unless an Actions policy allows it.) That uses IAM
 Trusted Identity Propagation: the account's GitHub OIDC provider
 must carry [publish/iam/oidc-context-provider.json](publish/iam/oidc-context-provider.json), e.g.
 `aws iam update-open-id-connect-provider --open-id-connect-provider-arn <arn> --context-provider file://publish/iam/oidc-context-provider.json`
