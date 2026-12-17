@@ -51,6 +51,10 @@ check grub-no-other-uuid ok "$(grep -o 'root=UUID=[^ ]*' "$MNT/boot/grub/grub.cf
 check efi-removable present "$([[ -f "$MNT/boot/efi/EFI/BOOT/$EFI_BIN" ]] && echo present)"
 check efi-grub-search ok "$(grep -q "search .*--fs-uuid --set=root $EFI_UUID" "$MNT/boot/efi/EFI/BOOT/grub.cfg" 2>/dev/null && echo ok)"
 check console-ttyS0 ok "$(grep -q 'console=ttyS0,115200n8' "$MNT/boot/grub/grub.cfg" && echo ok)"
+# GRUB's serial terminal (com0) exists only on x86; arm64 GRUB errors on it at boot.
+if [[ $ARCH == arm64 ]]; then
+  check grub-no-serial-terminal ok "$(grep -qE '^[[:space:]]*(serial|terminal_(input|output).*serial)' "$MNT/boot/grub/grub.cfg" && echo 'serial terminal present' || echo ok)"
+fi
 
 # --- security defaults and build leftovers ----------------------------------
 none ssh-host-keys "SSH host keys" etc/ssh -name 'ssh_host_*'
