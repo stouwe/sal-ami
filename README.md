@@ -29,7 +29,13 @@ the snapshot (or `null`) and every installed package version.
 `tests/check-image.sh` attaches the image read-only and checks:
 - boot config: GPT/ESP, fstab and grub.cfg by UUID, removable EFI loader, `console=ttyS0`;
 - build leftovers: no SSH host keys, machine-id, passwords, authorized_keys, logs, apt caches or cloud-init state;
-- size budget: root used <= `MAX_USED_MIB` (600) and free >= `MIN_FREE_MIB` (300).
+- size budget: root used <= the image's line in [distros/ubuntu/size-budgets](distros/ubuntu/size-budgets)
+  (`MAX_USED_MIB` overrides it) and free >= `MIN_FREE_MIB` (300).
+
+In CI the job summary also shows what changed in size since the last `main` build of the same image: root MiB,
+package count and the packages added, removed or resized ([tests/size-diff-main.sh](tests/size-diff-main.sh)).
+It is informational and never fails the build. To compare two build directories locally:
+`tests/size-diff.py <baseline-dir> <new-dir>`.
 
 `tests/boot.sh` fakes EC2: SMBIOS identifies the VM as Amazon EC2 and `tests/imds.py` serves an
 IMDSv2 (token-required) metadata service on 169.254.169.254. The guest boots from a 4 GiB qcow2 overlay

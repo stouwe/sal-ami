@@ -1,0 +1,10 @@
+# Size budget per image: the most the root filesystem may use, in MiB (tests/check-image.sh).
+# Each number is the measured size plus about 5% headroom, rounded to a multiple of 5, so ordinary
+# package updates in the weekly rebuild pass and a real regression fails. To change one, edit its line:
+# after a size reduction, set it to the new "root-used" value times 1.05; raise it only for growth you
+# can explain (the CI job summary lists the packages that changed against main).
+# release  arch   max-used-MiB
+noble      amd64  495   # measured 473
+noble      arm64  555   # measured 530
+resolute   amd64  550   # measured 523
+resolute   arm64  605   # measured 578
