@@ -56,6 +56,7 @@ done <<<"$DOOMED"
 USED=$(aws ec2 describe-images --owners self --include-disabled --output json \
   --query 'Images[].{id: ImageId, snaps: BlockDeviceMappings[].Ebs.SnapshotId}' |
   jq -c --arg gone "${GONE[*]}" '($gone | split(" ")) as $g | [.[] | select(.id | IN($g[]) | not) | .snaps[]?]')
+# shellcheck disable=SC2016  # JMESPath literal backticks
 SNAPS=$(aws ec2 describe-snapshots --owner-ids self --filters "${FILTERS[@]}" --output json \
   --query 'Snapshots[].{id: SnapshotId, started: StartTime, name: Tags[?Key==`Name`].Value|[0]}')
 ORPHANS=$(jq -r --argjson used "$USED" --arg cutoff "$cutoff" '

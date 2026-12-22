@@ -48,6 +48,10 @@ The guest then reboots, must come back with the same SSH host keys and pass the 
 powers off. Finally the test fails if any IMDS request was made without a token (IMDSv1) or if there
 was no kernel output on `ttyS0`.
 
+`tests/lint.sh` runs CI's `lint` job: shellcheck on every `*.sh` (settings in `.shellcheckrc`), actionlint on
+the workflow (a pinned container image), and syntax checks of `publish/iam/*.json` and `tests/imds.py`. It needs
+`shellcheck` (CI has 0.9.0), `jq`, `python3` and `docker`.
+
 ## Publish (CI)
 
 On pushes to `main`, manual runs on `main` and pull requests from branches in this repository, after the

@@ -39,6 +39,7 @@ check sudo ok "$(sudo -n true 2>&1 && echo ok)"
 check password-ubuntu L "$(sudo -n passwd -S ubuntu | awk '{print $2}')"
 check password-root L "$(sudo -n passwd -S root | awk '{print $2}')"
 check sshd-password-auth no "$(sudo -n sshd -T 2>/dev/null | awk '$1 == "passwordauthentication" {print $2}')"
+# shellcheck disable=SC2012  # only counting; host key names are fixed
 n_keys=$(ls /etc/ssh/ssh_host_*_key.pub 2>/dev/null | wc -l)
 [[ $n_keys -ge 1 ]] && ok ssh-host-keys "$n_keys generated" || bad ssh-host-keys "none in /etc/ssh"
 check machine-id ok "$(grep -qE '^[0-9a-f]{32}$' /etc/machine-id && echo ok || cat /etc/machine-id)"

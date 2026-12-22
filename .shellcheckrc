@@ -1,0 +1,6 @@
+# Sourced files (lib/*.sh, distros/*/config.sh) have no shebang.
+shell=bash
+# The sourced files share variables by design, so they look unused when checked alone.
+disable=SC2034
+# `test && ok || bad`: ok/bad and similar only print or count, so both never run.
+disable=SC2015

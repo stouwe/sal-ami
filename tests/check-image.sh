@@ -15,6 +15,7 @@ MIN_FREE_MIB=${MIN_FREE_MIB:-300}
 case "$ARCH" in amd64) EFI_BIN=BOOTX64.EFI ;; arm64) EFI_BIN=BOOTAA64.EFI ;; *) exit 1 ;; esac
 
 MNT=$(mktemp -d); LOOP=
+# shellcheck disable=SC2317  # invoked by the EXIT trap
 cleanup() {
   set +e
   mountpoint -q "$MNT/boot/efi" && umount "$MNT/boot/efi"
@@ -36,6 +37,7 @@ check() { [[ "$3" == "$2" ]] && ok "$1" "$3" || bad "$1" "got '$3', want '$2'"; 
 none() {
   local name=$1 what=$2; shift 2
   local hits; hits=$(cd "$MNT" && find "$@" 2>/dev/null | head -5 || true)
+  # shellcheck disable=SC2116,SC2086  # echo joins the hits onto one line
   [[ -z "$hits" ]] && ok "$name" "no $what" || bad "$name" "$what found: $(echo $hits)"
 }
 

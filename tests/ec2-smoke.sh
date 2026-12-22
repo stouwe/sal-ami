@@ -142,6 +142,7 @@ while read -r s az vpc v6; do
   [[ "$egress" -gt 0 ]] || die "subnet $s has no outbound internet route for an instance without a public IPv4 address
   (needs ::/0 to an (egress-only) internet gateway with an IPv6 CIDR on the subnet, or 0.0.0.0/0 to a NAT gateway)"
 done < <(
+  # shellcheck disable=SC2016  # JMESPath literal backticks
   aws ec2 describe-subnets --subnet-ids "${SUBNETS[@]}" --output text \
     --query 'Subnets[].[SubnetId,AvailabilityZone,VpcId,length(Ipv6CidrBlockAssociationSet[?Ipv6CidrBlockState.State==`associated`])]')
 
@@ -226,7 +227,7 @@ launch() {
   --query 'Reservations[].Instances[].InstanceId' --filters "Name=tag:sal-ami:smoke-run,Values=$RUN_ID" \
   "Name=instance-state-name,Values=pending,running,stopping,stopped") ]] ||
   die "instances tagged sal-ami:smoke-run=$RUN_ID are still running; use a new RUN_ID (or tests/ec2-smoke-cleanup.sh $RUN_ID)"
-MARKET= TYPE= SUBNET= PRICE=
+MARKET='' TYPE='' SUBNET='' PRICE=''
 LAUNCHED=1   # from here on, cleanup also looks for this run's instances by tag
 while read -r price type subnet; do
   echo "Launching $type (Spot, \$$price/h) in $subnet (${SUBNET_AZ[$subnet]})"

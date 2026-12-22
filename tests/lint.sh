@@ -1,0 +1,20 @@
+#!/bin/bash
+# Lint, as CI's `lint` job runs it. Needs shellcheck (CI: 0.9.0), jq, python3 and docker.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+echo "shellcheck"
+git ls-files -z --cached --others --exclude-standard '*.sh' | xargs -0 shellcheck
+
+echo "actionlint"   # the image brings its own shellcheck for the run: blocks
+docker run --rm -v "$PWD:/mnt:ro" -w /mnt \
+  rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+
+echo "JSON"
+for f in publish/iam/*.json; do jq empty "$f"; done
+
+echo "Python"
+cache=$(mktemp -d); trap 'rm -rf "$cache"' EXIT
+PYTHONPYCACHEPREFIX="$cache" python3 -m py_compile tests/imds.py
+
+echo "LINT PASSED"
