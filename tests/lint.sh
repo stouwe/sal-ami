@@ -15,6 +15,6 @@ for f in publish/iam/*.json; do jq empty "$f"; done
 
 echo "Python"
 cache=$(mktemp -d); trap 'rm -rf "$cache"' EXIT
-PYTHONPYCACHEPREFIX="$cache" python3 -m py_compile tests/imds.py
+git ls-files -z --cached --others --exclude-standard '*.py' | PYTHONPYCACHEPREFIX="$cache" xargs -0 python3 -m py_compile
 
 echo "LINT PASSED"

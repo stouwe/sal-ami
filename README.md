@@ -55,7 +55,7 @@ powers off. Finally the test fails if any IMDS request was made without a token 
 was no kernel output on `ttyS0`.
 
 `tests/lint.sh` runs CI's `lint` job: shellcheck on every `*.sh` (settings in `.shellcheckrc`), actionlint on
-the workflow (a pinned container image), and syntax checks of `publish/iam/*.json` and `tests/imds.py`. It needs
+the workflow (a pinned container image), and syntax checks of `publish/iam/*.json` and every `*.py`. It needs
 `shellcheck` (CI has 0.9.0), `jq`, `python3` and `docker`.
 
 ## Publish (CI)
