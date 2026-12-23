@@ -2,7 +2,7 @@
 # distros/ubuntu/config.sh, which it builds on: only what differs is here. Needs ROOT_DIR.
 
 NANO_DIR="$ROOT_DIR/distros/ubuntu-nano"
-DISTRO_DIR="$ROOT_DIR/distros/ubuntu"   # lib/ takes the other distro files (dpkg-nodoc.conf) from Ubuntu
+DISTRO_DIR="$ROOT_DIR/distros/ubuntu"   # lib/ takes its distro files (dpkg-*.conf) from Ubuntu
 # shellcheck source=/dev/null
 source "$DISTRO_DIR/config.sh"
 # Keep Ubuntu's hook, to call it from the one below.
@@ -44,9 +44,7 @@ TEST_INIT=sal-init
 distro_pre_install() {
   ubuntu_distro_pre_install
 
-  # udev's hardware database names and tunes input devices, sound cards, USB gadgets and the like: 21 MiB
-  # with the compiled copy udev's postinst makes. EC2 has none of those; no rule needs it to load a driver.
-  echo 'path-exclude=/usr/lib/udev/hwdb.d/*' > "$MNT/etc/dpkg/dpkg.cfg.d/04-nano"
+  cp "$NANO_DIR/dpkg-nano.conf" "$MNT/etc/dpkg/dpkg.cfg.d/04-nano"
 
   # Ubuntu's GRUB depends on Python; see the package description.
   cp -r "$NANO_DIR/no-python" "$MNT/tmp/no-python"

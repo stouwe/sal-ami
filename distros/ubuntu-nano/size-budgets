@@ -1,4 +1,7 @@
-# Size budget per image, in MiB; see distros/ubuntu/size-budgets for how these are set.
+# Size budget per image: the most the root filesystem may use, in MiB. See distros/ubuntu/size-budgets
+# for how the numbers are chosen and when to change them.
 # release  arch   max-used-MiB
-noble      amd64  999
-resolute   amd64  999
+noble      amd64  235   # measured 221
+noble      arm64  280   # estimated 255; set from the first CI build
+resolute   amd64  255   # measured 241
+resolute   arm64  300   # estimated 275; set from the first CI build
