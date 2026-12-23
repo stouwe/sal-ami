@@ -75,7 +75,7 @@ if [[ $SCRAMBLE == 1 ]]; then
   python3 -I "$ROOT_DIR/tests/check-sparse.py" --scramble "$IMG" "$SCRAMBLED" ${SCRAMBLE_SEED:+"$SCRAMBLE_SEED"}
   IMG=$SCRAMBLED
 else
-  echo "booting the image as built (not scrambled)"
+  echo "booting the image as built, not scrambled (SCRAMBLE=0, or no sparse proof: no blocks are omitted)"
 fi
 qemu-img create -q -f qcow2 -F raw -b "$IMG" "$WORK/disk.qcow2" "$DISK_SIZE"
 # Root must end up >90% of the overlay (the image itself is 1 GiB): proves growpart + resize2fs ran.

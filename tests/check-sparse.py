@@ -5,18 +5,22 @@ A block left out of the snapshot reads as random data on an encrypted volume (pu
 So every all-zero block must hold only bytes nothing reads before writing them: free space, or one
 of the exemptions below. Run by tests/check-image.sh.
 
-Usage: check-sparse.py <image.raw> <root filesystem device> [manifest.json]
-With a manifest that passes, records "sparse_proof": <image sha256> in it, which publish.sh requires.
+Usage: check-sparse.py <image.raw> [manifest.json]        (as root: attaches the root partition)
+With a manifest that passes, records "sparse_proof": <image sha256> in it, without which publish.sh
+uploads every block. Exit status: 0 proven; 3 blocks in use are all zeros, so the image can't be
+uploaded sparse (it is otherwise fine); anything else: the check itself failed.
 
 Usage: check-sparse.py --scramble <image.raw> <copy.raw> [seed]
 Writes a copy with random data in every block the upload omits: what an encrypted volume reads there.
 tests/check-image.sh runs fsck on such a copy and tests/boot.sh boots one.
 """
 import bisect
+import contextlib
 import hashlib
 import json
 import random
 import re
+import signal
 import struct
 import subprocess
 import sys
@@ -29,6 +33,7 @@ BLOCK = 512 * 1024
 SECTOR = 512
 ESP_TYPE = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b")
 MAX_REPORT = 20
+UNPROVEN = 3   # exit status; an uncaught exception or sys.exit("...") gives 1
 
 
 def run(*cmd):
@@ -137,7 +142,18 @@ def subtract(span, holes):
         yield a, b
 
 
-def journal_blocks(f, start, block_size, inode):
+@contextlib.contextmanager
+def loop_device(image, start, end):
+    """A read-only device for bytes [start, end) of the image, for dumpe2fs and debugfs."""
+    device = run("losetup", "--find", "--show", "--read-only", "--offset", str(start),
+                 "--sizelimit", str(end - start), image).strip()
+    try:
+        yield device
+    finally:
+        run("losetup", "--detach", device)
+
+
+def journal_blocks(f, start, device, block_size, inode):
     """Filesystem block ranges of the journal that are never read before being written, or [].
 
     With a clean journal (s_start 0) jbd2 reads only the journal superblock at mount
@@ -151,7 +167,7 @@ def journal_blocks(f, start, block_size, inode):
     """
     extents = [(int(first), int(last or first) + 1) for _, first, last in re.findall(
         r"^\s*(\d+)/\s*\1\s+\d+/\s*\d+\s+\d+\s*-\s*\d+\s+(\d+)\s*-\s*(\d+)",
-        run("debugfs", "-R", f"dump_extents <{inode}>", ROOT_DEV), re.M)]
+        run("debugfs", "-R", f"dump_extents <{inode}>", device), re.M)]
     if not extents:
         return []
     superblock = read(f, start + extents[0][0] * block_size, 1024)
@@ -165,9 +181,9 @@ def journal_blocks(f, start, block_size, inode):
     return sorted(extents)
 
 
-def ext4(f, start):
+def ext4(f, start, device):
     """In-use regions of the root filesystem: every allocated block that something may read."""
-    text = run("dumpe2fs", ROOT_DEV)
+    text = run("dumpe2fs", device)
 
     def field(name):
         match = re.search(rf"^{name}:\s+(.*)$", text, re.M)
@@ -188,8 +204,10 @@ def ext4(f, start):
             labels.append((int(first), int(last or first) + 1, f"{kind.lower()} of group {number}"))
         first, last = map(int, re.search(r"^  Inode table at (\d+)-(\d+)", body, re.M).groups())
         labels.append((first, last + 1, f"inode table of group {number}"))
-        # Inode table blocks past the last used inode, in a table not marked zeroed: ext4 never
-        # trusts them (e2fsck skips them, and the kernel zeroes them on first boot).
+        # Inode table blocks past the last used inode, in a table not marked zeroed: e2fsck skips
+        # them, and the first boot's lazy init zeroes them and then marks the table (the guest checks
+        # require that by the second boot). Until it has, a lookup by inode number (a stale file
+        # handle) can still read one and log an ext4 error; normal path lookups don't reach them.
         unused = re.search(r"(\d+) unused inodes", body)
         if unused and "ITABLE_ZEROED" not in (flags or "") and {"metadata_csum", "uninit_bg"} & set(features):
             used = per_group - int(unused.group(1))
@@ -199,7 +217,8 @@ def ext4(f, start):
     if not labels:
         sys.exit("could not parse dumpe2fs output")
 
-    journal = journal_blocks(f, start, block_size, int(field("Journal inode"))) if field("Journal inode") else []
+    inode = field("Journal inode")
+    journal = journal_blocks(f, start, device, block_size, int(inode)) if inode else []
     labels += [(a, b, "journal (not clean, or not understood)") for a, b in journal]
     exempt = sorted(unread + journal)
     free.sort()
@@ -211,18 +230,18 @@ def ext4(f, start):
     return [(a, b, block_size, label) for a, b in used]
 
 
-def owner(block):
+def owner(block, device):
     """Path of the file or directory that has this filesystem block, if debugfs finds one."""
-    inode = run("debugfs", "-R", f"icheck {block}", ROOT_DEV).split()[-1]
+    inode = run("debugfs", "-R", f"icheck {block}", device).split()[-1]
     if not inode.isdigit():
         return "allocated block"
-    path = run("debugfs", "-R", f"ncheck {inode}", ROOT_DEV).split("\n")[1:2]
+    path = run("debugfs", "-R", f"ncheck {inode}", device).split("\n")[1:2]
     return f"data of inode {inode} ({path[0].split(None, 1)[1] if path and path[0] else 'no path'})"
 
 
 def main():
     image = sys.argv[1]
-    manifest_path = sys.argv[3] if len(sys.argv) > 3 else None
+    manifest_path = sys.argv[2] if len(sys.argv) > 2 else None
     manifest = None
     if manifest_path:
         with open(manifest_path, encoding="utf-8") as f:
@@ -245,11 +264,12 @@ def main():
             if kind == ESP_TYPE:
                 regions += fat16(f, start)
             elif read(f, start + 1080, 2) == b"\x53\xef":
-                for a, b, block_size, label in ext4(f, start):
-                    for i in hits(start + a * block_size, start + b * block_size):
-                        if i not in found:
-                            block = max(a, (i * BLOCK - start) // block_size)
-                            found[i] = f"ext4 {label(block) or owner(block)}, filesystem block {block}"
+                with loop_device(image, start, end) as device:
+                    for a, b, block_size, label in ext4(f, start, device):
+                        for i in hits(start + a * block_size, start + b * block_size):
+                            if i not in found:
+                                block = max(a, (i * BLOCK - start) // block_size)
+                                found[i] = f"ext4 {label(block) or owner(block, device)}, filesystem block {block}"
             else:
                 regions.append((f"unknown partition of type {kind}", start, end))
         for name, a, b in regions:
@@ -260,7 +280,7 @@ def main():
         print(f"  zero block {i} (image bytes {i * BLOCK}-{min((i + 1) * BLOCK, size) - 1}): {found[i]}")
     if found:
         print(f"{len(found)} of {len(zero)} all-zero blocks are in use")
-        return 1
+        return UNPROVEN
     if manifest is not None:
         if manifest.get("image_sha256") != sha:
             print("the image does not match the manifest's image_sha256")
@@ -275,5 +295,5 @@ def main():
 if __name__ == "__main__":
     if sys.argv[1] == "--scramble":
         sys.exit(scramble(*sys.argv[2:]))
-    ROOT_DEV = sys.argv[2]
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("terminated"))   # detach the loop device
     sys.exit(main())

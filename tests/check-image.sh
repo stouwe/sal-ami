@@ -6,7 +6,8 @@
 set -euo pipefail
 
 DISTRO=${1:?usage: $0 <distro> <release> <arch>}; RELEASE=${2:?}; ARCH=${3:?}
-[[ $EUID -eq 0 ]] || exec sudo SCRAMBLE_SEED="${SCRAMBLE_SEED:-}" MAX_USED_MIB="${MAX_USED_MIB:-}" MIN_FREE_MIB="${MIN_FREE_MIB:-}" "$0" "$@"
+[[ $EUID -eq 0 ]] || exec sudo SCRAMBLE_SEED="${SCRAMBLE_SEED:-}" \
+  MAX_USED_MIB="${MAX_USED_MIB:-}" MIN_FREE_MIB="${MIN_FREE_MIB:-}" "$0" "$@"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMG="$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH/image.raw"
 MAX_USED_MIB=${MAX_USED_MIB:-}            # empty: the image's line in $BUDGETS
@@ -69,21 +70,29 @@ check ntp-server FallbackNTP=169.254.169.123 \
 groups=$(dumpe2fs "${LOOP}p2" 2>/dev/null)
 check itable-not-zeroed 0 "$(grep -c '^Group .*ITABLE_ZEROED' <<<"$groups" || true)"
 
-# Nothing in use lies in a block the upload omits. Records the proof publish.sh requires.
-if proof=$(python3 -I "$ROOT_DIR/tests/check-sparse.py" "$IMG" "${LOOP}p2" "${IMG%/*}/manifest.json" 2>&1); then
-  ok sparse-upload "$proof"
-else
-  bad sparse-upload "blocks the upload would omit are in use"; echo "$proof"
-fi
+# Nothing in use lies in a block a sparse upload omits. Records the proof publish.sh asks for. Without
+# it (exit 3: e.g. a package ships a long run of zeros) the image is still good, so that doesn't fail:
+# publish.sh uploads every block.
+sparse=0
+proof=$(python3 -I "$ROOT_DIR/tests/check-sparse.py" "$IMG" "${IMG%/*}/manifest.json" 2>&1) || sparse=$?
+case $sparse in
+  0) ok sparse-upload "$proof" ;;
+  3) echo "WARN sparse-upload: NOT PROVEN, publish.sh will upload every block of this image"; echo "$proof" ;;
+  *) bad sparse-upload "tests/check-sparse.py failed (exit $sparse)"; echo "$proof" ;;
+esac
 # The same by execution: check the filesystems of a copy with random data in the omitted blocks.
-python3 -I "$ROOT_DIR/tests/check-sparse.py" --scramble "$IMG" "$SCRAMBLED" ${SCRAMBLE_SEED:+"$SCRAMBLE_SEED"}
-SLOOP=$(losetup --find --show --read-only --partscan "$SCRAMBLED")
-udevadm settle
-for c in "scrambled-ext4 e2fsck -fn ${SLOOP}p2" "scrambled-esp fsck.vfat -n ${SLOOP}p1"; do
-  read -r name cmd <<<"$c"
-  # shellcheck disable=SC2086  # the command and its arguments
-  if out=$($cmd 2>&1); then ok "$name" clean; else bad "$name" "$cmd failed"; echo "$out" | head -30; fi
-done
+if [[ $sparse == 0 ]]; then
+  python3 -I "$ROOT_DIR/tests/check-sparse.py" --scramble "$IMG" "$SCRAMBLED" ${SCRAMBLE_SEED:+"$SCRAMBLE_SEED"}
+  SLOOP=$(losetup --find --show --read-only --partscan "$SCRAMBLED")
+  udevadm settle
+  for c in "scrambled-ext4 e2fsck -fn ${SLOOP}p2" "scrambled-esp fsck.vfat -n ${SLOOP}p1"; do
+    read -r name cmd <<<"$c"
+    # shellcheck disable=SC2086  # the command and its arguments
+    if out=$($cmd 2>&1); then ok "$name" clean; else bad "$name" "$cmd failed"; echo "$out" | head -30; fi
+  done
+else
+  echo "SKIP scrambled-ext4, scrambled-esp: no sparse proof, so no blocks are omitted"
+fi
 
 # --- security defaults and build leftovers ----------------------------------
 none ssh-host-keys "SSH host keys" etc/ssh -name 'ssh_host_*'

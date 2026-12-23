@@ -85,10 +85,25 @@ sudo -n update-alternatives --quiet --remove "$alt" /bin/true; rm -f "$page"
 # metadata; file data has no checksum, so compare the packaged files (conffiles and files the image
 # leaves out aside).
 if [[ $BOOT == first ]]; then
-  read_errors=$(sudo -n find / /boot/efi -xdev -type f -exec cat {} + 2>&1 >/dev/null | head -5)
+  # A file removed between find and cat is not a read error.
+  read_errors=$(sudo -n env LC_ALL=C find / /boot/efi -xdev -type f -exec cat {} + 2>&1 >/dev/null \
+    | grep -v ': No such file or directory$' | head -5)
   check read-all-files "" "$read_errors"
   changed=$(sudo -n dpkg --verify 2>&1 | grep -v -e '^missing ' -e '^......... c ' | head -10)
   check package-files "" "$changed"
+fi
+# The image leaves the inode tables unmarked (lib/disk.sh); until lazy init has zeroed them, their
+# unused parts may hold random data. It starts within 5 s of the read-write mount and then pauses 10
+# times as long as each group took, so a few seconds for this volume, normally over during the first
+# boot. 120 s more on the second leaves room for slow disks and emulation.
+if [[ $BOOT == second ]]; then
+  for _ in $(seq 60); do
+    unzeroed=$(sudo -n dumpe2fs "$src" 2>/dev/null |
+      awk '/^Group [0-9]+:/ {n++; if (!/ITABLE_ZEROED/) u++} END {print n ? u+0 : "no groups listed"}')
+    [[ $unzeroed != 0 ]] || break
+    sleep 2
+  done
+  check itables-zeroed "0 groups left" "$unzeroed groups left"
 fi
 sudo -n journalctl --sync
 fs_errors=$(sudo -n journalctl -b -k --no-pager -q | grep -E 'EXT4-fs error|FAT-fs \(.*\): error|checksum invalid' | head -5)
