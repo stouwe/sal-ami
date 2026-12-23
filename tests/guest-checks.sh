@@ -69,7 +69,16 @@ check ntp-server "$WANT_NTP" "$(timedatectl show-timesync -p ServerName --value 
 check modules ok "$(sudo -n modprobe -a ena nvme virtio_blk efa xfs btrfs overlay nf_tables ip_vs wireguard \
   vxlan bridge bonding nfs nfsd cifs dm_crypt raid1 iscsi_tcp zram openvswitch sctp tls kvm vhost_net 2>&1 && echo ok)"
 
+# Wrong block contents, e.g. from blocks the published snapshot omits. Metadata checksums make ext4
+# count and log bad metadata; file data has no checksum, so compare the packaged files (conffiles
+# and files the image leaves out aside).
+fs_errors=$(sudo -n journalctl -b -k --no-pager -q | grep -E 'EXT4-fs error|FAT-fs \(.*\): error|checksum invalid' | head -5)
+check fs-kernel-errors "" "$fs_errors"
+check ext4-error-count 0 "$(cat "/sys/fs/ext4/$(basename "$(readlink -f "$(findmnt -no SOURCE /)")")/errors_count" 2>&1)"
+
 if [[ $BOOT == first ]]; then
+  changed=$(sudo -n dpkg --verify 2>&1 | grep -v -e '^missing ' -e '^......... c ' | head -10)
+  check package-files "" "$changed"
   # A normal server can update its package index (sources, keyring, DNS, HTTP all work).
   out=$(sudo -n apt-get update -q 2>&1); rc=$?
   if [[ $rc -eq 0 ]] && ! grep -qE '^(W|E|Err):' <<<"$out"; then ok apt-update ok
