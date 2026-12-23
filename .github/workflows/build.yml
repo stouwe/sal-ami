@@ -193,6 +193,8 @@ jobs:
 
       - name: Upgrade test on a 1 GiB disk (QEMU + fake EC2 IMDS)
         # No reboot in between: that takes the most space, since files in use stay on the disk after an upgrade.
+        env:
+          TIMEOUT: 600   # per boot; the reboot after an upgrade took up to 290 s on arm64
         run: UPGRADE=1 UPGRADE_REBOOT=last UPGRADE_SUMMARY=$GITHUB_STEP_SUMMARY tests/boot.sh ${{ matrix.image.distro }} ${{ matrix.image.release }} ${{ matrix.image.arch }}
 
   # Uploads the tested raw image as an EBS snapshot and registers a private candidate AMI.
