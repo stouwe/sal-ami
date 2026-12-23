@@ -26,7 +26,7 @@ Read/write access to `/dev/kvm` makes the boot test fast; without it QEMU falls 
 Set `SNAPSHOT=<YYYYMMDDTHHMMSSZ>` (e.g. `SNAPSHOT=20261201T000000Z ./build.sh ubuntu noble amd64`) to build
 from Ubuntu's snapshot service (snapshot.ubuntu.com) for reproducible package versions. The image's own
 `sources.list` still points at the live mirror, so instances keep getting updates. `manifest.json` records
-the snapshot (or `null`) and every installed package version.
+the snapshot (or `null`), every installed package version and the version of the GRUB binary on the ESP.
 
 `tests/check-image.sh` attaches the image read-only and checks:
 - boot config: GPT/ESP, fstab and grub.cfg by UUID, removable EFI loader, `console=ttyS0`;

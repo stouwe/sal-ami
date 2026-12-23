@@ -74,7 +74,7 @@ if [[ ${STATIC_BOOT:-0} == 1 ]]; then
     check "boot-$l" ok "$([[ -f $(readlink -f "$MNT/boot/$l") ]] && grep -q "linux /boot/$l " "$GRUB_CFG" && echo ok)"
   done
   none grub-packages "GRUB packages or leftovers" boot/grub etc/default/grub etc/grub.d usr/lib/grub usr/sbin/update-grub \
-    var/lib/dpkg/info/grub* etc/kernel/*/*grub* -maxdepth 0
+    var/lib/dpkg/info etc/kernel -path '*grub*'
   # Kernel packages recommend GRUB and initramfs-tools; an upgrade must not pull them in.
   check apt-no-recommends ok "$(grep -qrx 'APT::Install-Recommends "false";' "$MNT/etc/apt/apt.conf.d" && echo ok)"
   none initrd "initrd" boot -name 'initrd*' ! -type l   # linux-base makes dangling /boot/initrd.img links
