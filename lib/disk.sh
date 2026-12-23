@@ -1,5 +1,5 @@
 # Disk steps. Sourced by build.sh; uses IMG, IMG_SIZE, ESP_SIZE, MNT, LOOP.
-# Sets LOOP, ROOT_UUID, EFI_UUID.
+# Sets LOOP, ROOT_UUID, ROOT_PARTUUID, EFI_UUID.
 
 # Create the sparse image, partition it (ESP + root), format and mount under $MNT.
 disk_create() {
@@ -13,6 +13,7 @@ disk_create() {
   ROOT_UUID=$(uuidgen)
   mkfs.vfat -F16 -n ESP "${LOOP}p1" >/dev/null
   mkfs.ext4 -q -m 1 -L root -U "$ROOT_UUID" "${LOOP}p2"
+  ROOT_PARTUUID=$(blkid -s PARTUUID -o value "${LOOP}p2")
   EFI_UUID=$(blkid -s UUID -o value "${LOOP}p1")
 
   mount "${LOOP}p2" "$MNT"

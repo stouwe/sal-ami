@@ -51,15 +51,32 @@ check esp-type C12A7328-F81F-11D2-BA4B-00A0C93EC93B "$(sgdisk -i 1 "$LOOP" | awk
 ROOT_UUID=$(blkid -s UUID -o value "${LOOP}p2"); EFI_UUID=$(blkid -s UUID -o value "${LOOP}p1")
 check fstab-root "UUID=$ROOT_UUID" "$(awk '$2 == "/" {print $1}' "$MNT/etc/fstab")"
 check fstab-esp "UUID=$EFI_UUID" "$(awk '$2 == "/boot/efi" {print $1}' "$MNT/etc/fstab")"
-check grub-root-uuid ok "$(grep -q "root=UUID=$ROOT_UUID" "$MNT/boot/grub/grub.cfg" && echo ok)"
+# Without an initramfs the kernel finds the root by partition GUID (lib/bootloader.sh).
+if [[ ${INITRAMFS:-1} == 1 ]]; then ROOT_ARG="root=UUID=$ROOT_UUID"
+else ROOT_ARG="root=PARTUUID=$(blkid -s PARTUUID -o value "${LOOP}p2")"; fi
+check grub-root-uuid ok "$(grep -q "$ROOT_ARG" "$MNT/boot/grub/grub.cfg" && echo ok)"
 check grub-no-devpath ok "$(grep -q 'root=/dev/' "$MNT/boot/grub/grub.cfg" && echo 'root=/dev/ present' || echo ok)"
-check grub-no-other-uuid ok "$(grep -o 'root=UUID=[^ ]*' "$MNT/boot/grub/grub.cfg" | grep -v "$ROOT_UUID" | head -1 || echo ok)"
+check grub-no-other-uuid ok "$(grep -oE 'root=(PART)?UUID=[^ ]*' "$MNT/boot/grub/grub.cfg" | grep -vxF "$ROOT_ARG" | head -1 || echo ok)"
 check efi-removable present "$([[ -f "$MNT/boot/efi/EFI/BOOT/$EFI_BIN" ]] && echo present)"
 check efi-grub-search ok "$(grep -q "search .*--fs-uuid --set=root $EFI_UUID" "$MNT/boot/efi/EFI/BOOT/grub.cfg" 2>/dev/null && echo ok)"
 check console-ttyS0 ok "$(grep -q 'console=ttyS0,115200n8' "$MNT/boot/grub/grub.cfg" && echo ok)"
 # GRUB's serial terminal (com0) exists only on x86; arm64 GRUB errors on it at boot.
 if [[ $ARCH == arm64 ]]; then
   check grub-no-serial-terminal ok "$(grep -qE '^[[:space:]]*(serial|terminal_(input|output).*serial)' "$MNT/boot/grub/grub.cfg" && echo 'serial terminal present' || echo ok)"
+fi
+
+if [[ ${INITRAMFS:-1} == 0 ]]; then
+  none initrd "initrd" boot -name 'initrd*' ! -type l   # linux-base makes dangling /boot/initrd.img links
+  # What the kernel needs to reach the root filesystem before it can load a module from it. If a new
+  # kernel turns one of these into a module, the image doesn't boot: fail here, not on EC2.
+  for config in "$MNT"/boot/config-*; do
+    missing=
+    for o in PCI ACPI BLK_DEV_NVME VIRTIO_PCI VIRTIO_BLK EFI_PARTITION EXT4_FS DEVTMPFS DEVTMPFS_MOUNT; do
+      grep -qx "CONFIG_$o=y" "$config" 2>/dev/null || missing+=" $o"
+    done
+    [[ -z "$missing" ]] && ok kernel-builtin "${config##*/} has the root disk and filesystem drivers" \
+      || bad kernel-builtin "not =y in ${config##*/}:$missing"
+  done
 fi
 
 check ntp-server FallbackNTP=169.254.169.123 \
@@ -72,7 +89,17 @@ none dbus-machine-id "dbus machine-id" var/lib/dbus -name machine-id
 pw=$(awk -F: '$2 != "*" && $2 !~ /^!/ {print $1}' "$MNT/etc/shadow" | xargs)
 [[ -z "$pw" ]] && ok passwords "all locked" || bad passwords "usable or empty password for: $pw"
 none authorized-keys "authorized_keys" root home -name 'authorized_keys*'
-none home-dirs "home directories" home -mindepth 1 -maxdepth 1
+if [[ $TEST_INIT == sal-init ]]; then
+  # Nothing creates the login user at boot, so it is in the image (and "passwords" above covers it).
+  check login-user "/home/$TEST_USER" "$(awk -F: -v u="$TEST_USER" '$1 == u {print $6}' "$MNT/etc/passwd")"
+  check login-user-locked "!" "$(awk -F: -v u="$TEST_USER" '$1 == u {print substr($2, 1, 1)}' "$MNT/etc/shadow")"
+  none home-dirs "other home directories" home -mindepth 1 -maxdepth 1 ! -name "$TEST_USER"
+  none sal-init-state "sal-init instance state" var/lib/sal-init -mindepth 1
+  none python "Python" usr/bin usr/lib usr/local -name 'python3*' -o -name 'libpython3*'
+  none cloud-init "cloud-init" usr/bin etc -maxdepth 1 -name 'cloud*'
+else
+  none home-dirs "home directories" home -mindepth 1 -maxdepth 1
+fi
 none shell-history "shell history" root home -name '.*_history'
 none cloud-init-state "cloud-init instance state" var/lib/cloud -mindepth 1 -maxdepth 1 -name 'instance*'
 none logs "log files" var/log -type f
