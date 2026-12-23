@@ -13,6 +13,9 @@ MAX_USED_MIB=${MAX_USED_MIB:-}            # empty: the image's line in $BUDGETS
 BUDGETS=distros/$DISTRO/size-budgets
 MIN_FREE_MIB=${MIN_FREE_MIB:-300}
 [[ -f "$IMG" ]] || { echo "missing $IMG; run build.sh first" >&2; exit 1; }
+# Sets TEST_*: what this distro's image is expected to look like.
+# shellcheck source=/dev/null
+source "$ROOT_DIR/distros/$DISTRO/config.sh"
 case "$ARCH" in amd64) EFI_BIN=BOOTX64.EFI ;; arm64) EFI_BIN=BOOTAA64.EFI ;; *) exit 1 ;; esac
 
 MNT=$(mktemp -d); LOOP=

@@ -1,5 +1,5 @@
 # Per-distro config, sourced by build.sh. Inputs: RELEASE, ARCH (amd64|arm64).
-# Outputs: variables below, plus the distro_* hooks.
+# Outputs: variables below, plus the distro_* hooks. The tests source it too, for the TEST_* variables.
 
 case "$ARCH" in
   amd64) MIRROR="${MIRROR:-http://archive.ubuntu.com/ubuntu}";      GRUB_PKG=grub-efi-amd64; GRUB_TARGET=x86_64-efi ;;
@@ -40,6 +40,12 @@ PACKAGES=(
   iproute2 iputils-ping less zstd
 )
 SERVICES=(systemd-networkd systemd-networkd.socket systemd-resolved systemd-timesyncd)
+
+# What the tests expect of the image (tests/*.sh; passed to tests/guest-checks.sh as SAL_*).
+TEST_USER=ubuntu                   # login user
+TEST_KERNEL='-aws$'                # extended regex for uname -r
+TEST_APT_HOST=archive.ubuntu.com   # host looked up in the DNS check
+TEST_INIT=cloud-init               # first-boot system
 
 # $1: mirror (default: the live one)
 distro_sources_list() {
