@@ -62,6 +62,11 @@ fi
 check ntp-server FallbackNTP=169.254.169.123 \
   "$(grep -hE '^(Fallback)?NTP=' "$MNT"/etc/systemd/timesyncd.conf{,.d/*.conf} 2>/dev/null | xargs)"
 
+# Inode tables marked as zeroed would be trusted to read as zeros, which omitted snapshot blocks
+# don't on encrypted volumes (lib/disk.sh).
+groups=$(dumpe2fs "${LOOP}p2" 2>/dev/null)
+check itable-not-zeroed 0 "$(grep -c '^Group .*ITABLE_ZEROED' <<<"$groups" || true)"
+
 # --- security defaults and build leftovers ----------------------------------
 none ssh-host-keys "SSH host keys" etc/ssh -name 'ssh_host_*'
 check machine-id empty "$([[ -s "$MNT/etc/machine-id" ]] && echo set || echo empty)"
