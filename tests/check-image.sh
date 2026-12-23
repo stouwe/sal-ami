@@ -13,6 +13,9 @@ MAX_USED_MIB=${MAX_USED_MIB:-}            # empty: the image's line in $BUDGETS
 BUDGETS=distros/$DISTRO/size-budgets
 MIN_FREE_MIB=${MIN_FREE_MIB:-300}
 [[ -f "$IMG" ]] || { echo "missing $IMG; run build.sh first" >&2; exit 1; }
+# Sets TEST_*: what this distro's image is expected to look like.
+# shellcheck source=/dev/null
+source "$ROOT_DIR/distros/$DISTRO/config.sh"
 case "$ARCH" in amd64) EFI_BIN=BOOTX64.EFI ;; arm64) EFI_BIN=BOOTAA64.EFI ;; *) exit 1 ;; esac
 
 MNT=$(mktemp -d); TMP=$(mktemp -d); LOOP=
@@ -53,6 +56,15 @@ check grub-no-devpath ok "$(grep -q 'root=/dev/' "$MNT/boot/grub/grub.cfg" && ec
 check grub-no-other-uuid ok "$(grep -o 'root=UUID=[^ ]*' "$MNT/boot/grub/grub.cfg" | grep -v "$ROOT_UUID" | head -1 || echo ok)"
 check efi-removable present "$([[ -f "$MNT/boot/efi/EFI/BOOT/$EFI_BIN" ]] && echo present)"
 check efi-grub-search ok "$(grep -q "search .*--fs-uuid --set=root $EFI_UUID" "$MNT/boot/efi/EFI/BOOT/grub.cfg" 2>/dev/null && echo ok)"
+# What the GRUB package does by itself when it is upgraded on an instance (see lib/bootloader.sh). Debian installs
+# the fallback loader if force_efi_extra_removable is true, Ubuntu unless no_efi_extra_removable is.
+debconf() { awk -v n="$1" '$1 == "Name:" {k = ($2 == n)} k && $1 == "Value:" {print $2}' "$MNT/var/cache/debconf/config.dat"; }
+check grub-upgrade-nvram false "$(debconf grub2/update_nvram)"
+if grep -q '^Name: grub2/no_efi_extra_removable$' "$MNT/var/cache/debconf/config.dat"; then
+  check grub-upgrade-fallback updated "$([[ "$(debconf grub2/no_efi_extra_removable)" == true ]] && echo skipped || echo updated)"
+else
+  check grub-upgrade-fallback updated "$([[ "$(debconf grub2/force_efi_extra_removable)" == true ]] && echo updated || echo skipped)"
+fi
 check console-ttyS0 ok "$(grep -q 'console=ttyS0,115200n8' "$MNT/boot/grub/grub.cfg" && echo ok)"
 # GRUB's serial terminal (com0) exists only on x86; arm64 GRUB errors on it at boot.
 if [[ $ARCH == arm64 ]]; then
@@ -79,6 +91,7 @@ none apt-lists "apt lists" var/lib/apt/lists -type f ! -name lock
 none policy-rc "policy-rc.d" usr/sbin -name policy-rc.d
 none tmpfiles-mask "build-time tmpfiles.d mask" etc/tmpfiles.d -name static-nodes-permissions.conf
 none resolv-conf-backup "resolv.conf of the build host" etc -maxdepth 1 -name '.resolv.conf*'
+none config-leftovers "ucf or dpkg copies of config files" etc \( -name '*.ucf-*' -o -name '*.dpkg-*' \)
 # Nothing from the build host: /etc/hostname is neutral and neither file names this machine.
 check hostname-file localhost "$(cat "$MNT/etc/hostname" 2>/dev/null)"
 bh=$(hostname -s 2>/dev/null || true)
@@ -96,7 +109,7 @@ mc=$(dpkg-query --root="$MNT" -Wf '${db:Status-Abbrev}${Package}\n' intel-microc
 [[ -z "$mc" ]] && ok microcode "no guest microcode packages" || bad microcode "installed: $mc"
 check sshd-password-auth "PasswordAuthentication no" "$(cat "$MNT"/etc/ssh/sshd_config.d/*.conf 2>/dev/null | grep -m1 -i '^PasswordAuthentication')"
 
-# --- kernel modules (see distros/ubuntu/dpkg-kernel-modules.conf) -----------
+# --- kernel modules (see distros/<distro>/dpkg-kernel-modules.conf) ---------
 KVER=$(find "$MNT/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -1)   # newest
 MODDIR=$MNT/usr/lib/modules/$KVER
 # Required: boot-critical drivers, a sample of what servers use, and what NVIDIA's driver links against. Each
@@ -108,6 +121,7 @@ for m in nvme virtio_pci virtio_blk virtio_net virtio_scsi virtio_console ext4 v
          openvswitch tls sctp dm_crypt dm_thin_pool raid1 loop nbd zram iscsi_tcp ib_iser kvm vhost_net \
          ipmi_si virtio_rng virtio_balloon virtio_gpu video ecc drm_ttm_helper drm_display_helper \
          hid_generic usbhid uhid vhci_hcd ftdi_sio; do
+  [[ " ${TEST_NO_MODULES:-} " == *" $m "* ]] && continue   # not in this distro's kernel at all
   modprobe -d "$MNT" -S "$KVER" --show-depends "$m" >/dev/null 2>&1 || missing+=" $m"
 done
 [[ -z "$missing" ]] && ok modules-required "all present in $KVER" || bad modules-required "missing:$missing"
@@ -116,7 +130,7 @@ missing=$(tr -s ': ' '\n' < "$MODDIR/modules.dep" | sort -u | while read -r f; d
             [[ -z "$f" || -f "$MODDIR/$f" ]] || echo "$f"; done | xargs || true)
 [[ -z "$missing" ]] && ok modules-files "all files in modules.dep exist" || bad modules-files "missing: $missing"
 # Excluded: at least one representative of each class, so an exclusion that stops matching is noticed.
-none modules-excluded "excluded kernel modules" "usr/lib/modules/$KVER" -name '*.ko*' \( \
+[[ ! -f $ROOT_DIR/distros/$DISTRO/dpkg-kernel-modules.conf ]] || none modules-excluded "excluded kernel modules" "usr/lib/modules/$KVER" -name '*.ko*' \( \
   -path '*/drivers/net/wireless/*' -o -path '*/net/mac80211/*' -o -path '*/drivers/net/dsa/*' \
   -o -path '*/drivers/net/ethernet/intel/*' -o -path '*/drivers/net/ethernet/broadcom/*' \
   -o -path '*/drivers/media/usb/*' -o -path '*/drivers/media/i2c/*' -o -path '*/drivers/gpu/drm/amd/*' \
@@ -127,7 +141,9 @@ none modules-excluded "excluded kernel modules" "usr/lib/modules/$KVER" -name '*
   -o -path '*/drivers/clk/*' -o -path '*/drivers/pinctrl/*' -o -path '*/drivers/regulator/*' \)
 none unused-data "excluded data files" usr/lib/udev/hwdb.d usr/lib/grub usr/share boot/grub \( -type f -o -type l \) \( \
   -name 20-OUI.hwdb -o -path '*/monolithic/*' -o -name unicode.pf2 -o -path '*/coreutils/locales/*/fr-FR.ftl' \
-  -o -path 'usr/share/man/*' ! -path 'usr/share/man/man[1-8]/.keep' -o -path 'usr/share/locale/*' -o -path 'usr/share/doc/*/changelog*' \)
+  -o -path 'usr/share/man/*' ! -path 'usr/share/man/man[1-8]/.keep' -o -path 'usr/share/locale/*' ! -name locale.alias \
+  -o -path 'usr/share/doc/*/changelog*' \)
+none device-trees "device trees of the arm64 kernel" usr/lib -maxdepth 1 -name 'linux-image-*'
 # The man section directories stay, for man page links of update-alternatives; .keep protects them (lib/bootstrap.sh).
 missing=
 for s in {1..8}; do [[ -f "$MNT/usr/share/man/man$s/.keep" ]] || missing+=" man$s/.keep"; done
@@ -144,10 +160,12 @@ while read -r link; do
   [[ -e "$MNT/$p" ]] || dangling+=" $link"
 done < <(cd "$MNT" && find usr/share/{doc,man,locale} usr/lib/modules -type l)
 [[ -z "$dangling" ]] && ok symlinks "none dangling in usr/share/{doc,man,locale} and usr/lib/modules" || bad symlinks "dangling:$dangling"
-# No kept module may need an excluded one.
+# No kept module may need an excluded one. A distro without an exceptions file has no exceptions.
 ALLOW=distros/$DISTRO/kernel-modules-dangling
-if out=$("$ROOT_DIR/tests/module-deps.sh" "$MODDIR" "$ROOT_DIR/$ALLOW" 2>&1); then
-  ok module-deps "all dependencies present, or listed in $ALLOW"
+allow_file=$ROOT_DIR/$ALLOW; excepted=", or listed in $ALLOW"
+[[ -f "$allow_file" ]] || { allow_file=/dev/null; excepted=; }
+if out=$("$ROOT_DIR/tests/module-deps.sh" "$MODDIR" "$allow_file" 2>&1); then
+  ok module-deps "all dependencies present$excepted"
 else
   bad module-deps "$(wc -l <<<"$out") kept module(s) need one that isn't installed:"
   # shellcheck disable=SC2001  # indents every line
@@ -155,11 +173,16 @@ else
   echo "  If a server may load it, re-include what it needs in distros/$DISTRO/dpkg-kernel-modules.conf;"
   echo "  if it drives hardware EC2 doesn't have, add a line to $ALLOW."
 fi
-# initramfs_config's hook (lib/bootloader.sh) ran. Its disk drivers are built in, so a boot test can't tell.
+# initramfs_config's hook (lib/bootloader.sh) ran: every module it lists is in the initrd, or built in. A boot
+# test covers only the disk it boots from.
 lsinitramfs "$MNT/boot/initrd.img-$KVER" > "$TMP/initrd" || true   # unreadable: fails below
 missing=
-for m in ena xfs btrfs; do grep -qE "/$m\.ko(\.|$)" "$TMP/initrd" || missing+=" $m"; done
-[[ -z "$missing" ]] && ok initrd-modules "ena xfs btrfs" || bad initrd-modules "not in the initrd:$missing"
+present=
+for m in nvme virtio_pci virtio_blk virtio_scsi ena ext4 xfs btrfs; do
+  if grep -q "/$m\.ko$" "$MODDIR/modules.builtin"; then continue; fi
+  if grep -qE "/$m\.ko(\.|$)" "$TMP/initrd"; then present+=" $m"; else missing+=" $m"; fi
+done
+[[ -z "$missing" ]] && ok initrd-modules "$(xargs <<<"$present") (others built in)" || bad initrd-modules "not in the initrd:$missing"
 # MODULES=list took effect: about 10 modules, against 300 or more with initramfs-tools' default (most).
 n=$(grep -cE '\.ko(\.|$)' "$TMP/initrd" || true)
 [[ $n -le 50 ]] && ok initrd-reduced "$n modules <= 50" || bad initrd-reduced "$n modules > 50 (MODULES=list not in effect?)"
