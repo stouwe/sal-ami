@@ -96,7 +96,7 @@ Where the difference comes from, in MiB of files on disk (the filesystem itself 
 | ec2-instance-connect with curl | 2.6 | 2.5 |
 | Everything else (tzdata, hwdb, package database, unused libraries, ...) | 6.4 | 11.9 |
 
-On the same busy machine under QEMU/KVM, userspace took 3.5 to 6.5 s on nano's first boot and 8 to 14 s on the
+On the same busy machine under QEMU/KVM, userspace took 3.5 to 7.7 s on nano's first boot and 8 to 14 s on the
 standard image's. Not yet measured on EC2.
 
 ## Not tested
