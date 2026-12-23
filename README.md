@@ -112,13 +112,23 @@ then deletes the encrypted sparse snapshot and uploads every block.
 
 Omitted blocks read as random data on any encrypted volume, including one launched from an unencrypted AMI.
 So `tests/check-image.sh` proves per image that nothing in use is in an all-zero block
-([tests/check-sparse.py](tests/check-sparse.py)); without that proof in `manifest.json`, or with
-`FULL_UPLOAD=1`, every block is uploaded. `ami.json` records the snapshot's stored size.
+([tests/check-sparse.py](tests/check-sparse.py)). An image it can't prove that for (e.g. a package ships a
+long run of zeros) still passes, with a `WARN sparse-upload` line, and every block of it is uploaded. The
+job summary shows each snapshot's size (also in `ami.json`).
 
-It is also tested by execution: `check-image.sh` runs `e2fsck` and `fsck.vfat` on a copy of the image with
-random data in those blocks, and for a proven image `tests/boot.sh` boots such a copy instead of the plain
-one (the EC2 smoke test still boots what was uploaded). Both print the seed; `SCRAMBLE_SEED=<n>`
-reproduces a failure.
+`FULL_UPLOAD=1` (in CI: a repository variable of that name) always uploads every block. Set it if the
+account has EBS encryption by default: otherwise every publish uploads twice. It fails for an image already
+registered with a sparse snapshot.
+
+The proof is also tested by execution: `check-image.sh` runs `e2fsck` and `fsck.vfat` on a copy of a proven
+image with random data in those blocks, and `tests/boot.sh` boots such a copy instead of the plain one (the
+EC2 smoke test still boots what was uploaded). Both print the seed; `SCRAMBLE_SEED=<n>` reproduces a failure.
+
+So the encrypted case is proven statically and in QEMU with random data, **not yet by a real encrypted
+launch**: the account this was developed in can't launch encrypted volumes. In one that can, after publishing
+a sparse candidate (`GITHUB_REF` must be the ref it was published from, `local` by default):
+
+    ENCRYPTED=1 OBSERVE=1 AWS_REGION=eu-north-1 SUBNET_IDS=subnet-a SECURITY_GROUP_IDS=sg-x tests/ec2-smoke.sh ubuntu noble amd64
 
 Locally, with AWS credentials and `coldsnap` on the PATH, after `build.sh`:
 
