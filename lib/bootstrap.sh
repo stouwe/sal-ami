@@ -70,6 +70,14 @@ for d, dirs, files in os.walk(root, topdown=False):   # bottom-up: a directory a
             else:
                 os.unlink(path)
 EOPY
+  # The man section directories must exist: update-alternatives fails when a man page link has no directory to
+  # go in, and with it the install of e.g. Java, whose pages are outside /usr/share/man. dpkg doesn't create
+  # them for a package because they are excluded. It and maintainer scripts (postgresql-common) do remove them
+  # once empty, so each holds a file.
+  local s
+  for s in {1..8}; do
+    mkdir -p "$MNT/usr/share/man/man$s"; touch "$MNT/usr/share/man/man$s/.keep"
+  done
   # dpkg can't leave out the directories of excluded kernel modules (see dpkg-kernel-modules.conf).
   # Runs after each kernel or modules package is installed.
   [[ -f "$DISTRO_DIR/dpkg-kernel-modules.conf" ]] || return 0
@@ -77,7 +85,9 @@ EOPY
   cat > "$MNT/etc/kernel/postinst.d/sal-ami-empty-dirs" <<'EOT'
 #!/bin/sh
 # Remove the directories /etc/dpkg/dpkg.cfg.d/03-kernel-modules left empty. $1: kernel version
-find "/lib/modules/$1/kernel" -type d -empty -delete
+# Never fails: that would stop the kernel's installation before update-grub.
+[ -d "/lib/modules/$1/kernel" ] || exit 0
+find "/lib/modules/$1/kernel" -type d -empty -delete || true
 EOT
   chmod +x "$MNT/etc/kernel/postinst.d/sal-ami-empty-dirs"
 }

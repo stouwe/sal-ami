@@ -140,8 +140,8 @@ check sshd-password-auth "PasswordAuthentication no" "$(cat "$MNT"/etc/ssh/sshd_
 # --- kernel modules (see distros/<distro>/dpkg-kernel-modules.conf) ---------
 KVER=$(find "$MNT/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -1)   # newest
 MODDIR=$MNT/usr/lib/modules/$KVER
-# Required: boot-critical drivers, a sample of what servers use, and what NVIDIA's driver links against. Only
-# says that the module itself is there; module-deps below checks what they need.
+# Required: boot-critical drivers, a sample of what servers use, and what NVIDIA's driver links against. Each
+# must be built in or in depmod's index; modules-files checks that what the index names is really there.
 missing=
 for m in nvme virtio_pci virtio_blk virtio_net virtio_scsi virtio_console ext4 vfat 8250_pci ena \
          efa mlx5_ib ib_umad overlay squashfs fuse xfs btrfs nfs nfsd cifs isofs udf nls_iso8859_1 \
@@ -153,6 +153,10 @@ for m in nvme virtio_pci virtio_blk virtio_net virtio_scsi virtio_console ext4 v
   modprobe -d "$MNT" -S "$KVER" --show-depends "$m" >/dev/null 2>&1 || missing+=" $m"
 done
 [[ -z "$missing" ]] && ok modules-required "all present in $KVER" || bad modules-required "missing:$missing"
+# Every module and dependency in the index. (modprobe --show-depends succeeds even if a dependency's file is gone.)
+missing=$(tr -s ': ' '\n' < "$MODDIR/modules.dep" | sort -u | while read -r f; do
+            [[ -z "$f" || -f "$MODDIR/$f" ]] || echo "$f"; done | xargs || true)
+[[ -z "$missing" ]] && ok modules-files "all files in modules.dep exist" || bad modules-files "missing: $missing"
 # Excluded: at least one representative of each class, so an exclusion that stops matching is noticed.
 [[ ! -f $DISTRO_DIR/dpkg-kernel-modules.conf ]] || none modules-excluded "excluded kernel modules" "usr/lib/modules/$KVER" -name '*.ko*' \( \
   -path '*/drivers/net/wireless/*' -o -path '*/net/mac80211/*' -o -path '*/drivers/net/dsa/*' \
@@ -165,9 +169,14 @@ done
   -o -path '*/drivers/clk/*' -o -path '*/drivers/pinctrl/*' -o -path '*/drivers/regulator/*' \)
 none unused-data "excluded data files" usr/lib/udev/hwdb.d usr/lib/grub usr/share boot/grub \( -type f -o -type l \) \( \
   -name 20-OUI.hwdb -o -path '*/monolithic/*' -o -name unicode.pf2 -o -path '*/coreutils/locales/*/fr-FR.ftl' \
-  -o -path 'usr/share/man/*' -o -path 'usr/share/locale/*' ! -name locale.alias -o -path 'usr/share/doc/*/changelog*' \)
+  -o -path 'usr/share/man/*' ! -path 'usr/share/man/man[1-8]/.keep' -o -path 'usr/share/locale/*' ! -name locale.alias \
+  -o -path 'usr/share/doc/*/changelog*' \)
 none device-trees "device trees of the arm64 kernel" usr/lib -maxdepth 1 -name 'linux-image-*'
-# Exclusions must take directories and symlinks along too.
+# The man section directories stay, for man page links of update-alternatives; .keep protects them (lib/bootstrap.sh).
+missing=
+for s in {1..8}; do [[ -f "$MNT/usr/share/man/man$s/.keep" ]] || missing+=" man$s/.keep"; done
+[[ -z "$missing" ]] && ok man-dirs "man1 to man8 present" || bad man-dirs "missing in usr/share/man:$missing"
+# Exclusions must take the other directories and symlinks along too.
 none empty-dirs "empty directories of excluded files" "usr/lib/modules/$KVER/kernel" usr/lib/grub usr/share/man \
   usr/share/locale usr/share/coreutils -mindepth 1 -type d -empty
 dangling=   # targets are resolved inside the image, not on this host
@@ -198,6 +207,9 @@ if [[ ${STATIC_BOOT:-0} == 0 ]]; then   # otherwise there is no initrd (bootload
   missing=
   for m in ena xfs btrfs; do grep -qE "/$m\.ko(\.|$)" "$TMP/initrd" || missing+=" $m"; done
   [[ -z "$missing" ]] && ok initrd-modules "ena xfs btrfs" || bad initrd-modules "not in the initrd:$missing"
+  # MODULES=list took effect: about 10 modules, against 300 or more with initramfs-tools' default (most).
+  n=$(grep -cE '\.ko(\.|$)' "$TMP/initrd" || true)
+  [[ $n -le 50 ]] && ok initrd-reduced "$n modules <= 50" || bad initrd-reduced "$n modules > 50 (MODULES=list not in effect?)"
   echo "INFO initrd: $(( $(stat -c %s "$MNT/boot/initrd.img-$KVER") / 1048576 )) MiB"
 fi
 

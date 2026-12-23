@@ -73,14 +73,18 @@ all storage and filesystem drivers in the initrd as well (about 30 MiB per kerne
 The other excluded files come back the same way: remove `/etc/dpkg/dpkg.cfg.d/02-unused-data` and reinstall
 the package (`udev`, `grub-common`, ...).
 
-`dpkg --verify` reports excluded files as missing. For the modules package that is about 3,400 lines.
+`dpkg --verify` reports excluded files as missing. For the modules package that is about
+4,000 lines: 3,400 modules, and 640 directories that the postinst hook removed.
+
+`/usr/share/man/man1` to `man8` exist, each with only a `.keep` file. Packages with man pages of their own elsewhere
+(Java, PostgreSQL) link them there with `update-alternatives`, which fails if the directory is missing.
 
 ## initrd
 
 The drivers for the root disk (NVMe, virtio) and ext4 are built into the aws kernel on both architectures, so
 the initrd needs hardly any modules. It has ENA, xfs and btrfs, plus the disk drivers by name in case a later
 kernel makes them modules. It doesn't depend on the build host. `tests/check-image.sh` checks that ENA, xfs and
-btrfs are in it, because no boot test uses them there.
+btrfs are in it, because no boot test uses them there, and that it has no more than 50 modules.
 
 A root filesystem other than ext4, xfs or btrfs, or one on NFS, needs its module added to
 `/etc/initramfs-tools/modules` before switching to it.
