@@ -1,6 +1,6 @@
 # Project principles
 
-sal-ami builds minimal-size AMIs for popular OS images, starting with Ubuntu.
+sal-ami builds minimal-size AMIs for popular OS images: Ubuntu and Debian so far.
 
 1. **Smallest image that is still a normal server.** Target is a 1 GiB volume (the EBS minimum). Keep a few hundred MB free on the root partition so `apt upgrade` works on a running instance. Never bake in spare space: users grow the volume at launch and the root partition expands on first boot. A smaller flavour may leave out more: what makes the first boot generic, conveniences, and drivers few instances need. It is its own distro next to the standard image and never instead of it, still boots, takes logins and updates by itself, and documents every difference: `ubuntu-nano` ([nano.md](nano.md)).
 
@@ -37,18 +37,20 @@ sal-ami builds minimal-size AMIs for popular OS images, starting with Ubuntu.
 
 11. **Minimal does not mean broken.** Packages that are only "important" priority upstream but needed for a working server (init, DNS resolution, time sync, `sudo`, ...) are listed explicitly, each with a comment explaining why and what breaks without it. The standard images also have what an administrator expects to find (a pager, `ping`, time zones); a smaller flavour may leave that to `apt install`. Every exclusion is justified the same way.
 
-12. **Distro-agnostic structure, Ubuntu first.** Pipeline stages (build raw image, publish, test) are generic. Only the bootstrap step is distro-specific, so Debian and others can be added without restructuring.
+12. **Distro-agnostic structure, Ubuntu first.** Pipeline stages (build raw image, publish, test) are generic. Only the bootstrap step is distro-specific, so others can be added without restructuring, as Debian was ([how](building.md#add-a-release-or-distro)).
 
 13. **Public AMIs come later, but we design for them.** No private data in images, deterministic naming, regional copies, an SSM parameter for "latest". Nothing is made public until the pipeline, tests and security posture are solid.
 
-## Planned layout
+## Layout
 
 ```
-distros/ubuntu/<release>/   per-release config (packages, excludes)
+images.json                 the images CI builds
+build.sh                    <distro> <release> <arch> -> out/<image>/{image.raw,manifest.json,packages.tsv}
 lib/                        shared build steps (disk, bootstrap, bootloader, finalize)
-build.sh <distro> <release> <arch>   -> image.raw + manifest.json
-publish/                    raw image -> snapshot -> AMI, multi-region
-tests/                      QEMU pre-check, EC2 smoke tests, size budget, benchmark
-bench/                      benchmark results, and the docs made from them
-.github/workflows/
+distros/<distro>/           config.sh (packages, mirrors, what tests expect), excluded files, size budgets
+publish/                    raw image -> snapshot -> AMI, promotion, retention; the IAM policies are in iam/
+tests/                      image checks, QEMU boot test, EC2 smoke test and benchmark, lint, script tests
+bench/                      benchmark results, and the script that makes the docs from them
+metrics/, site/             size and boot time of every main build, and the page that charts them
+.github/workflows/build.yml the pipeline (pipeline.md)
 ```
