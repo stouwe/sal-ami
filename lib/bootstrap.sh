@@ -141,12 +141,13 @@ bootstrap_upgrade_space() {
   cat > "$MNT/etc/apt/apt.conf.d/60sal-ami" <<'EOT'
 // sal-ami: apt settings for a 1 GiB root volume. Delete this file for apt's defaults.
 
-// Keep the package indexes compressed: 57 MiB instead of 160. Packages files as lz4, which is quick to read;
-// translations (descriptions), a third of the data, as gzip.
+// Keep the package indexes compressed with gzip: 39 MiB instead of 160. (lz4, apt's own choice: 63.)
 Acquire::GzipIndexes "true";
+Acquire::IndexTargets::deb::Packages::KeepCompressedAs "gz";
 Acquire::IndexTargets::deb::Translations::KeepCompressedAs "gz";
-// Don't keep apt's binary caches of those indexes: 111 MiB. apt builds them in memory instead, which makes
-// each apt-get or apt-cache command 1 to 2 seconds slower.
+// Don't keep apt's binary caches of those indexes: 111 MiB. apt builds them in memory for each command
+// instead. With the line above that makes "apt-get install" of a small package take 6 seconds instead of 2 on
+// one vCPU, and needs less memory, not more.
 Dir::Cache::pkgcache "";
 Dir::Cache::srcpkgcache "";
 
