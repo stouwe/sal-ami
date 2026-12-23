@@ -30,8 +30,8 @@ memory. The images are built from packages of 2026-10-28 and upgraded to 2026-11
 | noble, no reboot in between | 283 | 188 | 151 | 357 | 474 |
 | resolute, reboot after each | 239 | 158 | 99 | 329 | 441 |
 | resolute, no reboot in between | 242 | 155 | **94** | 325 | 442 |
-| trixie, reboot after each | 508 | 432 | 437 | 510 | 565 |
-| trixie, no reboot in between | 509 | 432 | 428 | 499 | 565 |
+| trixie, reboot after each (without curl, 7 MiB) | 508 | 432 | 437 | 510 | 565 |
+| trixie, no reboot in between | 499 | 422 | 421 | 491 | 558 |
 
 Before the settings below, both Ubuntu images ran out of space in their first kernel upgrade (289 and 303 MiB free
 before it, 0 during it). trixie passed one upgrade, down to 300. The failed instance still booted its old
