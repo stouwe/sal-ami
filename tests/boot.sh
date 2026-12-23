@@ -138,7 +138,7 @@ wait_boot() {
 }
 
 GUEST_ENV=$(printf '%s=%q ' SAL_USER "$TEST_USER" SAL_KERNEL "$TEST_KERNEL" \
-  SAL_APT_HOST "$TEST_APT_HOST" SAL_INIT "$TEST_INIT")   # quoted for the guest's shell
+  SAL_APT_HOST "$TEST_APT_HOST" SAL_INIT "$TEST_INIT" SAL_NO_MODULES "${TEST_NO_MODULES:-}")   # quoted for the guest's shell
 guest_checks() {  # guest_checks <first|second>
   gssh 900 "$GUEST_ENV" bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$MIN_ROOT_MIB" us-east-1 ntp.ubuntu.com \
     < "$ROOT_DIR/tests/guest-checks.sh" || fail "guest checks failed on $1 boot"

@@ -99,7 +99,7 @@ mc=$(dpkg-query --root="$MNT" -Wf '${db:Status-Abbrev}${Package}\n' intel-microc
 [[ -z "$mc" ]] && ok microcode "no guest microcode packages" || bad microcode "installed: $mc"
 check sshd-password-auth "PasswordAuthentication no" "$(cat "$MNT"/etc/ssh/sshd_config.d/*.conf 2>/dev/null | grep -m1 -i '^PasswordAuthentication')"
 
-# --- kernel modules (see distros/ubuntu/dpkg-kernel-modules.conf) -----------
+# --- kernel modules (see distros/<distro>/dpkg-kernel-modules.conf) ---------
 KVER=$(find "$MNT/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -1)   # newest
 MODDIR=$MNT/usr/lib/modules/$KVER
 # Required: boot-critical drivers, then a sample of what servers use. --show-depends resolves all
@@ -110,6 +110,7 @@ for m in nvme virtio_pci virtio_blk virtio_net virtio_scsi virtio_console ext4 v
          nf_tables ip_tables br_netfilter ip_vs veth vxlan geneve wireguard bonding macvlan ipvlan tun vrf \
          openvswitch tls sctp dm_crypt dm_thin_pool raid1 loop nbd zram iscsi_tcp ib_iser kvm vhost_net \
          ipmi_si virtio_rng virtio_balloon virtio_gpu drm_display_helper; do
+  [[ " ${TEST_NO_MODULES:-} " == *" $m "* ]] && continue   # not in this distro's kernel at all
   if out=$(modprobe -d "$MNT" -S "$KVER" --show-depends "$m" 2>&1); then
     while read -r verb file _; do
       if [[ $verb == insmod && ! -f $file ]]; then missing+=" $m(${file##*/})"; fi
@@ -118,7 +119,7 @@ for m in nvme virtio_pci virtio_blk virtio_net virtio_scsi virtio_console ext4 v
 done
 [[ -z "$missing" ]] && ok modules-required "all resolvable for $KVER" || bad modules-required "missing:$missing"
 # Excluded: at least one representative of each class, so an exclusion that stops matching is noticed.
-none modules-excluded "excluded kernel modules" "usr/lib/modules/$KVER" -name '*.ko*' \( \
+[[ ! -f $ROOT_DIR/distros/$DISTRO/dpkg-kernel-modules.conf ]] || none modules-excluded "excluded kernel modules" "usr/lib/modules/$KVER" -name '*.ko*' \( \
   -path '*/drivers/net/wireless/*' -o -path '*/net/mac80211/*' -o -path '*/drivers/net/dsa/*' \
   -o -path '*/drivers/net/ethernet/intel/*' -o -path '*/drivers/net/ethernet/broadcom/*' \
   -o -path '*/drivers/media/usb/*' -o -path '*/drivers/media/i2c/*' -o -path '*/drivers/gpu/drm/amd/*' \

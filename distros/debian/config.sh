@@ -21,7 +21,7 @@ fi
 
 # Everything beyond minbase must be listed; --no-install-recommends is used.
 #  linux-image-cloud-*    Debian's kernel for cloud VMs (ENA, NVMe, virtio), as in its official EC2 images;
-#                         has about a quarter of the generic kernel's modules
+#                         35 MB installed instead of 106
 #  systemd-sysv           provides /sbin/init
 #  netplan.io             renderer cloud-init drives (-> systemd-networkd). cloud-init could write networkd
 #                         files itself (~6 MB less), but calls that renderer experimental and only sets up
@@ -46,10 +46,12 @@ PACKAGES=(
 SERVICES=(systemd-networkd systemd-networkd.socket systemd-resolved systemd-timesyncd)
 
 # What the tests expect of the image (tests/*.sh; passed to tests/guest-checks.sh as SAL_*).
-TEST_USER=admin                    # login user
+TEST_USER="admin"                  # login user
 TEST_KERNEL="-cloud-$ARCH\$"       # extended regex for uname -r
 TEST_APT_HOST=deb.debian.org       # host looked up in the DNS check
 TEST_INIT=cloud-init               # first-boot system
+# Modules the tests want that Debian's cloud kernel is built without (both arches): see doc/debian.md.
+TEST_NO_MODULES="efa ib_iser ipmi_si virtio_gpu drm_display_helper"
 
 # $1: mirror (default: the live one)
 distro_sources_list() {
@@ -68,9 +70,6 @@ EOS
 
 # Called by lib/bootstrap.sh before the package install, with the chroot set up.
 distro_pre_install() {
-  # debootstrap unpacked the base packages before dpkg read the excludes in dpkg-nodoc.conf; delete
-  # what they match (36 MiB, mostly translations: Debian has no separate language packs).
-  find "$MNT"/usr/share/{doc,man,info,lintian,locale} ! -type d ! -name copyright ! -name locale.alias -delete
   # cloud-init settings that differ from the Debian package's.
   install -D -m 644 "$DISTRO_DIR/cloud-init.cfg" "$MNT/etc/cloud/cloud.cfg.d/10_sal-ami.cfg"
 }

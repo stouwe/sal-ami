@@ -46,6 +46,7 @@ TEST_USER=ubuntu                   # login user
 TEST_KERNEL='-aws$'                # extended regex for uname -r
 TEST_APT_HOST=archive.ubuntu.com   # host looked up in the DNS check
 TEST_INIT=cloud-init               # first-boot system
+TEST_NO_MODULES=''                 # modules the tests want that this distro's kernel is built without
 
 # $1: mirror (default: the live one)
 distro_sources_list() {
