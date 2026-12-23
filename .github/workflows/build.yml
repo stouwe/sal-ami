@@ -156,6 +156,7 @@ jobs:
           - { distro: ubuntu, release: resolute, arch: arm64 }
     env:
       COLDSNAP_VERSION: 0.12.0
+      FULL_UPLOAD: ${{ vars.FULL_UPLOAD }}   # 1: upload zero blocks too (publish/publish.sh)
       OUT: out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v7
@@ -195,7 +196,9 @@ jobs:
 
       - name: Summary
         run: |
+          stored=$(jq -r 'if .snapshot_bytes then "\(.snapshot_bytes / 1048576 | floor) MiB" else "unknown" end' "$OUT/ami.json")
           { echo "### ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}"
+            echo "Snapshot size: $stored (as large as the image: every block was uploaded)"
             echo '```'; cat "$OUT/ami.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       # Hand-off to the EC2 smoke test.

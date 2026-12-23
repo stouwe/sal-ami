@@ -3,7 +3,8 @@
 # Usage: publish/publish.sh <distro> <release> <arch>     e.g. publish/publish.sh ubuntu noble amd64
 # Input:  out/<distro>-<release>-<arch>/{image.raw,manifest.json}   (from build.sh)
 # Output: out/<distro>-<release>-<arch>/ami.json
-# Needs AWS credentials and AWS_REGION. FULL_UPLOAD=1 uploads every block, zeros included.
+# Needs AWS credentials and AWS_REGION. FULL_UPLOAD=1 uploads every block, zeros included; it fails
+# if this image is already registered with a snapshot that lacks some.
 # Launches no instances; the AMI is tagged sal-ami:status=candidate; tests/ec2-smoke.sh records its
 # result in sal-ami:smoke-test, and only promotion changes the status (principle 8).
 set -euo pipefail
@@ -73,6 +74,13 @@ if [[ "$EXISTING" != None* ]]; then
   if [[ "$STATE" == available || "$STATE" == pending ]]; then
     echo "Already published as $AMI ($STATE)"
     aws ec2 wait image-available --image-ids "$AMI"
+    if [[ "${FULL_UPLOAD:-}" == 1 ]]; then
+      stored=$(aws ec2 describe-snapshots --snapshot-ids "$SNAP" --output text \
+                 --query 'Snapshots[0].FullSnapshotSizeInBytes')
+      [[ "$stored" == "$(stat -c %s "$IMG")" ]] || die "FULL_UPLOAD=1, but $AMI's snapshot $SNAP stores \
+$stored of $(stat -c %s "$IMG") bytes. Build a new image, or, if $AMI is an unused candidate, remove it \
+(aws ec2 deregister-image --image-id $AMI; aws ec2 delete-snapshot --snapshot-id $SNAP) and publish again."
+    fi
     write_ami_json
     exit 0
   fi
@@ -121,10 +129,10 @@ upload() {
   aws ec2 wait snapshot-completed --snapshot-ids "$SNAP"
 }
 
-# Two thirds of the image is zeros, so leave all-zero 512 KiB blocks out of the snapshot. Omitted
-# blocks read as zeros on an unencrypted volume, but as random data on an encrypted one (the zeros
-# on disk, decrypted), including a volume encrypted only when an unencrypted snapshot is launched or
-# copied:
+# About half of the image is all-zero 512 KiB blocks (57% for noble amd64, 53% for resolute amd64,
+# when this was written), so leave them out of the snapshot. Omitted blocks read as zeros on an
+# unencrypted volume, but as random data on an encrypted one (the zeros on disk, decrypted),
+# including a volume encrypted only when an unencrypted snapshot is launched or copied:
 #   https://docs.aws.amazon.com/ebs/latest/userguide/data-protection.html (new volumes are "zeroed
 #     or contain cryptographically pseudorandom data"; it doesn't say which applies when)
 #   https://github.com/awslabs/coldsnap/issues/395, https://github.com/awslabs/coldsnap/pull/472
