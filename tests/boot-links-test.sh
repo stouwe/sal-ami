@@ -9,7 +9,7 @@ mkdir "$WORK/bin"; printf '#!/bin/sh\n' > "$WORK/bin/logger"; chmod +x "$WORK/bi
 FAILS=0
 check() { if [[ "$3" == "$2" ]]; then echo "PASS $1"; else echo "FAIL $1: got '$3', want '$2'"; FAILS=$((FAILS + 1)); fi; }
 new_case() { echo "--- $1 ---"; rm -rf "${WORK:?}/boot"; mkdir "$WORK/boot"; }
-hook() { PATH=$WORK/bin:$PATH SAL_AMI_BOOT=$WORK/boot sh "$HOOK" "$1" "/boot/vmlinuz-$1" > "$WORK/log" 2>&1 || echo "FAILED"; }
+hook() { PATH=$WORK/bin:$PATH SAL_AMI_BOOT=$WORK/boot sh "$HOOK" "$1" "/boot/vmlinuz-$1" > "$WORK/log" 2>&1 || check "hook $1: exit code" 0 $?; }
 # add <version> [<option>...]: installs a kernel that has these options as modules
 add() {
   local o v=$1 needed; shift
