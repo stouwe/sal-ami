@@ -2,4 +2,4 @@
 # explains the columns, and when and how to change a number.
 # release  arch   max-used  upgrade
 trixie     amd64  310       230   # measured 297; lowest free 428
-trixie     arm64  365       240   # measured 345; upgrade estimated from amd64
+trixie     arm64  365       ~240  # measured 345; upgrade estimated from amd64

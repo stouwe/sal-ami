@@ -83,7 +83,7 @@ for line in open(log) if os.path.exists(log) else []:
         k, v = line[7:].rstrip("\n").split("=", 1)
         if k == "to":
             steps.append(collections.defaultdict(lambda: "?"))
-        (end if k.endswith("autoremove") else steps[-1])[k] = v
+        (end if k.endswith("autoremove") or k == "peak" else steps[-1])[k] = v
 built = json.load(open(manifest)).get("snapshot") or "live mirror"
 rows, tested = [], False
 for s in steps:
@@ -93,7 +93,8 @@ for s in steps:
     elif s["new_kernel"] != "?":
         tested = True
     rows.append([s["to"], s["upgraded"], s["installed"], kernel, s["kernels"], s["free_before"], s["free_lowest"], s["free_after"]])
-last = f"After autoremove: {end['kernels_autoremove']} kernels, {end['free_autoremove']} MiB free."
+last = (f"After autoremove: {end['kernels_autoremove']} kernels, {end['free_autoremove']} MiB free. "
+        f"Taken from the image's free space at the lowest point: {end['peak']}.")
 if not tested:
     last += " No kernel was pending: KERNEL UPGRADE NOT TESTED."
 print(f"UPGRADE {result}: {image}, built from {built}")
@@ -123,9 +124,11 @@ qemu-img create -q -f qcow2 -F raw -b "$IMG" "$WORK/disk.qcow2" "$DISK_SIZE"
 # shellcheck disable=SC2017  # whole MiB first, then 90%
 MIN_ROOT_MIB=$(( $(qemu-img info --output=json "$WORK/disk.qcow2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["virtual-size"])') / 1048576 * 9 / 10 ))
 
-# EC2 IMDSv2 shim: guest reaches 169.254.169.254:80 via slirp guestfwd -> local python server. With -cmd, a
-# process per connection: with a plain "tcp:" target QEMU never closes one, about 45 per boot, and a later boot
-# that picks the same source port gets no answer. cloud-init then waits over two minutes.
+# EC2 IMDSv2 shim: guest reaches 169.254.169.254:80 via slirp (QEMU's user networking) -> local python server.
+# With guestfwd's "cmd:" form: a process per connection, which ends when the server closes, after each response.
+# Every connection must be closed from the host's side. With the "tcp:" form none is, slirp keeps all of them,
+# also over a reboot (about 45 per boot), and a new one from the same source port gets no answer. cloud-init
+# then waits over two minutes.
 ssh-keygen -q -t ed25519 -N '' -f "$WORK/key" -C smoke
 # Amazon Time Sync (169.254.169.123) doesn't exist here, and slirp can't forward UDP to the host, so
 # the guest replaces it with ntp.ubuntu.com (the host needs outbound UDP 123). The EC2 smoke test
@@ -203,6 +206,21 @@ guest_upgrade() {  # guest_upgrade <step> <args...>
     | gssh 1800 "sudo -n bash -s -- $(printf '%q ' "$@")" | tee -a "$WORK/upgrade.log" || fail "upgrade step '$1' failed"
 }
 
+# check_upgrade_budget: compare what the upgrades took at their peak with the "upgrade" column of size-budgets, on
+# which tests/check-image.sh relies. An estimate (~) that is too low fails; a measured value has the reserve.
+check_upgrade_budget() {
+  local total used low peak need
+  total=$(gssh 60 df -m --output=used,avail / | awk 'NR == 2 {print $1 + $2}')
+  used=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["root_used_bytes"] // 1048576)' "$OUT/manifest.json")
+  low=$(sed -n 's/^RESULT free_lowest=//p' "$WORK/upgrade.log" | sort -n | head -1)
+  peak=$((total - used - low))
+  need=$(awk -v r="$RELEASE" -v a="$ARCH" '$1 == r && $2 == a {print $4}' "$ROOT_DIR/distros/$DISTRO/size-budgets")
+  echo "RESULT peak=$peak MiB, size-budgets says $need" | tee -a "$WORK/upgrade.log"
+  [[ $peak -gt ${need#\~} ]] || return 0
+  [[ $need != \~* ]] || fail "the upgrades took $peak MiB at their peak, more than the estimate $need in distros/$DISTRO/size-budgets: set it to a measured value"
+  echo "NOTE: more than size-budgets says; the reserve covers it up to 50 MiB. Measure the full series (doc/upgrade-test.md)."
+}
+
 T0=$SECONDS
 BOOT1=$(wait_boot "")
 echo "=== first boot: SSH up after $((SECONDS - T0))s ($DISK root disk) ==="
@@ -232,6 +250,7 @@ else
     guest_upgrade verify /run/sal-ami-repo "$DISTRO" "${TEST_NO_MODULES:-}"
   done
   guest_upgrade autoremove
+  check_upgrade_budget
 fi
 
 gssh 30 sudo -n systemctl poweroff || true

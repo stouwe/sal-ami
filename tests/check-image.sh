@@ -123,7 +123,7 @@ else
 fi
 # Enough for repeated kernel upgrades (doc/upgrade-test.md)?
 if [[ -z "$MIN_FREE_MIB" ]]; then
-  need=$(budget 4)
+  need=$(budget 4); need=${need#\~}   # ~: estimated
   [[ ! $need =~ ^[0-9]+$ ]] || MIN_FREE_MIB=$((need + UPGRADE_RESERVE_MIB))
 fi
 if [[ ! $MIN_FREE_MIB =~ ^[0-9]+$ ]]; then
