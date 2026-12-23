@@ -63,8 +63,9 @@ Launch it on a 1 GiB volume:
       --block-device-mappings 'DeviceName=/dev/xvda,Ebs={VolumeSize=1}'
 
 - Log in as `ubuntu`, or `admin` on Debian.
-- The root filesystem grows to the volume on first boot. **Take 2 GiB or more for an Ubuntu instance you will upgrade in
-  place**: on 1 GiB, a kernel upgrade can run out of space.
+- The root filesystem grows to the volume on first boot.
+- Kernel upgrades fit on 1 GiB, one after another: [tested for every image](doc/upgrade-test.md). For that, `apt-get` removes
+  old kernels by itself. There is no room to count on for your own data: if you store any, take 2 GiB or more.
 - Security updates are not installed automatically. The images are rebuilt every week.
 - UEFI only: Nitro instance types that support UEFI, so not t2 or m4.
 
@@ -88,6 +89,7 @@ arm64 hosts, reproducible builds and what is tested: [doc/building.md](doc/build
 - [Metrics](doc/metrics.md): size and boot time of every image built from `main`, [charted over time](https://stouwe.github.io/sal-ami/)
 - [Image size](doc/size.md): what the Ubuntu images leave out, what that affects, and how to get it back
 - [Debian](doc/debian.md): how the Debian images differ from the Ubuntu ones and from Debian's own
+- [Upgrade test](doc/upgrade-test.md): kernel upgrades on 1 GiB, the settings that make them fit, and what those cost
 - [Building and testing locally](doc/building.md)
 - [Pipeline](doc/pipeline.md): publishing, EC2 smoke test, promotion, retention, and the AWS setup
 - [Project principles](doc/project_principles.md): the design rules

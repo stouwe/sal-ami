@@ -350,7 +350,7 @@ echo "--- IMDS requests ---"; sort "$WORK/imds.log" | uniq -c
 grep -q ' 401$' "$WORK/imds.log" && fail "a client queried IMDS without a token (IMDSv1 fallback)"
 # The user can check the host key we connected to against the console output.
 FP=$(ssh-keygen -lf "$WORK/known_hosts" | awk 'NR == 1 {print $2}')
-cat "$WORK/serial.log.hung" "$WORK/serial.log" 2>/dev/null |
+cat "$WORK"/serial.log* |   # and serial.log.hung, from before QEMU was started again
   sed -n '/BEGIN SSH HOST KEY FINGERPRINTS/,/END SSH HOST KEY FINGERPRINTS/p' | grep -aF "$FP" >/dev/null ||
   fail "the host key's fingerprint ($FP) is not on the serial console"
 grep -aq 'Linux version' "$WORK/serial.log" || fail "no kernel output on the serial console"

@@ -4,8 +4,9 @@
 `apt-get dist-upgrade` can install one kernel upgrade after another, without `clean` or `autoremove`, whether or not
 they reboot in between.
 
-**Tested**: all six images, three kernel upgrades in a row with a full journal, in QEMU (2026-12-23). CI repeats
-that for every image on every run that builds one.
+**Tested**: three kernel upgrades in a row with a full journal, in QEMU (2026-12-23), for every image except
+[ubuntu-nano](nano.md) on arm64, which has only been estimated. CI repeats that for all ten images on every run that
+builds them.
 
 **What it costs**:
 - `apt` commands that read the package lists take 2.5 to 4 times as long (4 to 6 seconds instead of 1 to 2 for a
@@ -16,9 +17,9 @@ that for every image on every run that builds one.
 - The journal of a 1 GiB volume holds 16 to 24 MiB instead of up to 97.
 
 **The limit**: it holds for the image as shipped. **On a 1 GiB volume there is no room to count on for data of your
-own**: it comes out of the last column of the table below, which is 26 MiB on Ubuntu 26.04 arm64. `df` doesn't show
-that: it says 280 MiB free there between upgrades, because an upgrade needs about 220 of them for a while. If you
-store anything, use a larger volume. 2 GiB is plenty.
+own**: it comes out of the last column of the table below, which is 26 MiB on Ubuntu 26.04 arm64. (Debian and nano have
+more to spare.) `df` doesn't show that: it says 280 MiB free there between upgrades, because an upgrade needs about 220
+of them for a while. If you store anything, use a larger volume. 2 GiB is plenty.
 
 ## Results
 
@@ -34,6 +35,10 @@ memory, a journal filled to its limit first. The images are built from packages 
 | resolute arm64 | 185 | 124 | **76** | 280 | 407 | **26** |
 | trixie amd64 | 525 | 428 | 436 | 491 | 558 | 371 |
 | trixie arm64 | 459 | 360 | 362 | 417 | 494 | 303 |
+| nano noble amd64 | 430 | 340 | 327 | 507 | 614 | 283 |
+| nano noble arm64 | not yet | | | | | |
+| nano resolute amd64 | 405 | 328 | 281 | 487 | 600 | 231 |
+| nano resolute arm64 | not yet | | | | | |
 
 With a reboot after each upgrade (amd64 only, run locally):
 
@@ -42,6 +47,8 @@ With a reboot after each upgrade (amd64 only, run locally):
 | noble | 268 | 177 | 183 | 366 | 474 |
 | resolute | 225 | 176 | 130 | 329 | 441 |
 | trixie | 524 | 436 | 448 | 503 | 554 |
+| nano noble | 430 | 350 | 342 | 522 | 612 |
+| nano resolute | 405 | 344 | 301 | 506 | 600 |
 
 Before the settings below, both Ubuntu images ran out of space in their first kernel upgrade (289 and 303 MiB free
 before it, 0 during it). trixie passed one upgrade, down to 300. The failed instance still booted its old
@@ -62,8 +69,8 @@ two. So from then on only the size of the month's updates changes the lowest poi
 
 The third upgrade is the largest: a month of updates plus a kernel. About 25 to 28 MiB of its download is other
 packages. If all of them were updated at once, that would be 61 (noble), 70 (resolute) and 74 MiB (trixie), so
-the worst month takes 36, 42 and 49 MiB more. The journal can take 8 MiB more than in that table's runs
-(17 or 25 MiB, see below). The last column is the lowest value minus both: computed, not measured. Root, and so dpkg,
+the worst month takes 36, 42 and 49 MiB more. nano has fewer packages, so Ubuntu's numbers are an upper bound for it.
+The journal can take 8 MiB more than in that table's runs (17 or 25 MiB, see below). The last column is the lowest value minus both: computed, not measured. Root, and so dpkg,
 has 10 MiB beyond what `df` shows.
 
 `tests/check-image.sh` keeps a reserve of 50 MiB free on top of the measured peak, so an Ubuntu
@@ -108,9 +115,9 @@ The other steps, over three upgrades with a reboot after each:
 Added after that: a hook that deletes the kernel's own packages (170 of the 190 MiB of downloads) once they are
 unpacked, before its initrd is built.
 
-**The journal** may grow to 10% of the volume by default, 97 MiB. `SystemKeepFree=700M` makes it rotate at journald's minimum
-of 16 on 1 GiB, where less than that is always free. Measured by writing 146 MiB to it, all of which arrived:
-17 or 25 MiB on disk with the setting (files are 8 MiB, and the newest comes on top), 94 without. On a 4 GiB volume it
+**The journal** may grow to 10% of the volume by default, 97 MiB. `SystemKeepFree=800M` makes it rotate at journald's minimum
+of 16 on 1 GiB, where less than that is always free: 751 MiB at most, on nano. (With 700M, nano's journal grew to 49 MiB.)
+Measured by writing 146 MiB to it, all of which arrived: 17 or 25 MiB on disk with the setting (files are 8 MiB, and the newest comes on top), 94 without. On a 4 GiB volume it
 grew to 229. Good to know when testing this:
 
 - journald drops most of a flood (10,000 lines per 30 seconds and service here, more with more free space). Only
@@ -118,6 +125,9 @@ grew to 229. Good to know when testing this:
 - It looks at the size and the free space of the filesystem at boot, and at the free space again later. On a larger volume
   the first boot starts before the filesystem is grown, so the journal starts with the 1 GiB limits.
 - The limit stops growth. It doesn't shrink a journal that is already larger.
+
+**nano** has no initrd and no `update-grub`: a hook points `/boot/vmlinuz` at the new kernel ([nano.md](nano.md#kernel-and-bootloader)).
+The test checks those links after every upgrade, and after the reboot that nothing brought in GRUB or an initrd.
 
 `Acquire::Languages "none"` wasn't needed, so package descriptions stay available.
 
