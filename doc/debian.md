@@ -7,10 +7,10 @@ Debian 13 (trixie), amd64 and arm64: `./build.sh debian trixie amd64`. The build
 
 | Image | Root used (MiB) | Packages |
 |---|---|---|
-| trixie amd64 | 289 (measured) | 217 |
-| trixie arm64 | 336 (estimated) | 217 |
+| trixie amd64 | 296 | 230 |
+| trixie arm64 | about 345 (estimated) | 230 |
 
-CI measured 338 for arm64 before empty directories and dangling links were removed, which took 2 off amd64.
+The arm64 number is what CI measured without curl (337) plus what curl adds on amd64 (7, with 12 libraries).
 arm64 is larger mostly because its kernel image is not compressed (30 MB against 12) and its libraries are
 aligned to 64 KiB pages.
 
@@ -45,6 +45,8 @@ so boot setup, SSH and time sync defaults are the same.
   image's `/etc/apt/sources.list` alone; for user-data to replace it, set `apt: {preserve_sources_list: false}`.
 - **Not in Debian**: `ec2-instance-connect`. SSH keys come from the launch key pair or user-data. An EC2 Instance
   Connect *Endpoint* works; pushing a temporary key (`aws ec2-instance-connect ssh` without a key file) doesn't.
+- **curl** is installed explicitly, because user-data scripts often need it. The Ubuntu images get it through
+  `ec2-instance-connect`.
 - **Microcode**: Debian's kernel doesn't depend on it, so no stand-in package is needed.
 - `linux-sysctl-defaults` is listed explicitly: without it, only root can use `ping`.
 
@@ -60,4 +62,4 @@ Both use the cloud kernel, cloud-init, netplan, systemd-networkd and the user `a
 - `apparmor`, `polkitd` and `libpam-systemd`: without the last, SSH logins get no logind session, so
   `systemctl --user` and rootless containers need it installed;
 - `awscli`, `amazon-ec2-utils` (`/dev/xvd*` and `/dev/sd*` names for NVMe volumes), editors (`vim`, `nano`),
-  `man-db`, `curl`, `wget`, `tcpdump` and other tools.
+  `man-db`, `wget`, `tcpdump` and other tools.

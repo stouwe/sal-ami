@@ -3,7 +3,9 @@
 
 # debootstrap the base system and write the static config files.
 bootstrap_base() {
-  debootstrap --variant="$BOOTSTRAP_VARIANT" "${BOOTSTRAP_EXTRA[@]}" --arch="$ARCH" "$RELEASE" "$MNT" "$BUILD_MIRROR"
+  # --force-check-gpg: without the distro's keyring on the build host, debootstrap would otherwise only warn
+  # and unpack whatever the mirror sends, over plain http, including the keys apt trusts from then on.
+  debootstrap --force-check-gpg --variant="$BOOTSTRAP_VARIANT" "${BOOTSTRAP_EXTRA[@]}" --arch="$ARCH" "$RELEASE" "$MNT" "$BUILD_MIRROR"
 
   mkdir -p "$MNT/etc/dpkg/dpkg.cfg.d"
   local n=0 c
@@ -123,7 +125,7 @@ KbdInteractiveAuthentication no
 EOT
 
   # Time from the Amazon Time Sync Service: link-local, so it works on every EC2 instance, including
-  # private subnets without internet access (the default, ntp.ubuntu.com, needs outbound UDP 123).
+  # private subnets without internet access (the distros' default servers need outbound UDP 123).
   # FallbackNTP, not NTP: any server configured elsewhere (an NTP= drop-in such as cloud-init's ntp
   # module writes, or DHCP via networkd) replaces it instead of being listed after it.
   mkdir -p "$MNT/etc/systemd/timesyncd.conf.d"
