@@ -3,11 +3,11 @@
 # Every check runs; the script exits non-zero if any failed.
 # Usage: bash -s -- <boot: first|second> <hostname> <instance-id> <root-dev> <min-root-mib> [region] [ntp-server]
 # Env (from the distro config's TEST_*, see distros/ubuntu/config.sh; defaults are Ubuntu's):
-#   SAL_USER, SAL_KERNEL, SAL_APT_HOST, SAL_INIT
+#   SAL_USER, SAL_KERNEL, SAL_APT_HOST, SAL_INIT, SAL_NO_MODULES
 set -uo pipefail
 BOOT=$1 WANT_HOST=$2 WANT_IID=$3 WANT_ROOT=$4 MIN_ROOT_MIB=$5 WANT_REGION=${6:-us-east-1} WANT_NTP=${7:-169.254.169.123}
 SAL_USER=${SAL_USER:-ubuntu} SAL_KERNEL=${SAL_KERNEL:--aws$} SAL_APT_HOST=${SAL_APT_HOST:-archive.ubuntu.com}
-SAL_INIT=${SAL_INIT:-cloud-init}
+SAL_INIT=${SAL_INIT:-cloud-init} SAL_NO_MODULES=${SAL_NO_MODULES:-}
 FAILS=0
 ok()   { echo "PASS $1: $2"; }
 bad()  { echo "FAIL $1: $2"; FAILS=$((FAILS + 1)); }
@@ -95,8 +95,12 @@ check ntp-server "$WANT_NTP" "$(timedatectl show-timesync -p ServerName --value 
 
 # Kernel modules load with all their dependencies (the image leaves out drivers for hardware EC2 doesn't
 # have, see doc/size.md). -a tries all of them; built-in ones succeed too.
-check modules ok "$(sudo -n modprobe -a ena nvme virtio_blk efa xfs btrfs overlay nf_tables ip_vs wireguard \
-  vxlan bridge bonding nfs nfsd cifs dm_crypt raid1 iscsi_tcp zram openvswitch sctp tls kvm vhost_net 2>&1 && echo ok)"
+mods=()
+for m in ena nvme virtio_blk efa xfs btrfs overlay nf_tables ip_vs wireguard \
+  vxlan bridge bonding nfs nfsd cifs dm_crypt raid1 iscsi_tcp zram openvswitch sctp tls kvm vhost_net; do
+  [[ " $SAL_NO_MODULES " == *" $m "* ]] || mods+=("$m")   # except those the distro's kernel is built without
+done
+check modules ok "$(sudo -n modprobe -a "${mods[@]}" 2>&1 && echo ok)"
 
 if [[ $BOOT == first ]]; then
   # A normal server can update its package index (sources, keyring, DNS, HTTP all work).

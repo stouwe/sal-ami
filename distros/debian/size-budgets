@@ -1,0 +1,6 @@
+# Size budget per image: the most the root filesystem may use, in MiB (tests/check-image.sh).
+# Each number is the measured size plus about 5% headroom, rounded to a multiple of 5; see
+# distros/ubuntu/size-budgets for when and how to change one.
+# release  arch   max-used-MiB
+trixie     amd64  310   # measured 291
+trixie     arm64  365   # estimated 345 (doc/debian.md); set from the first CI build

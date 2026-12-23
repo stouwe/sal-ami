@@ -13,6 +13,8 @@ See [doc/project_principles.md](doc/project_principles.md) for the design rules.
 
 ## Build + boot test (local)
 
+[images.json](images.json) lists the images CI builds: one distro, release and arch per entry.
+
 Host needs: `debootstrap qemu-system-x86 qemu-utils ovmf gdisk dosfstools e2fsprogs python3 openssh-client` and sudo.
 Read/write access to `/dev/kvm` makes the boot test fast; without it QEMU falls back to TCG.
 
@@ -55,8 +57,8 @@ powers off. Finally the test fails if any IMDS request was made without a token 
 was no kernel output on `ttyS0`.
 
 `tests/lint.sh` runs CI's `lint` job: shellcheck on every `*.sh` (settings in `.shellcheckrc`), actionlint on
-the workflow (a pinned container image), and syntax checks of `publish/iam/*.json` and every `*.py`. It needs
-`shellcheck` (CI has 0.9.0), `jq`, `python3` and `docker`.
+the workflow (a pinned container image), syntax checks of `publish/iam/*.json` and every `*.py`, and the
+`images.json` check. It needs `shellcheck` (CI has 0.9.0), `jq`, `python3` and `docker`.
 
 ## Publish (CI)
 

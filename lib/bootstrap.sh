@@ -6,9 +6,11 @@ bootstrap_base() {
   debootstrap --variant="$BOOTSTRAP_VARIANT" "${BOOTSTRAP_EXTRA[@]}" --arch="$ARCH" "$RELEASE" "$MNT" "$BUILD_MIRROR"
 
   mkdir -p "$MNT/etc/dpkg/dpkg.cfg.d"
-  cp "$DISTRO_DIR/dpkg-nodoc.conf" "$MNT/etc/dpkg/dpkg.cfg.d/01-nodoc"
-  cp "$DISTRO_DIR/dpkg-unused-data.conf" "$MNT/etc/dpkg/dpkg.cfg.d/02-unused-data"
-  cp "$DISTRO_DIR/dpkg-kernel-modules.conf" "$MNT/etc/dpkg/dpkg.cfg.d/03-kernel-modules"
+  local n=0 c
+  for c in nodoc unused-data kernel-modules; do   # dpkg-<name>.conf, those the distro has; the order matters to dpkg
+    n=$((n + 1))
+    if [[ -f "$DISTRO_DIR/dpkg-$c.conf" ]]; then cp "$DISTRO_DIR/dpkg-$c.conf" "$MNT/etc/dpkg/dpkg.cfg.d/0$n-$c"; fi
+  done
   bootstrap_apply_excludes
   distro_sources_list "$BUILD_MIRROR" > "$MNT/etc/apt/sources.list"   # finalize_cleanup switches to the live mirror
   rm -f "$MNT/etc/apt/sources.list.d/"*.sources   # noble+ ships deb822 sources; we use sources.list
