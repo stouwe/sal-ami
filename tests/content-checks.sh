@@ -3,6 +3,10 @@
 # Uses MNT (the root directory), TMP (a scratch directory), STATIC_BOOT (1: no initrd, no GRUB packages), ok and bad.
 # Run as root.
 
+# What an image has to have free on top of what upgrades took when measured (size-budgets, doc/upgrade-test.md).
+# shellcheck disable=SC2034  # read by check-image.sh and boot.sh
+UPGRADE_RESERVE_MIB=50
+
 # none <name> <description> <find args...>: no file under the root matches
 none() {
   local name=$1 what=$2; shift 2
@@ -11,10 +15,31 @@ none() {
   [[ -z "$hits" ]] && ok "$name" "no $what" || bad "$name" "$what found: $(echo $hits)"
 }
 
+# What bootstrap_upgrade_space (lib/bootstrap.sh) sets up, without which upgrades don't fit on 1 GiB. As apt and
+# systemd read it, so a later file that overrides a setting is noticed too.
+upgrade_settings_checks() {
+  local conf want f
+  echo "Dir \"$MNT\";" > "$TMP/apt.conf"
+  conf=$(APT_CONFIG=$TMP/apt.conf apt-config dump 2>&1 || true)
+  for want in 'Acquire::GzipIndexes "true"' 'Acquire::IndexTargets::deb::Packages::KeepCompressedAs "gz"' \
+              'Acquire::IndexTargets::deb::Translations::KeepCompressedAs "gz"' 'Dir::Cache::pkgcache ""' \
+              'Dir::Cache::srcpkgcache ""' 'APT::Keep-Downloaded-Packages "false"' \
+              'APT::Update::Pre-Invoke:: "apt-get clean 2>/dev/null || true"' 'APT::Get::AutomaticRemove::Kernels "true"'; do
+    grep -qxF "$want;" <<<"$conf" && ok apt-setting "$want" || bad apt-setting "not in effect: $want (etc/apt/apt.conf.d/60sal-ami)"
+  done
+  for f in etc/kernel/postinst.d/00-sal-ami-downloads etc/kernel/postrm.d/sal-ami-module-index; do
+    [[ -f "$MNT/$f" && -x "$MNT/$f" ]] && ok kernel-hook "$f" || bad kernel-hook "$f missing or not executable"
+  done
+  want=SystemKeepFree=800M
+  f=$(systemd-analyze --root="$MNT" cat-config systemd/journald.conf 2>&1 | grep '^SystemKeepFree=' | tail -n 1 || true)
+  [[ "$f" == "$want" ]] && ok journal-setting "$f" || bad journal-setting "got '$f', want '$want' (etc/systemd/journald.conf.d/60-sal-ami.conf)"
+}
+
 # content_checks <kernel version> <repo: has tests/module-deps.sh and distros/> <distro> <modules its kernel is built without>
 content_checks() {
   local kver=$1 repo=$2 distro=$3 no_modules=$4 moddir=$MNT/usr/lib/modules/$1
   local missing present dangling allow allow_file excepted m f s p t n link out
+  upgrade_settings_checks
   # Required: boot-critical drivers, a sample of what servers use, and what NVIDIA's driver links against. Each
   # must be built in or in depmod's index; modules-files checks that what the index names is really there.
   missing=

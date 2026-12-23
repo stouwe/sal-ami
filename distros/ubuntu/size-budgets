@@ -9,10 +9,10 @@
 # lowest free space seen in a series of three upgrades with a full journal and no reboot or autoremove in between
 # (doc/upgrade-test.md). The image must have that much free plus a reserve of 50 for heavier months, so either
 # column can be the limit; both leave the image about 5%. Change it to what the upgrade test reports, but only
-# from a run that tested three kernel upgrades. A ~ means estimated, not measured: the upgrade test fails if the
-# upgrades take more than that.
+# from a run that tested three kernel upgrades. That test warns when the upgrades take more, and fails when they take
+# more than this plus the reserve. A ~ means estimated, not measured: then it fails without the reserve.
 # release  arch   max-used  upgrade
 noble      amd64  335       465   # measured 317; lowest free 166
-noble      arm64  370       480   # measured 352; lowest free 117
+noble      arm64  370       488   # measured 352; lowest free 109
 resolute   amd64  370       486   # measured 352; lowest free 112
 resolute   arm64  405       489   # measured 383; lowest free 76

@@ -157,7 +157,8 @@ jobs:
 
   # Does an instance on a 1 GiB volume keep taking updates, kernels included (principle 1,
   # doc/upgrade-test.md)? Builds an image from twelve-week-old packages and upgrades it three times. No other
-  # job needs this one: a flaky mirror must not block a merge or a publish.
+  # job needs this one: a slow emulated test, a flaky mirror or a kernel that grew upstream must not hold back
+  # security updates. tests/check-image.sh, which publishing does need, checks the settings and the free space.
   upgrade-test:
     name: upgrade test ${{ matrix.image.distro }} ${{ matrix.image.release }} ${{ matrix.image.arch }}
     needs: plan

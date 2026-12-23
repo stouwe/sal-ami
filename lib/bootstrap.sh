@@ -167,10 +167,11 @@ APT::Update::Pre-Invoke { "apt-get clean 2>/dev/null || true"; };
 
 // Remove old kernels, as "apt full-upgrade" does and apt-get doesn't: 110 MiB each. Without this, every kernel
 // upgrade adds one until the disk is full. It removes only kernels that "apt-get autoremove" would: never the
-// running or the newest one, and two are always kept, so three are installed after an upgrade.
-// The cost: it applies to every apt-get command that changes packages. The first one after a reboot into a new
-// kernel also removes the oldest kernel, even "apt-get upgrade", which otherwise never removes anything. And
-// because of that removal "apt-get install <package>" asks for confirmation: scripts need -y.
+// running or the newest one, and two are always kept. So there can be three right after an upgrade.
+// The cost: it applies to every apt-get command that changes packages. The next one after such an upgrade, with or
+// without a reboot in between, brings it down to two, even "apt-get upgrade", which otherwise never removes
+// anything. And because of that removal "apt-get install <package>" asks for confirmation (scripts need -y), and
+// fails with --no-remove.
 APT::Get::AutomaticRemove::Kernels "true";
 EOT
 

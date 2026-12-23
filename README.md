@@ -65,8 +65,8 @@ Launch it on a 1 GiB volume:
 
 - Log in as `ubuntu`, or `admin` on Debian.
 - The root filesystem grows to the volume on first boot.
-- Kernel upgrades fit on 1 GiB, one after another: [tested for every image](doc/upgrade-test.md). For that, `apt-get` removes
-  old kernels by itself. There is no room to count on for your own data: if you store any, take 2 GiB or more.
+- Kernel upgrades fit on 1 GiB, one after another: [measured for every image](doc/upgrade-test.md), and repeated in CI, but
+  a failure there doesn't stop a release. To make room, `apt-get` removes old kernels by itself. There is no room to count on for your own data: if you store any, take 2 GiB or more.
 - Security updates are not installed automatically. The images are rebuilt every week.
 - UEFI only: Nitro instance types that support UEFI, so not t2 or m4.
 

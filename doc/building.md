@@ -31,6 +31,7 @@ the snapshot (or `null`), every installed package version and the version of the
 - all-zero blocks: that none is in use, so that the upload can leave them out. If it can't prove that, it warns and
   every block is uploaded ([more](pipeline.md#publish-ci));
 - size budget: root used <= the image's line in `distros/<distro>/size-budgets` (`MAX_USED_MIB` overrides it);
+- the apt, journal and kernel hook settings that keep upgrades within 1 GiB, as apt and systemd read them;
 - free space for repeated kernel upgrades: what they took at their peak when measured, from the same line, plus 50 MiB
   (`MIN_FREE_MIB` overrides the sum; [why](upgrade-test.md#the-static-check)).
 
@@ -69,7 +70,7 @@ host's disk is full.
 `UPGRADE=1 tests/boot.sh` does the same on a 1 GiB disk with 512 MiB of memory, and upgrades all packages between the two
 boots, new kernels included. It fails if free space drops below 50 MiB, or if the upgraded system doesn't boot its
 newest kernel and pass the checks again. CI's `upgrade-test` job does that for every image, with one built from old
-packages (`SNAPSHOT`) and three upgrades in a row. [upgrade-test.md](upgrade-test.md) has the results, the commands to run it
+packages (`SNAPSHOT`) and three upgrades in a row; publishing doesn't wait for it. [upgrade-test.md](upgrade-test.md) has the results, the commands to run it
 locally, and its limits.
 
 `OUT_DIR=<dir>` makes `build.sh`, `check-image.sh` and `boot.sh` use another directory than

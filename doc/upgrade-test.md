@@ -4,9 +4,13 @@
 `apt-get dist-upgrade` can install one kernel upgrade after another, without `clean` or `autoremove`, whether or not
 they reboot in between.
 
-**Tested**: three kernel upgrades in a row with a full journal, in QEMU (2026-12-23), for every image except
-[ubuntu-nano](nano.md) on arm64, which has only been estimated. CI repeats that for all ten images on every run that
-builds them.
+**Tested**: three kernel upgrades in a row with a full journal, in QEMU, for all ten images (2026-12-23). CI repeats
+that on every run that builds them, with as many new kernels as came out in the 12 weeks it covers; it warns when that
+is fewer than three.
+
+**It does not hold back a release.** A slow emulated test, an unreachable mirror or a kernel that grew upstream must not
+stop the weekly security updates. So an image can become latest while its upgrade test fails: see
+[When it fails on main](#when-it-fails-on-main). What does stop a release is [the static check](#the-static-check).
 
 **What it costs**:
 - `apt` commands that read the package lists take 2.5 to 4 times as long (4 to 6 seconds instead of 1 to 2 for a
@@ -14,6 +18,8 @@ builds them.
 - `apt-get` doesn't keep downloaded packages, and an `apt-get update` deletes any that are left.
 - `apt-get` removes old kernels by itself, **also in commands that have nothing to do with kernels**: see
   [Removal of old kernels](#removal-of-old-kernels).
+- `apt-cache --no-generate` fails, because there is no cache file. bash-completion uses it to complete package names, so
+  that finds none.
 - The journal of a 1 GiB volume holds 16 to 24 MiB instead of up to 97.
 
 **The limit**: it holds for the image as shipped. **On a 1 GiB volume there is no room to count on for data of your
@@ -29,16 +35,16 @@ memory, a journal filled to its limit first. The images are built from packages 
 
 | Image | 1st | 2nd | 3rd | Free after the 3rd | After autoremove | Lowest, worst month |
 |---|---|---|---|---|---|---|
-| noble amd64 | 276 | 176 | 175 | 357 | 475 | 131 |
-| noble arm64 | 228 | 127 | 117 | 317 | 435 | 73 |
+| noble amd64 | 268 | 168 | 167 | 349 | 471 | 131 |
+| noble arm64 | 220 | 119 | 109 | 309 | 433 | 73 |
 | resolute amd64 | 225 | 161 | 112 | 311 | 442 | 62 |
 | resolute arm64 | 185 | 124 | **76** | 280 | 407 | **26** |
 | trixie amd64 | 525 | 428 | 436 | 491 | 558 | 371 |
 | trixie arm64 | 459 | 360 | 362 | 417 | 494 | 303 |
-| nano noble amd64 | 430 | 340 | 327 | 507 | 614 | 283 |
-| nano noble arm64 | not yet | | | | | |
+| nano noble amd64 | 430 | 340 | 327 | 507 | 614 | 291 |
+| nano noble arm64 | 385 | 294 | 277 | 469 | 575 | 241 |
 | nano resolute amd64 | 405 | 328 | 281 | 487 | 600 | 231 |
-| nano resolute arm64 | not yet | | | | | |
+| nano resolute arm64 | 369 | 295 | 250 | 460 | 569 | 200 |
 
 With a reboot after each upgrade (amd64 only, run locally):
 
@@ -61,20 +67,25 @@ kernel; `apt-get clean` and `dpkg --configure -a` repaired it.
 | With the settings below | 2 | 3 | 3 |
 | Without `AutomaticRemove::Kernels` (noble) | 2 | 3 | 4 |
 
-From the second upgrade on it stays at three: apt removes the oldest kernel that isn't running before it unpacks
-the new one, and always keeps the running one, the newest one and at least two. `autoremove` would bring it to
-two. So from then on only the size of the month's updates changes the lowest point, not the number of upgrades.
+That is right after an upgrade, with nothing else installed in between. From the second one on it stays at three: apt
+removes the oldest kernel that isn't running before it unpacks the new one, and always keeps the running one, the newest
+one and at least two. Any other `apt-get` command that changes packages, or `autoremove`, brings it to two. So from
+then on only the size of the month's updates changes the lowest point, not the number of upgrades.
 
 ### Margin
 
 The third upgrade is the largest: a month of updates plus a kernel. About 25 to 28 MiB of its download is other
 packages. If all of them were updated at once, that would be 61 (noble), 70 (resolute) and 74 MiB (trixie), so
 the worst month takes 36, 42 and 49 MiB more. nano has fewer packages, so Ubuntu's numbers are an upper bound for it.
-The journal can take 8 MiB more than in that table's runs (17 or 25 MiB, see below). The last column is the lowest value minus both: computed, not measured. Root, and so dpkg,
-has 10 MiB beyond what `df` shows.
+The journal took 25 MiB, its maximum here, in the noble runs of both flavours, and 17 in the others, where it can take 8
+more. The last column is the lowest value minus both: computed, not measured. Root, and so dpkg, has 10 MiB beyond
+what `df` shows.
 
-`tests/check-image.sh` keeps a reserve of 50 MiB free on top of the measured peak, so an Ubuntu
-image that just passes still fits the worst month.
+`tests/check-image.sh` keeps a reserve of 50 MiB free on top of the measured peak. For an image that just passes, that is
+about what the worst month takes: 14 MiB are left on noble, 0 on resolute, and on trixie it is 7 short, which root's extra
+10 just cover. So the reserve is no margin beyond that month. The images as built now have more free than that: the last
+column of the table. This test fails below 50 MiB free, so on resolute arm64 it would fail in such a month although the
+upgrade still fits. That is the moment to look for more room.
 
 resolute arm64 is the tight one. What could still be saved there was not worth its price:
 
@@ -117,8 +128,8 @@ unpacked, before its initrd is built.
 
 **The journal** may grow to 10% of the volume by default, 97 MiB. `SystemKeepFree=800M` makes it rotate at journald's minimum
 of 16 on 1 GiB, where less than that is always free: 751 MiB at most, on nano. (With 700M, nano's journal grew to 49 MiB.)
-Measured by writing 146 MiB to it, all of which arrived: 17 or 25 MiB on disk with the setting (files are 8 MiB, and the newest comes on top), 94 without. On a 4 GiB volume it
-grew to 229. Good to know when testing this:
+Measured by writing 146 MiB to it, all of which arrived: 17 or 25 MiB on disk with the setting (files are 8 MiB, and the
+newest comes on top), 94 without. On a 4 GiB volume it grew to 229. Good to know when testing this:
 
 - journald drops most of a flood (10,000 lines per 30 seconds and service here, more with more free space). Only
   `RateLimitIntervalSec=0` for journald turns that off, not `LogRateLimitIntervalSec=0` for the service.
@@ -150,7 +161,8 @@ and caches on disk:
 
 `APT::Get::AutomaticRemove::Kernels "true"` in `/etc/apt/apt.conf.d/60sal-ami` is what removes them. It never removes the
 running or the newest one, and never a kernel installed by hand. But it applies to every `apt-get` command that
-changes packages, not only to upgrades. After a reboot into a new kernel, the first one also removes the oldest:
+changes packages, not only to upgrades. When an upgrade leaves three kernels, the next such command removes one. No reboot
+is needed for that: of 1013 (running), 1014 and 1018 it removes 1014. After a reboot into the newest it is the oldest.
 
     # apt-get install tree
     The following packages will be REMOVED:
@@ -161,12 +173,19 @@ changes packages, not only to upgrades. After a reboot into a new kernel, the fi
 
 - Without that removal `apt-get install tree` would not have asked. **Scripts need `-y`**; without a terminal the
   command aborts.
+- With `--no-remove` it fails: `E: Packages need to be removed but remove is disabled.` Run `apt-get autoremove` first,
+  or add `-o APT::Get::AutomaticRemove::Kernels=false`.
 - `apt-get upgrade`, which otherwise never removes a package, does it too.
-- After that only one older kernel is left to go back to.
+- After that two kernels are left: the running one and the newest, or if those are the same, one older one to go back to.
 
 On a volume with room for it (110 MiB each on Ubuntu, 55 on Debian), to have
 
-- one specific kernel stay: `sudo apt-mark manual linux-image-<version>`;
+- one specific kernel stay, mark all its packages, not only the image (on Ubuntu 26.04, `linux-main-modules-zfs-<version>`
+  is removed otherwise). For the running one:
+
+      sudo apt-mark manual $(dpkg-query -Wf '${Package}\n' "linux-*-$(uname -r)")
+
+  It also names packages you don't have, and says so; that is harmless. Undo it with `apt-mark auto`;
 - all of them stay: put `APT::Get::AutomaticRemove::Kernels "false";` in a file that sorts later, such as
   `/etc/apt/apt.conf.d/90local`. `apt-get autoremove` then still removes them when you run it.
 
@@ -178,12 +197,32 @@ To get apt's defaults back on a larger volume, delete `/etc/apt/apt.conf.d/60sal
 `tests/check-image.sh` used to demand 300 MiB free "for apt upgrade". The images had twice that and still failed,
 so the number said nothing. It now demands what the measured series took at its peak (489 on resolute arm64)
 plus a reserve of 50, per image, in the `size-budgets` files. That stops an image from growing into the space
-upgrades need, also when someone raises its size budget.
+upgrades need, also when someone raises its size budget. It also checks the settings of
+[What makes room](#what-makes-room), as apt and systemd read them, and that the kernel hooks are there.
 
 It can't see that an upgrade itself got heavier, or that an estimate was wrong. This test does: it computes what
-the upgrades took at their peak and prints it next to the number in `size-budgets`. When it is more, it prints a note:
-the reserve is there for heavier months. When free space drops below 50 MiB, it fails. A number with a `~`
+the upgrades took at their peak and prints it next to the number in `size-budgets`. When it is more, it warns; when it is
+more than that plus the reserve, or free space drops below 50 MiB, it fails. A number with a `~`
 there is an estimate, for a new image; the test fails if the upgrades take more.
+
+## When it fails on main
+
+The image of that run may be latest already. Look at the job's summary and log:
+
+- `COULD NOT RUN`, or a download that failed: says nothing about the image. Run the job again.
+- `the upgrades took ... more than` or `down to ... MiB`: upgrades got heavier. New instances still boot and work, and
+  existing ones get the same packages whatever image they came from. If the upgrades still fitted, find out what grew,
+  and make room or raise the number in `size-budgets`. If they didn't, 1 GiB instances fail in an upgrade: tell their
+  users to grow the volume first.
+- The upgraded system doesn't boot, or fails its checks: treat it as urgent. It concerns every running instance that
+  upgrades, not only the new image.
+
+Going back to an older image doesn't help against the last two: they come from the packages in the mirror. It does when a
+change in this repository caused the failure. Revert that, and the next run on `main` replaces latest. Until then, point
+the SSM parameter at the image before it (the newest three are kept):
+
+    aws ssm put-parameter --name /sal-ami/<distro>/<release>/<arch>/latest --type String \
+      --data-type aws:ec2:image --overwrite --value <ami id>
 
 ## What it does
 
@@ -210,7 +249,7 @@ fill the gap: that would measure an upgrade no user gets.
 ## Running it
 
 In CI it is the `upgrade-test` job, one leg per image: built from packages of 84 days ago, upgraded to 56 and 28 days
-ago and then to today. No other job waits for it. The same locally:
+ago and then to today. The same locally:
 
     ago() { date -u -d "$1 days ago" +%Y%m%dT000000Z; }
     export OUT_DIR=$PWD/out/upgrade-test
@@ -219,11 +258,13 @@ ago and then to today. No other job waits for it. The same locally:
 
 `OUT_DIR` keeps the normal build in `out/<distro>-<release>-<arch>` intact. Expect about 4 minutes for the build and
 5 for the upgrades, and 2 GB of disk space in `OUT_DIR`. `UPGRADE_SUMMARY=<file>` appends the result as a Markdown
-table. `DISK_SIZE=4G` shows whether a failure is about space. Without `UPGRADE_REBOOT=last` it reboots and checks
+table. `DISK_SIZE=4G` shows whether a failure is about space; the peak isn't compared with `size-budgets` then, because the
+journal takes more on a larger volume (150 MiB in that test). Without `UPGRADE_REBOOT=last` it reboots and checks
 after every upgrade; run that too after changing any of this.
 
 To change a number in the `upgrade` column of `size-budgets`, take the one after "Taken from the image's free space at the
-lowest point" from a run that tested three kernels. arm64 numbers come from the log of its CI job.
+lowest point" from a run that tested three kernels. Take the highest you have seen: the journal alone makes 8 MiB
+difference between runs. arm64 numbers come from the log of its CI job.
 
 Exit status 0 is passed and 1 failed. 2 means the test **could not run**, which says nothing about the image: a mirror
 or snapshot service that couldn't be reached, or no space left on the host.
@@ -231,7 +272,7 @@ or snapshot service that couldn't be reached, or no space left on the host.
 ## Limits
 
 - QEMU, not EC2.
-- CI's arm64 runners have no KVM. The test takes 30 minutes (trixie) to 65 (resolute) there and takes fewer samples of
+- CI's arm64 runners have no KVM. The test takes 25 minutes (trixie, nano noble) to an hour (resolute) there and takes fewer samples of
   the free space.
 - The result depends on what is pending that day. A mirror that changes or fails during the run can fail it.
 - Very short dips in free space can fall between two samples.
@@ -239,6 +280,8 @@ or snapshot service that couldn't be reached, or no space left on the host.
   `reboot: machine restart` and one CPU stays busy. Seen on one machine, with OVMF 2025.11 and KVM, in 4 of about 35
   reboots after an upgrade, in bursts, and in none of 56 reboots without one. Two hung guests were examined. One
   looped in OVMF's PCI host bridge driver over a memory window at an impossible address (0x9fe24a9800000000), the
-  other waited for the other CPUs. Why is not known. `tests/boot.sh` recognises it after 2 minutes, says so, and
-  starts QEMU again on the same disk, so the upgraded system still has to boot. On arm64 it can't be told from a
-  broken boot loader, and fails.
+  other waited for the other CPUs. Why is not known. With `UPGRADE=1`, `tests/boot.sh` recognises it after 2 minutes,
+  warns, and starts QEMU again on the same disk, so the upgraded system still has to boot. A kernel that can't reset the
+  machine looks the same, so take that warning seriously if it comes back. The normal boot test, which publishing waits
+  for, has no such second chance and fails. So does this test on arm64, where a hang can't be told from a broken boot
+  loader.

@@ -53,6 +53,8 @@ if [[ -n $UPGRADE ]]; then
   # shellcheck disable=SC2206  # a list of timestamps
   UPGRADE_TO=(${UPGRADE_VIA:-} live)
   # What tests/check-image.sh reserves for upgrades; compared with what they take, at the end.
+  # shellcheck source=tests/content-checks.sh
+  source "$ROOT_DIR/tests/content-checks.sh"   # for UPGRADE_RESERVE_MIB
   UPGRADE_BUDGET=$(awk -v r="$RELEASE" -v a="$ARCH" '$1 == r && $2 == a {print $4}' "$ROOT_DIR/distros/$DISTRO/size-budgets")
   [[ $UPGRADE_BUDGET =~ ^~?[0-9]+$ ]] || { echo "no single number <upgrade-MiB> for $RELEASE $ARCH in distros/$DISTRO/size-budgets" >&2; exit 1; }
 fi
@@ -147,6 +149,9 @@ fail() {
   echo "--- serial log tail ---" >&2; tail -n 60 "$WORK/serial.log" >&2 2>/dev/null || true
   exit 1
 }
+
+# warn <text>: the test goes on, but somebody should look at this. Shown on the run's page in CI.
+warn() { echo "${GITHUB_ACTIONS:+::warning title=Boot test $DISTRO $RELEASE $ARCH::}NOTE: $*"; }
 
 # cannot_run <reason>: the test says nothing about the image
 cannot_run() {
@@ -244,10 +249,11 @@ gssh() { local t=$1; shift; timeout "$t" ssh "${SSH_OPTS[@]}" "$TEST_USER@127.0.
 
 # firmware_hung: the guest shut down for a reboot, and nothing has started since. It happens in OVMF, before anything
 # of the image runs (doc/upgrade-test.md, Limits). amd64 only (no firmware.log): there the firmware writes to the
-# serial log too, before it starts the boot loader. So a broken boot loader does not look like this.
+# serial log too, before it starts the boot loader. So a broken boot loader does not look like this. A kernel that can't
+# reset the machine does. So only the upgrade test starts again: the normal boot test, which publishing waits for, fails.
 firmware_hung() { [[ ! -e "$WORK/firmware.log" && $(grep -a . "$WORK/serial.log" | tail -n 1) == *"reboot: "* ]]; }
 
-# wait_boot <previous boot id or ""> -> prints the new boot id. Exit status 3: firmware_hung for 2 minutes.
+# wait_boot <previous boot id or ""> -> prints the new boot id. Exit status 3: firmware_hung for 2 minutes (UPGRADE only).
 wait_boot() {
   local id start=$SECONDS
   while (( SECONDS - start < TIMEOUT )); do
@@ -256,7 +262,7 @@ wait_boot() {
       echo "$id"; return 0
     fi
     grep -q 'REMOTE HOST IDENTIFICATION HAS CHANGED' "$WORK/ssh.err" && fail "SSH host key changed across reboot"
-    if [[ -n $1 ]] && (( SECONDS - start >= 120 )) && firmware_hung; then return 3; fi
+    if [[ -n $UPGRADE && -n $1 ]] && (( SECONDS - start >= 120 )) && firmware_hung; then return 3; fi
     sleep 2
   done
   fail "no SSH login within ${TIMEOUT}s (last error: $(tail -1 "$WORK/ssh.err"))"
@@ -282,6 +288,7 @@ guest_upgrade() {  # guest_upgrade <step> <args...>
 
 # check_upgrade_budget: compare what the upgrades took at their peak with the "upgrade" column of size-budgets, on
 # which tests/check-image.sh relies. An estimate (~) that is too low fails; a measured value has the reserve.
+# On a larger disk than the images' 1 GiB the journal takes more, so the numbers can't be compared.
 check_upgrade_budget() {
   local total used low peak need=$UPGRADE_BUDGET
   total=$(gssh 60 df -m --output=used,avail / | awk 'NR == 2 {print $1 + $2}')
@@ -290,9 +297,11 @@ check_upgrade_budget() {
   peak=$((total - used - low))
   [[ -n $total && -n $used && -n $low ]] || fail "could not compute what the upgrades took (total '$total', used '$used', lowest '$low')"
   echo "RESULT peak=$peak MiB, size-budgets says $need" | tee -a "$WORK/upgrade.log"   # the summary says if that counts
+  if [[ $total -gt 1100 ]]; then echo "NOTE: not compared, size-budgets is for a 1 GiB disk"; return 0; fi
   [[ $peak -gt ${need#\~} ]] || return 0
   [[ $need != \~* ]] || fail "the upgrades took $peak MiB at their peak, more than the estimate $need in distros/$DISTRO/size-budgets: set it to a measured value"
-  echo "NOTE: more than size-budgets says; the reserve covers it up to 50 MiB. Measure the full series (doc/upgrade-test.md)."
+  [[ $peak -le $((need + UPGRADE_RESERVE_MIB)) ]] || fail "the upgrades took $peak MiB at their peak, more than the $need in distros/$DISTRO/size-budgets plus the reserve of $UPGRADE_RESERVE_MIB (doc/upgrade-test.md)"
+  warn "The upgrades took $peak MiB at their peak, more than the $need in distros/$DISTRO/size-budgets. The reserve of $UPGRADE_RESERVE_MIB still covers it. Measure the full series and update the number (doc/upgrade-test.md)."
 }
 
 T0=$SECONDS
@@ -308,7 +317,7 @@ reboot_and_check() {
   gssh 30 sudo -n systemctl reboot || true
   BOOT2=$(wait_boot "$previous") || rc=$?
   if [[ $rc -eq 3 ]]; then
-    echo "NOTE: QEMU's firmware hung in the reboot. Starting QEMU again on the same disk (doc/upgrade-test.md, Limits)."
+    warn "Nothing started after the guest shut down for a reboot: QEMU's firmware hung, or this kernel can't reset the machine. Starting QEMU again on the same disk (doc/upgrade-test.md, Limits)."
     kill "$QPID"; wait "$QPID" || true
     cat "$WORK/serial.log" >> "$WORK/serial.log.hung"
     start_qemu

@@ -14,8 +14,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMG="${OUT_DIR:-$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH}/image.raw"
 MAX_USED_MIB=${MAX_USED_MIB:-}            # empty: the image's line in $BUDGETS
 BUDGETS=distros/$DISTRO/size-budgets
-MIN_FREE_MIB=${MIN_FREE_MIB:-}            # empty: what upgrades need according to $BUDGETS, plus this reserve
-UPGRADE_RESERVE_MIB=50
+MIN_FREE_MIB=${MIN_FREE_MIB:-}            # empty: what upgrades need according to $BUDGETS, plus UPGRADE_RESERVE_MIB
 [[ -f "$IMG" ]] || { echo "missing $IMG; run build.sh first" >&2; exit 1; }
 DISTRO_DIR=$ROOT_DIR/distros/$DISTRO       # as in build.sh: a config may point it at the distro it builds on
 # Sets TEST_*: what this distro's image is expected to look like.

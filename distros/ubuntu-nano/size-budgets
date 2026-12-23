@@ -1,8 +1,7 @@
 # Size budget per image, in MiB of the root filesystem: the most it may use, and what repeated kernel upgrades take at
 # their peak. See distros/ubuntu/size-budgets for how the numbers are chosen and when to change them.
-# ~: estimated. Replace it with the measured number from the log of CI's upgrade test ("RESULT peak=").
 # release  arch   max-used  upgrade
-noble      amd64  205       425    # measured 197; lowest free 327
-noble      arm64  240       ~460   # measured 228
-resolute   amd64  225       455    # measured 213; lowest free 281
-resolute   arm64  255       ~490   # measured 240
+noble      amd64  205       425   # measured 197; lowest free 327
+noble      arm64  240       443   # measured 228; lowest free 277
+resolute   amd64  225       455   # measured 213; lowest free 281
+resolute   arm64  255       458   # measured 240; lowest free 250

@@ -122,7 +122,7 @@ another one before you reboot. A kernel you build yourself needs its configurati
 
 The root filesystem can't be moved to LVM, RAID, LUKS, or a type that is a module (xfs, btrfs).
 
-Upgrades fit on a 1 GiB volume, one after another ([tested](upgrade-test.md)). As on the standard image, `apt-get`
+Upgrades fit on a 1 GiB volume, one after another ([measured](upgrade-test.md)). As on the standard image, `apt-get`
 [removes old kernels by itself](upgrade-test.md#removal-of-old-kernels), and always leaves the newest and one older one, so
 the second entry has something to boot.
 
