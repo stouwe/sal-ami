@@ -8,7 +8,7 @@
 #
 # Needs only bash, coreutils and what the image has anyway: no curl, no Python.
 #
-# "New instance" means that the instance id differs from the one in $STATE/instance-id. That file is
+# "New instance" means that the instance id differs from the one in $STATE/instance. That file is
 # written last, and only if every step worked. After a failure sshd still starts, the unit is left
 # failed, and the next boot does all of it again.
 set -uo pipefail
@@ -19,7 +19,11 @@ ROOT=${SAL_INIT_ROOT:-}
 LOGIN_USER=${SAL_INIT_USER:-ubuntu}
 IMDS_HOST=${SAL_INIT_IMDS_HOST:-169.254.169.254}
 IMDS_PORT=${SAL_INIT_IMDS_PORT:-80}
-IMDS_BUDGET=${SAL_INIT_IMDS_BUDGET:-60}   # seconds one boot may spend on metadata, all requests together
+# Seconds one boot waits for the metadata service, all requests together. A new instance is useless without its
+# keys, so it waits long. One that is set up only needs to learn whether it is a copy: the answer normally
+# comes within a second or two of networkd starting, so 10 s leaves room for slow DHCP and one timed-out request.
+IMDS_BUDGET=${SAL_INIT_IMDS_BUDGET:-60}
+IMDS_BUDGET_KNOWN=${SAL_INIT_IMDS_BUDGET_KNOWN:-10}
 REQUEST_TIMEOUT=5                         # seconds for one request, connecting included
 
 STATE=$ROOT/var/lib/sal-init              # survives reboots; root only, user-data may hold secrets
@@ -83,7 +87,7 @@ request() {
     # No connection (the network is still coming up), throttling or a server error.
     sleep "${delays[try]:-2}"; try=$((try + 1))
   done
-  warn "no usable answer from the metadata service for $2 within ${IMDS_BUDGET}s (last status: ${status:-none})"
+  warn "no usable answer from the metadata service for $2 in time (last status: ${status:-none})"
   return 1
 }
 
@@ -173,15 +177,21 @@ fetch_user_data() {
 # --- Commands ------------------------------------------------------------------------------------
 
 boot() {
-  local iid region az failed=0
+  local iid region az failed=0 known='' budget=$IMDS_BUDGET
   mkdir -p "$RUN"; install -d -m 700 "$STATE" || return 1
   WORK=$(mktemp -d -p "$RUN") || return 1
   trap 'rm -rf "$WORK"' EXIT
-  DEADLINE=$(($(now) + IMDS_BUDGET))
+  [[ -s $STATE/instance ]] && { known=1; budget=$IMDS_BUDGET_KNOWN; }
+  DEADLINE=$(($(now) + budget))
 
   # Without an instance id there is no telling whether this is a new instance. Keep what is there, and
-  # let sshd start.
+  # let sshd start. If the instance was set up before, assume that it is still the same one.
   if ! request PUT api/token "$WORK/token" || ! TOKEN=$(<"$WORK/token") || ! iid=$(metadata instance-id); then
+    if [[ -n $known ]]; then
+      warn "continuing as the instance recorded earlier: $(xargs < "$STATE/instance")"
+      install -m 644 "$STATE/instance" "$RUN/state" && missing_host_keys
+      return
+    fi
     warn "continuing without instance metadata; a new instance will be set up on the next boot"
     missing_host_keys
     return 1
@@ -189,15 +199,16 @@ boot() {
   region=$(metadata placement/region) || failed=1
   az=$(metadata placement/availability-zone) || failed=1
   printf '%s=%s\n' INSTANCE_ID "$iid" REGION "$region" AVAILABILITY_ZONE "$az" > "$WORK/state"
-  chmod 644 "$WORK/state"; mv "$WORK/state" "$RUN/state"
+  install -m 644 "$WORK/state" "$RUN/state"
 
-  if [[ -f $STATE/instance-id && $(<"$STATE/instance-id") == "$iid" ]]; then
+  if [[ -n $known ]] && grep -qxF "INSTANCE_ID=$iid" "$STATE/instance"; then
     log "instance $iid, already set up"
     missing_host_keys || failed=1
     return $failed
   fi
 
   log "new instance $iid"
+  DEADLINE=$(($(now) + IMDS_BUDGET))   # a copy started with the short budget, and host keys take time
   set_hostname       || { warn "could not set the hostname"; failed=1; }
   new_host_keys      || { warn "could not generate SSH host keys"; failed=1; }
   install_login_keys || { warn "could not install the SSH login key"; failed=1; }
@@ -210,7 +221,7 @@ boot() {
   # stores the script again. `sync` so that the record never outlives the files it vouches for.
   [[ ! -f $STATE/user-data.new ]] || mv "$STATE/user-data.new" "$STATE/user-data.pending" || return 1
   sync
-  echo "$iid" > "$STATE/instance-id.new" && mv "$STATE/instance-id.new" "$STATE/instance-id"
+  cp "$WORK/state" "$STATE/instance.new" && mv "$STATE/instance.new" "$STATE/instance"
 }
 
 # At most once: the script stops being pending before it starts, also if it then fails or reboots.

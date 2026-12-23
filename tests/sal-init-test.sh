@@ -39,7 +39,7 @@ agent() {  # agent <command>: sets RC and SECS
   local start=$SECONDS
   RC=0
   SAL_INIT_ROOT=$R SAL_INIT_USER=tester SAL_INIT_IMDS_HOST=127.0.0.1 SAL_INIT_IMDS_PORT=$PORT \
-    SAL_INIT_IMDS_BUDGET=2 "$AGENT" "$@" > "$LOG" 2>&1 || RC=$?
+    SAL_INIT_IMDS_BUDGET=${BUDGET:-10} SAL_INIT_IMDS_BUDGET_KNOWN=2 "$AGENT" "$@" > "$LOG" 2>&1 || RC=$?
   SECS=$((SECONDS - start))
 }
 host_key() { cat "$R/etc/ssh/ssh_host_ed25519_key.pub"; }
@@ -63,7 +63,7 @@ check "modes and owner" "700 $(id -u) 600 $(id -u)" \
 check "hostname (short)" ip-10-0-0-1 "$(cat "$R/etc/hostname")"
 check "host keys replaced" yes "$(grep -q '^ssh-ed25519 ' "$R/etc/ssh/ssh_host_ed25519_key.pub" && echo yes)"
 check "state file" "INSTANCE_ID=$IID REGION=us-east-1 AVAILABILITY_ZONE=us-east-1a" "$(xargs < "$R/run/sal-init/state")"
-check "instance id recorded" "$IID" "$(cat "$R/var/lib/sal-init/instance-id")"
+check "instance recorded" same "$(cmp "$R/run/sal-init/state" "$R/var/lib/sal-init/instance" && echo same)"
 check "user-data stored byte for byte" same \
   "$(cmp "$WORK/script/user-data" "$R/var/lib/sal-init/user-data.pending" && echo same)"
 check "user-data is private" "700 700" "$(stat -c %a "$R/var/lib/sal-init" "$R/var/lib/sal-init/user-data.pending" | xargs)"
@@ -80,7 +80,7 @@ check "hostname unchanged" mine "$(cat "$R/etc/hostname")"
 check "no user-data pending" no "$([[ -e $R/var/lib/sal-init/user-data.pending ]] && echo yes || echo no)"
 
 echo "--- AMI made from another instance ---"
-echo i-other > "$R/var/lib/sal-init/instance-id"; agent boot
+echo INSTANCE_ID=i-other > "$R/var/lib/sal-init/instance"; agent boot
 check "host keys regenerated" changed "$([[ "$(host_key)" != "$before" ]] && echo changed)"
 check "key not added twice" 2 "$(wc -l < "$R/home/tester/.ssh/authorized_keys")"
 check "user-data pending again" yes "$([[ -e $R/var/lib/sal-init/user-data.pending ]] && echo yes)"
@@ -117,13 +117,24 @@ for path, s in zip(sys.argv[1:], (closed, silent)):
 time.sleep(60)
 PY
 for kind in closed silent; do
-  new_case "$kind-root"; PORT=$(port_of "$WORK/$kind"); agent boot
+  new_case "$kind-root"; PORT=$(port_of "$WORK/$kind"); BUDGET=2 agent boot
   check "$kind: agent fails" 1 "$RC"
   check "$kind: within the budget" yes "$([[ $SECS -le 5 ]] && echo yes || echo "${SECS}s")"
   check "$kind: sshd still gets host keys" yes "$([[ -s $R/etc/ssh/ssh_host_ed25519_key ]] && echo yes)"
-  check "$kind: instance not recorded" no "$([[ -e $R/var/lib/sal-init/instance-id ]] && echo yes || echo no)"
+  check "$kind: instance not recorded" no "$([[ -e $R/var/lib/sal-init/instance ]] && echo yes || echo no)"
   logged "$kind: warns" "continuing without instance metadata"
 done
+
+echo "--- metadata service gone after the instance was set up ---"
+new_case known; imds known; agent boot
+check "set up" 0 "$RC"
+before=$(host_key); rm -r "$R/run"; PORT=$(port_of "$WORK/closed")
+BUDGET=30 agent boot
+check "agent succeeds" 0 "$RC"
+check "uses the short budget" yes "$([[ $SECS -le 5 ]] && echo yes || echo "${SECS}s")"
+check "state file from the record" "INSTANCE_ID=$IID REGION=us-east-1 AVAILABILITY_ZONE=us-east-1a" "$(xargs < "$R/run/sal-init/state")"
+check "host keys unchanged" "$before" "$(host_key)"
+logged "warns" "continuing as the instance recorded earlier: INSTANCE_ID=$IID"
 
 [[ $FAILS -eq 0 ]] && echo "SAL-INIT TESTS PASSED" || echo "SAL-INIT TESTS FAILED: $FAILS"
 exit $((FAILS > 0))
