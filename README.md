@@ -4,7 +4,7 @@
 
 **sal** stands for **S**ize-**A**ware **L**inux. sal-ami builds minimal-size AMIs for popular Linux distros, starting with Ubuntu and Debian ([doc/debian.md](doc/debian.md)).
 
-The goal is the smallest image that is still a normal server: a 1 GiB root volume (the EBS minimum) with enough free space left to keep installing updates, new kernels included ([doc/upgrade-test.md](doc/upgrade-test.md)). Image size is measured, budgeted and enforced in CI, so it cannot creep up unnoticed.
+The goal is the smallest image that is still a normal server: a 1 GiB root volume (the EBS minimum) with enough free space left to keep installing updates, new kernels included, but not for data of your own ([doc/upgrade-test.md](doc/upgrade-test.md)). Image size is measured, budgeted and enforced in CI, so it cannot creep up unnoticed.
 
 Images are built to a raw disk image with a plain root shell script (no Packer, no AWS credentials, runs locally). They are published to EC2 only after they have booted and passed smoke tests on a real instance.
 
@@ -57,6 +57,9 @@ IMDSv2 (token-required) metadata service on 169.254.169.254. The guest boots fro
 The guest then reboots, must come back with the same SSH host keys and pass the checks again, and
 powers off. Finally the test fails if any IMDS request was made without a token (IMDSv1) or if there
 was no kernel output on `ttyS0`.
+
+`UPGRADE=1 tests/boot.sh` upgrades the guest on a 1 GiB disk instead, kernels included, and checks that it still boots and
+never ran short of space ([doc/upgrade-test.md](doc/upgrade-test.md)). CI does that with an image of old packages.
 
 `tests/lint.sh` runs CI's `lint` job: shellcheck on every `*.sh` (settings in `.shellcheckrc`), actionlint on
 the workflow (a pinned container image), syntax checks of `publish/iam/*.json` and every `*.py`, the

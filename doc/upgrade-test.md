@@ -4,34 +4,44 @@
 `apt-get dist-upgrade` can install one kernel upgrade after another, without `clean` or `autoremove`, whether or not
 they reboot in between.
 
-**Tested**: amd64, in QEMU, three kernel upgrades in a row on noble, resolute and trixie (2026-12-23). CI repeats two
-in a row for every image. **arm64 is not measured yet**: its numbers are estimates until CI has run.
+**Tested**: all six images, three kernel upgrades in a row with a full journal, in QEMU (2026-12-23). CI repeats
+that for every image on every run that builds one.
 
 **What it costs**:
 - `apt` commands that read the package lists take 2.5 to 4 times as long (4 to 6 seconds instead of 1 to 2 for a
   small install on one vCPU), because apt rebuilds its cache in memory each time.
-- `apt-get` removes old kernels by itself, and doesn't keep downloaded packages. Three kernels stay after an
-  upgrade. See [Keeping more kernels](#keeping-more-kernels).
+- `apt-get` doesn't keep downloaded packages, and an `apt-get update` deletes any that are left.
+- `apt-get` removes old kernels by itself, **also in commands that have nothing to do with kernels**: see
+  [Removal of old kernels](#removal-of-old-kernels).
+- The journal of a 1 GiB volume holds 16 to 24 MiB instead of up to 97.
 
-**The limit**: it holds for the image as shipped. Whatever else is stored on the root volume comes out of the same space.
-On resolute, the tightest image, up to about 50 MiB is safe, and about 90 MiB makes an upgrade like the
-largest one measured fail. `df` doesn't show that: it says 325 MiB free between upgrades, because an upgrade
-needs about 250 of them for a while. Keep 300 MiB free on resolute, or use a larger volume. 2 GiB is plenty.
+**The limit**: it holds for the image as shipped. **On a 1 GiB volume there is no room to count on for data of your
+own**: it comes out of the last column of the table below, which is 26 MiB on Ubuntu 26.04 arm64. `df` doesn't show
+that: it says 280 MiB free there between upgrades, because an upgrade needs about 220 of them for a while. If you
+store anything, use a larger volume. 2 GiB is plenty.
 
 ## Results
 
 Lowest free space of the root filesystem during each upgrade, in MiB as `df` shows it. 1 GiB disk, 512 MiB of
-memory. The images are built from packages of 2026-10-28 and upgraded to 2026-11-18, 2026-11-25 and
-2026-12-23, each time with a new kernel.
+memory, a journal filled to its limit first. The images are built from packages of 2026-09-30 and upgraded to
+2026-10-28, 2026-11-25 and 2026-12-23, each time with a new kernel. This is what CI runs: no reboot until the end.
+
+| Image | 1st | 2nd | 3rd | Free after the 3rd | After autoremove | Lowest, worst month |
+|---|---|---|---|---|---|---|
+| noble amd64 | 276 | 176 | 175 | 357 | 475 | 131 |
+| noble arm64 | 228 | 127 | 117 | 317 | 435 | 73 |
+| resolute amd64 | 225 | 161 | 112 | 311 | 442 | 62 |
+| resolute arm64 | 185 | 124 | **76** | 280 | 407 | **26** |
+| trixie amd64 | 525 | 428 | 436 | 491 | 558 | 371 |
+| trixie arm64 | 459 | 360 | 362 | 417 | 494 | 303 |
+
+With a reboot after each upgrade (amd64 only, run locally):
 
 | Image | 1st | 2nd | 3rd | Free after the 3rd | After autoremove |
 |---|---|---|---|---|---|
-| noble, reboot after each | 283 | 192 | 160 | 366 | 474 |
-| noble, no reboot in between | 283 | 188 | 151 | 357 | 474 |
-| resolute, reboot after each | 239 | 158 | 99 | 329 | 441 |
-| resolute, no reboot in between | 242 | 155 | **94** | 325 | 442 |
-| trixie, reboot after each (without curl, 7 MiB) | 508 | 432 | 437 | 510 | 565 |
-| trixie, no reboot in between | 499 | 422 | 421 | 491 | 558 |
+| noble | 268 | 177 | 183 | 366 | 474 |
+| resolute | 225 | 176 | 130 | 329 | 441 |
+| trixie | 524 | 436 | 448 | 503 | 554 |
 
 Before the settings below, both Ubuntu images ran out of space in their first kernel upgrade (289 and 303 MiB free
 before it, 0 during it). trixie passed one upgrade, down to 300. The failed instance still booted its old
@@ -52,17 +62,29 @@ two. So from then on only the size of the month's updates changes the lowest poi
 
 The third upgrade is the largest: a month of updates plus a kernel. About 25 to 28 MiB of its download is other
 packages. If all of them were updated at once, that would be 61 (noble), 70 (resolute) and 74 MiB (trixie), so
-the worst month costs resolute about 42 MiB more and leaves it about 50. Root has 10 MiB beyond what `df` shows.
+the worst month takes 36, 42 and 49 MiB more. The journal can take 8 MiB more than in that table's runs
+(17 or 25 MiB, see below). The last column is the lowest value minus both: computed, not measured. Root, and so dpkg,
+has 10 MiB beyond what `df` shows.
 
-The arm64 estimate is from package sizes: kernel downloads are 6 to 8 MiB larger, and the images use 31 to 48 MiB
-more. Lowest free would be about 60 on resolute and 115 on noble. resolute arm64 is then only just above the
-floor of `tests/check-image.sh`.
+`tests/check-image.sh` keeps a reserve of 50 MiB free on top of the measured peak, so an Ubuntu
+image that just passes still fits the worst month.
+
+resolute arm64 is the tight one. What could still be saved there was not worth its price:
+
+- `/boot/System.map-*` of superseded kernels, 8 MiB each: installing a separate modules package for a kernel
+  that still runs would then fail ([size.md](size.md)).
+- One kernel fewer: apt keeps two at least, the running and the newest, and can't be told otherwise. The third is
+  the one being installed.
+- A smaller ext4 journal than 16 MiB: it doesn't grow with the volume, so larger ones would pay for it.
 
 ## What makes room
 
 All in `bootstrap_upgrade_space` ([lib/bootstrap.sh](../lib/bootstrap.sh)), except the initrd
 ([lib/bootloader.sh](../lib/bootloader.sh)). Debian gets the same: it needs them less, but nothing measured
 argues for a difference.
+
+The tables in this section compare the steps with each other. They are from the first version of this test: two
+upgrades, or three with a reboot after each, from images of 2026-10-28, without a full journal.
 
 Lowest free MiB in the first and second upgrade, reboot in between (images of 2026-10-28, upgraded to
 2026-11-25 and 2026-12-23). All rows delete the downloads after installing (`Keep-Downloaded-Packages "false"`);
@@ -83,8 +105,19 @@ The other steps, over three upgrades with a reboot after each:
 | smaller initrd (zstd -9), journal limit, module index cleanup | 259 / 163 / 129 | 219 / 137 / 74 |
 | gzip instead of lz4 | 283 / 192 / 160 | 239 / 158 / 99 |
 
-The journal limit counts for more than this shows: an unlimited journal grows to 97 MiB on a 1 GiB volume within
-weeks, and these guests are minutes old. With the limit it stayed at 8 to 16 MiB when flooded.
+Added after that: a hook that deletes the kernel's own packages (170 of the 190 MiB of downloads) once they are
+unpacked, before its initrd is built.
+
+**The journal** may grow to 10% of the volume by default, 97 MiB. `SystemKeepFree=700M` makes it rotate at journald's minimum
+of 16 on 1 GiB, where less than that is always free. Measured by writing 146 MiB to it, all of which arrived:
+17 or 25 MiB on disk with the setting (files are 8 MiB, and the newest comes on top), 94 without. On a 4 GiB volume it
+grew to 229. Good to know when testing this:
+
+- journald drops most of a flood (10,000 lines per 30 seconds and service here, more with more free space). Only
+  `RateLimitIntervalSec=0` for journald turns that off, not `LogRateLimitIntervalSec=0` for the service.
+- It looks at the size and the free space of the filesystem at boot, and at the free space again later. On a larger volume
+  the first boot starts before the filesystem is grown, so the journal starts with the 1 GiB limits.
+- The limit stops growth. It doesn't shrink a journal that is already larger.
 
 `Acquire::Languages "none"` wasn't needed, so package descriptions stay available.
 
@@ -103,11 +136,25 @@ and caches on disk:
 
 `apt-get update` took 6 to 18 seconds with every setting, without a clear order. Nothing ran out of memory.
 
-### Keeping more kernels
+### Removal of old kernels
 
 `APT::Get::AutomaticRemove::Kernels "true"` in `/etc/apt/apt.conf.d/60sal-ami` is what removes them. It never removes the
-running or the newest one, and never a kernel installed by hand. On a volume with room for it (110 MiB each on
-Ubuntu, 55 on Debian), to have
+running or the newest one, and never a kernel installed by hand. But it applies to every `apt-get` command that
+changes packages, not only to upgrades. After a reboot into a new kernel, the first one also removes the oldest:
+
+    # apt-get install tree
+    The following packages will be REMOVED:
+      linux-image-7.0.0-1014-aws linux-main-modules-zfs-7.0.0-1014-aws linux-modules-7.0.0-1014-aws
+    The following NEW packages will be installed:
+      tree
+    Do you want to continue? [Y/n]
+
+- Without that removal `apt-get install tree` would not have asked. **Scripts need `-y`**; without a terminal the
+  command aborts.
+- `apt-get upgrade`, which otherwise never removes a package, does it too.
+- After that only one older kernel is left to go back to.
+
+On a volume with room for it (110 MiB each on Ubuntu, 55 on Debian), to have
 
 - one specific kernel stay: `sudo apt-mark manual linux-image-<version>`;
 - all of them stay: put `APT::Get::AutomaticRemove::Kernels "false";` in a file that sorts later, such as
@@ -119,59 +166,69 @@ To get apt's defaults back on a larger volume, delete `/etc/apt/apt.conf.d/60sal
 ## The static check
 
 `tests/check-image.sh` used to demand 300 MiB free "for apt upgrade". The images had twice that and still failed,
-so the number said nothing. It now demands what the heaviest measured series took at its peak (resolute: 502)
+so the number said nothing. It now demands what the measured series took at its peak (489 on resolute arm64)
 plus a reserve of 50, per image, in the `size-budgets` files. That stops an image from growing into the space
 upgrades need, also when someone raises its size budget.
 
 It can't see that an upgrade itself got heavier, or that an estimate was wrong. This test does: it computes what
-the upgrades took at their peak and prints it next to the number in `size-budgets`. Numbers with a `~` there are
-estimates, and the test fails if the upgrades take more. For a measured number it prints a note, since the reserve
-is there for heavier months.
+the upgrades took at their peak and prints it next to the number in `size-budgets`. When it is more, it prints a note:
+the reserve is there for heavier months. When free space drops below 50 MiB, it fails. A number with a `~`
+there is an estimate, for a new image; the test fails if the upgrades take more.
 
 ## What it does
 
 `UPGRADE=1 tests/boot.sh` is the normal boot test with extra steps ([tests/guest-upgrade.sh](../tests/guest-upgrade.sh)):
 
-1. Boots the image on a 1 GiB disk with 512 MiB of memory and runs the usual first-boot checks, including that
-   the root filesystem fills its partition.
+1. Boots the image on a 1 GiB disk with 512 MiB of memory, writes 146 MiB to the journal and checks that it stays
+   small. Then runs the usual first-boot checks, including that the root filesystem fills its partition.
 2. Runs `apt-get update` and `apt-get -y dist-upgrade`, first against the snapshots in `UPGRADE_VIA`, last against
    the live mirror. No other apt or dpkg options, so recommended packages are installed as on a user's system, and
    a changed configuration file that would prompt an admin fails the test.
 3. Samples free space every 0.05 s, and fails below 50 MiB (`UPGRADE_MIN_FREE_MIB`). Fails if the running kernel
-   was removed.
-4. Reboots and runs the usual second-boot checks. The newest installed kernel must be running and pass the module,
+   was removed, if a fourth kernel was added to three, or if downloads are left.
+4. Reboots (in CI only after the last upgrade: files still in use stay on the disk, so that takes the most space) and
+   runs the usual second-boot checks. The newest installed kernel must be running and pass the module,
    data file and initrd checks of `tests/check-image.sh` ([tests/content-checks.sh](../tests/content-checks.sh)).
    Another update must find nothing left to do; updates that Ubuntu phases in and doesn't offer this machine
    yet are listed, not failed.
 5. After the last upgrade, runs `apt-get autoremove --purge` and reports free space again.
 
-When no kernel is pending, the result says `KERNEL UPGRADE NOT TESTED` and the rest still has to pass. The test
-doesn't install some other kernel to fill the gap: that would measure an upgrade no user gets.
+The result says how many of the upgrades had a new kernel, as in `Kernel upgrades tested: 3 of 3`. With fewer than
+planned, CI adds a warning to the run, and the rest still has to pass. The test doesn't install some other kernel to
+fill the gap: that would measure an upgrade no user gets.
 
 ## Running it
 
-In CI it is the `upgrade-test` job, one leg per image: built from packages of 56 days ago, upgraded to 28 days
+In CI it is the `upgrade-test` job, one leg per image: built from packages of 84 days ago, upgraded to 56 and 28 days
 ago and then to today. No other job waits for it. The same locally:
 
+    ago() { date -u -d "$1 days ago" +%Y%m%dT000000Z; }
     export OUT_DIR=$PWD/out/upgrade-test
-    SNAPSHOT=$(date -u -d '56 days ago' +%Y%m%dT000000Z) ./build.sh ubuntu resolute amd64
-    UPGRADE=1 UPGRADE_VIA=$(date -u -d '28 days ago' +%Y%m%dT000000Z) tests/boot.sh ubuntu resolute amd64
+    SNAPSHOT=$(ago 84) ./build.sh ubuntu resolute amd64
+    UPGRADE=1 UPGRADE_VIA="$(ago 56) $(ago 28)" UPGRADE_REBOOT=last tests/boot.sh ubuntu resolute amd64
 
 `OUT_DIR` keeps the normal build in `out/<distro>-<release>-<arch>` intact. Expect about 4 minutes for the build and
-4 to 7 for the upgrades, plus a few hundred MB in `TMPDIR`. `UPGRADE_SUMMARY=<file>` appends the result as a Markdown
-table. `DISK_SIZE=4G` shows whether a failure is about space.
+5 for the upgrades, and 2 GB of disk space in `OUT_DIR`. `UPGRADE_SUMMARY=<file>` appends the result as a Markdown
+table. `DISK_SIZE=4G` shows whether a failure is about space. Without `UPGRADE_REBOOT=last` it reboots and checks
+after every upgrade; run that too after changing any of this.
 
-The full series, to run after changing any of this and before changing `size-budgets`. CI leaves it out because it
-adds 2 to 4 minutes per image. Pick timestamps with a new kernel in each step:
+To change a number in the `upgrade` column of `size-budgets`, take the one after "Taken from the image's free space at the
+lowest point" from a run that tested three kernels. arm64 numbers come from the log of its CI job.
 
-    UPGRADE=1 UPGRADE_VIA="<timestamp> <timestamp>" tests/boot.sh ubuntu resolute amd64
-    UPGRADE=1 UPGRADE_VIA="<timestamp> <timestamp>" UPGRADE_REBOOT=last tests/boot.sh ubuntu resolute amd64
+Exit status 0 is passed and 1 failed. 2 means the test **could not run**, which says nothing about the image: a mirror
+or snapshot service that couldn't be reached, or no space left on the host.
 
 ## Limits
 
 - QEMU, not EC2.
-- CI's arm64 runners have no KVM, so there the test is slow and takes fewer samples of the free space. Without KVM
-  the two upgrades took 16 (trixie) to 24 minutes (resolute) here, on amd64.
+- CI's arm64 runners have no KVM. The test takes 30 minutes (trixie) to 65 (resolute) there and takes fewer samples of
+  the free space.
 - The result depends on what is pending that day. A mirror that changes or fails during the run can fail it.
 - Very short dips in free space can fall between two samples.
-- On an overloaded host a reboot can take longer than the boot test's `TIMEOUT` (300 s).
+- A reboot can hang in QEMU's firmware, before anything of the image runs: the last line in the serial log is
+  `reboot: machine restart` and one CPU stays busy. Seen on one machine, with OVMF 2025.11 and KVM, in 4 of about 35
+  reboots after an upgrade, in bursts, and in none of 56 reboots without one. Two hung guests were examined. One
+  looped in OVMF's PCI host bridge driver over a memory window at an impossible address (0x9fe24a9800000000), the
+  other waited for the other CPUs. Why is not known. `tests/boot.sh` recognises it after 2 minutes, says so, and
+  starts QEMU again on the same disk, so the upgraded system still has to boot. On arm64 it can't be told from a
+  broken boot loader, and fails.
