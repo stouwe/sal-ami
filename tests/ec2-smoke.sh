@@ -15,7 +15,7 @@
 #  - ENCRYPTED=1 launches with an encrypted root volume (AWS-managed key aws/ebs), so the blocks a
 #    sparse snapshot omits read as random data: the worst case for publish.sh's sparse upload. For a
 #    manual run with administrator credentials; CI's role may not use KMS. The result tags the AMI
-#    like any run.
+#    like any run; TAG_RESULT=0 leaves the tag alone.
 #  - First boot: guest checks. Then the guest reboots, must come back with the same SSH host keys
 #    and pass the checks again.
 #  - The instance is always terminated: on exit, on failure and on INT/TERM. In CI, a scheduled
@@ -40,7 +40,7 @@
 #         choices), SECURITY_GROUP_IDS (must allow SSH from the Instance Connect Endpoint),
 #         optional: INSTANCE_CONNECT_ENDPOINT_ID (default: the CLI finds the VPC's endpoint),
 #         INSTANCE_TYPES, MIN_MEMORY_MIB (512), MAX_MEMORY_MIB (4096), MAX_ATTEMPTS (5),
-#         ENCRYPTED (0), ON_DEMAND_FALLBACK (1), VOLUME_SIZE (4; the CI role allows up to 8), TIMEOUT (seconds per boot, 600),
+#         ENCRYPTED (0), TAG_RESULT (1), ON_DEMAND_FALLBACK (1), VOLUME_SIZE (4; the CI role allows up to 8), TIMEOUT (seconds per boot, 600),
 #         LIFETIME_MIN (45), KEEP_FAILED (0), RUN_ID (default: random; tagged sal-ami:smoke-run on the
 #         instance, so a launch whose response got lost can still be found and terminated).
 set -euo pipefail
@@ -61,6 +61,7 @@ TIMEOUT=${TIMEOUT:-600}
 LIFETIME_MIN=${LIFETIME_MIN:-45}
 KEEP_FAILED=${KEEP_FAILED:-0}
 ENCRYPTED=${ENCRYPTED:-0}
+TAG_RESULT=${TAG_RESULT:-1}
 GIT_REF=${GITHUB_REF:-local}
 HOSTNAME_WANT=sal-ami-smoke
 ROOT_DEV=/dev/nvme0n1p2      # EBS volumes are NVMe devices on Nitro
@@ -281,7 +282,8 @@ failed() {
   save_console; echo "--- console tail ---" >&2; tail -n 60 "$OUT/console.log" >&2
   write_result failed "$*"
   set +e   # try every step; a failed one makes the exit status 3 (see cleanup)
-  aws ec2 create-tags --resources "$AMI" --tags Key=sal-ami:smoke-test,Value=failed || CLEANUP_FAILED=1
+  [[ "$TAG_RESULT" == 0 ]] ||
+    aws ec2 create-tags --resources "$AMI" --tags Key=sal-ami:smoke-test,Value=failed || CLEANUP_FAILED=1
   if [[ "$KEEP_FAILED" == 1 ]]; then
     echo "KEEP_FAILED=1: keeping $AMI and $SNAP" >&2
   else
@@ -359,7 +361,7 @@ guest_checks second
 
 save_console
 grep -aq 'Linux version' "$OUT/console.log" || echo "note: no kernel output in the console log yet (it can lag)"
-aws ec2 create-tags --resources "$AMI" --tags Key=sal-ami:smoke-test,Value=passed || {
+[[ "$TAG_RESULT" == 0 ]] || aws ec2 create-tags --resources "$AMI" --tags Key=sal-ami:smoke-test,Value=passed || {
   echo "could not tag $AMI passed" >&2; CLEANUP_FAILED=1; }
 write_result passed "boots $BOOT1 -> $BOOT2"
 echo "EC2 SMOKE TEST PASSED ($AMI on $TYPE $MARKET, ${SUBNET_AZ[$SUBNET]})"
