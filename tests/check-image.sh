@@ -3,7 +3,7 @@
 # The image is attached read-only. Every check runs; exits non-zero if any failed.
 # Usage: tests/check-image.sh <distro> <release> <arch>
 # Env:   OUT_DIR (build directory, default out/<distro>-<release>-<arch>),
-#        MAX_USED_MIB (root fs used, default from distros/<distro>/size-budgets), MIN_FREE_MIB (root fs free, default 300)
+#        MAX_USED_MIB (root fs used) and MIN_FREE_MIB (root fs free): override distros/<distro>/size-budgets
 set -euo pipefail
 
 DISTRO=${1:?usage: $0 <distro> <release> <arch>}; RELEASE=${2:?}; ARCH=${3:?}
@@ -12,7 +12,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMG="${OUT_DIR:-$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH}/image.raw"
 MAX_USED_MIB=${MAX_USED_MIB:-}            # empty: the image's line in $BUDGETS
 BUDGETS=distros/$DISTRO/size-budgets
-MIN_FREE_MIB=${MIN_FREE_MIB:-300}
+MIN_FREE_MIB=${MIN_FREE_MIB:-}            # empty: what upgrades need according to $BUDGETS, plus this reserve
+UPGRADE_RESERVE_MIB=50
 [[ -f "$IMG" ]] || { echo "missing $IMG; run build.sh first" >&2; exit 1; }
 # Sets TEST_*: what this distro's image is expected to look like.
 # shellcheck source=/dev/null
@@ -101,16 +102,27 @@ content_checks "$KVER" "$ROOT_DIR" "$DISTRO" "${TEST_NO_MODULES:-}"
 
 # --- size budget ------------------------------------------------------------
 read -r used avail < <(df -m --output=used,avail "$MNT" | tail -1)
-[[ -n "$MAX_USED_MIB" ]] || MAX_USED_MIB=$(awk -v r="$RELEASE" -v a="$ARCH" '$1 == r && $2 == a {print $3}' "$ROOT_DIR/$BUDGETS" || true)
+budget() { awk -v r="$RELEASE" -v a="$ARCH" -v c="$1" '$1 == r && $2 == a {print $c}' "$ROOT_DIR/$BUDGETS" || true; }  # <column>
+[[ -n "$MAX_USED_MIB" ]] || MAX_USED_MIB=$(budget 3)
 if [[ ! $MAX_USED_MIB =~ ^[0-9]+$ ]]; then
-  bad root-used "$used MiB, but no single numeric budget: add one line '$RELEASE $ARCH <max-used-MiB>' to $BUDGETS"
+  bad root-used "$used MiB, but no single numeric budget: add one line '$RELEASE $ARCH <max-used-MiB> <upgrade-MiB>' to $BUDGETS"
 elif [[ $used -le $MAX_USED_MIB ]]; then
   ok root-used "$used MiB <= $MAX_USED_MIB MiB"
 else
   bad root-used "$used MiB > budget $MAX_USED_MIB MiB ($BUDGETS)"
 fi
-[[ $avail -ge $MIN_FREE_MIB ]] && ok root-free "$avail MiB >= $MIN_FREE_MIB MiB" \
-  || bad root-free "$avail MiB < $MIN_FREE_MIB MiB needed for apt upgrade"
+# Enough for repeated kernel upgrades (doc/upgrade-test.md)?
+if [[ -z "$MIN_FREE_MIB" ]]; then
+  need=$(budget 4)
+  [[ ! $need =~ ^[0-9]+$ ]] || MIN_FREE_MIB=$((need + UPGRADE_RESERVE_MIB))
+fi
+if [[ ! $MIN_FREE_MIB =~ ^[0-9]+$ ]]; then
+  bad root-free "$avail MiB, but no single number <upgrade-MiB> for $RELEASE $ARCH in $BUDGETS"
+elif [[ $avail -ge $MIN_FREE_MIB ]]; then
+  ok root-free "$avail MiB >= $MIN_FREE_MIB MiB"
+else
+  bad root-free "$avail MiB < $MIN_FREE_MIB MiB, so repeated kernel upgrades may not fit ($BUDGETS)"
+fi
 
 [[ $FAILS -eq 0 ]] && echo "IMAGE CHECKS PASSED" || echo "IMAGE CHECKS FAILED: $FAILS"
 exit $(( FAILS > 0 ))

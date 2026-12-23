@@ -1,10 +1,16 @@
-# Size budget per image: the most the root filesystem may use, in MiB (tests/check-image.sh).
-# Each number is the measured size plus about 5% headroom, rounded to a multiple of 5, so ordinary
-# package updates in the weekly rebuild pass and a real regression fails. To change one, edit its line:
-# after a size reduction, set it to the new "root-used" value times 1.05; raise it only for growth you
-# can explain (the CI job summary lists the packages that changed against main).
-# release  arch   max-used-MiB
-noble      amd64  335   # measured 318
-noble      arm64  370   # measured 353
-resolute   amd64  370   # measured 353
-resolute   arm64  405   # measured 384
+# Size budget per image, in MiB of the root filesystem (tests/check-image.sh).
+#
+# max-used: the most the image may use. Each number is the measured size plus about 5% headroom, rounded to a
+# multiple of 5, so ordinary package updates in the weekly rebuild pass and a real regression fails. To change
+# one, edit its line: after a size reduction, set it to the new "root-used" value times 1.05; raise it only for
+# growth you can explain (the CI job summary lists the packages that changed against main).
+#
+# upgrade: what repeated kernel upgrades take at their peak: free space of the image when built, minus the
+# lowest free space seen in a series of three upgrades without a reboot or autoremove (doc/upgrade-test.md).
+# The image must have that much free plus a reserve of 50, whatever max-used says. Raise it when the
+# upgrade test gets below what it says here; lower it only after measuring a series again.
+# release  arch   max-used  upgrade
+noble      amd64  335       480   # measured 317; lowest free 151
+noble      arm64  370       490   # measured 353; upgrade estimated from amd64 and the arm64 package sizes
+resolute   amd64  370       502   # measured 352; lowest free 94
+resolute   arm64  405       510   # measured 384; upgrade estimated, as for noble
