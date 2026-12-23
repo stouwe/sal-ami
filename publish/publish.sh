@@ -3,9 +3,9 @@
 # Usage: publish/publish.sh <distro> <release> <arch>     e.g. publish/publish.sh ubuntu noble amd64
 # Input:  out/<distro>-<release>-<arch>/{image.raw,manifest.json}   (from build.sh)
 # Output: out/<distro>-<release>-<arch>/ami.json
-# Needs AWS credentials and AWS_REGION. Launches no instances; the AMI is tagged
-# sal-ami:status=candidate; tests/ec2-smoke.sh records its result in sal-ami:smoke-test, and only
-# promotion changes the status (principle 8).
+# Needs AWS credentials and AWS_REGION. FULL_UPLOAD=1 uploads every block, zeros included.
+# Launches no instances; the AMI is tagged sal-ami:status=candidate; tests/ec2-smoke.sh records its
+# result in sal-ami:smoke-test, and only promotion changes the status (principle 8).
 set -euo pipefail
 
 DISTRO=${1:?usage: $0 <distro> <release> <arch>}
@@ -51,8 +51,13 @@ TAGS=(
 )
 
 write_ami_json() {
+  local size   # informational, so a failed lookup doesn't fail the publish
+  size=$(aws ec2 describe-snapshots --snapshot-ids "$SNAP" --output json \
+           --query 'Snapshots[0].FullSnapshotSizeInBytes') || size=null
   jq -n --arg image_id "$AMI" --arg snapshot_id "$SNAP" --arg name "$NAME" --arg region "$AWS_REGION" \
-    '{image_id: $image_id, snapshot_id: $snapshot_id, name: $name, region: $region}' > "$OUT/ami.json"
+    --argjson snapshot_bytes "${size:-null}" \
+    '{image_id: $image_id, snapshot_id: $snapshot_id, name: $name, region: $region,
+      snapshot_bytes: $snapshot_bytes}' > "$OUT/ami.json"
   cat "$OUT/ami.json"
 }
 
@@ -105,15 +110,41 @@ trap 'exit 143' TERM
 coldsnap_tags=()
 for t in "${TAGS[@]}"; do coldsnap_tags+=(--tag "Key=${t%%=*},Value=${t#*=}"); done
 
-echo "Uploading $IMG as an EBS snapshot ($AWS_REGION)"
-# The volume size defaults to the image size (1 GiB); users grow it at launch.
-# All blocks are uploaded, zeros included: with EBS encryption by default, blocks that were
-# never written don't read back as zeros.
-SNAP=$(coldsnap upload --no-progress \
-         --description "$DESC" "${coldsnap_tags[@]}" "$IMG")
-echo "Snapshot: $SNAP"
-# aws's waiter allows ~10 min; coldsnap's own --wait gives up after ~3.
-aws ec2 wait snapshot-completed --snapshot-ids "$SNAP"
+# upload [coldsnap flags...]: sets SNAP. The volume size defaults to the image size (1 GiB); users
+# grow it at launch.
+upload() {
+  echo "Uploading $IMG as an EBS snapshot ($AWS_REGION)${*:+ with $*}"
+  SNAP=$(coldsnap upload --no-progress "$@" \
+           --description "$DESC" "${coldsnap_tags[@]}" "$IMG")
+  echo "Snapshot: $SNAP"
+  # aws's waiter allows ~10 min; coldsnap's own --wait gives up after ~3.
+  aws ec2 wait snapshot-completed --snapshot-ids "$SNAP"
+}
+
+# Two thirds of the image is zeros, so leave all-zero 512 KiB blocks out of the snapshot, if EBS
+# didn't encrypt it. On an unencrypted volume, blocks that were never written read as zeros. On an
+# encrypted one they read as random data (the zeros on disk, decrypted):
+#   https://docs.aws.amazon.com/ebs/latest/userguide/data-protection.html (new volumes are "zeroed
+#     or contain cryptographically pseudorandom data"; it doesn't say which applies when)
+#   https://github.com/awslabs/coldsnap/issues/395, https://github.com/awslabs/coldsnap/pull/472
+#     (maintainers; the latter tested it against EBS)
+# The publish role can't ask whether the account encrypts by default, so look at the result.
+# A volume can also be encrypted when an unencrypted snapshot is launched or copied, which this
+# script can't see. For that case the image must not rely on any omitted block being zero: the
+# root filesystem leaves unused inode tables to be zeroed on first boot (lib/disk.sh), and the
+# other omitted blocks are free space.
+if [[ "${FULL_UPLOAD:-}" == 1 ]]; then
+  upload
+else
+  upload --omit-zero-blocks
+  encrypted=$(aws ec2 describe-snapshots --snapshot-ids "$SNAP" --query 'Snapshots[0].Encrypted' --output text)
+  if [[ "$encrypted" != False ]]; then
+    echo "$SNAP is encrypted, so its omitted blocks would not read as zeros; replacing it with a full upload"
+    aws ec2 delete-snapshot --snapshot-id "$SNAP"
+    SNAP=""   # an interrupted second upload is found by its Name tag
+    upload
+  fi
+fi
 
 tag_spec=$(jq -cn '[{ResourceType: "image",
   Tags: [$ARGS.positional[] | capture("^(?<Key>[^=]+)=(?<Value>.*)$")]}]' --args "${TAGS[@]}")

@@ -62,8 +62,8 @@ the workflow (a pinned container image), and syntax checks of `publish/iam/*.jso
 
 On pushes to `main`, manual runs on `main` and pull requests from branches in this repository, after the
 build and boot tests pass, the `publish` job
-downloads the raw image, uploads it as an EBS snapshot with [coldsnap](https://github.com/awslabs/coldsnap)
-and registers a private AMI (`sal-ami-<distro>-<release>-<arch>-<build time>-<image sha256 prefix>`: UEFI, ENA, IMDSv2 required).
+downloads the raw image, uploads it as an EBS snapshot with [coldsnap](https://github.com/awslabs/coldsnap),
+leaving out all-zero blocks, and registers a private AMI (`sal-ami-<distro>-<release>-<arch>-<build time>-<image sha256 prefix>`: UEFI, ENA, IMDSv2 required).
 UEFI-only means Nitro instance types that support UEFI; Xen-based types (t2, m4, ...) can't boot it.
 The AMI and snapshot are tagged with the source commit, the git ref (`sal-ami:git-ref`: `refs/heads/main`
 or `refs/pull/<n>/merge`), the image sha256 and `sal-ami:status=candidate`. PR builds become AMIs too, so
@@ -107,7 +107,9 @@ must carry [publish/iam/oidc-context-provider.json](publish/iam/oidc-context-pro
 `aws iam update-open-id-connect-provider --open-id-connect-provider-arn <arn> --context-provider file://publish/iam/oidc-context-provider.json`
 (AWS CLI 2.43 or later). Promotion requires a `main` run and a separate role (see below; principle 4 in doc/project_principles.md). If the account has EBS encryption by default
 on, snapshots and AMIs come out encrypted (with a customer-managed key, the role also needs KMS
-permissions on it), and AMIs encrypted with the AWS-managed key can't be shared or made public.
+permissions on it), and AMIs encrypted with the AWS-managed key can't be shared or made public. Omitted
+blocks would not read as zeros there, so the script deletes the encrypted sparse snapshot and uploads every
+block (`FULL_UPLOAD=1` does that from the start). `ami.json` records the snapshot's stored size.
 
 Locally, with AWS credentials and `coldsnap` on the PATH, after `build.sh`:
 
