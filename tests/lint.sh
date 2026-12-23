@@ -4,7 +4,8 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 echo "shellcheck"
-git ls-files -z --cached --others --exclude-standard '*.sh' \
+# The image's own script has no extension.
+git ls-files -z --cached --others --exclude-standard '*.sh' distros/ubuntu-nano/sal-init/sal-init \
   | xargs -0 docker run --rm -v "$PWD:/mnt:ro" -w /mnt \
     koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
 
@@ -25,5 +26,6 @@ tests/size-diff-test.sh
 tests/upstream-leg-test.sh
 tests/publish-test.sh
 tests/ec2-smoke-skip-test.sh
+tests/boot-links-test.sh
 
 echo "LINT PASSED"

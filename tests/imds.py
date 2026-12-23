@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
-"""Minimal EC2 IMDSv2 shim for testing cloud-init's Ec2 datasource.
+"""Minimal EC2 IMDSv2 shim for testing cloud-init's Ec2 datasource and sal-init.
 
-Usage: imds.py <port-file> <user-data-file> <pubkey-file> <request-log> <arch> <mac>
-Binds 127.0.0.1 on a free port (written to <port-file>). Token-gated like
+Usage: imds.py <port-file> <user-data-file> <pubkey-file> <request-log> <arch> <mac> [<faults-file>]
+Binds 127.0.0.1 on a free port (written to <port-file>). With "-" as <port-file> it serves
+one connection, on the socket that is its stdin (tests/boot.sh). Token-gated like
 IMDSv2 with http_tokens=required: any non-token request without a valid
 X-aws-ec2-metadata-token gets 401. Each request is logged as
 "<METHOD> <path> <status>" so the test can assert no client fell back to IMDSv1.
+An empty user-data or pubkey file means the instance has none: 404, as on EC2.
 <mac> must match the guest NIC so cloud-init's network config applies to it.
+<faults-file> (JSON, read on every request) replaces answers: {"<path after /latest>": {"status": 200,
+"body": "...", "framing": "none|short|cut|chunked", "lengths": ["5", "9"]}}. none: no Content-Length;
+short: the connection closes halfway through the body; cut: before the end of the headers; lengths: these
+Content-Length headers (with chunked: as well).
 """
-import json, sys
+import json, os, socket, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 port_file, ud_file, key_file, log_file, arch, mac = sys.argv[1:7]
-USER_DATA = open(ud_file).read()
+FAULTS = sys.argv[7] if len(sys.argv) > 7 else None
+USER_DATA = open(ud_file, "rb").read()
 PUBKEY = open(key_file).read().strip()
 TOKEN = "AQAEAFAKE-TOKEN-FOR-TESTS=="
 IID, AZ, REGION = "i-0123456789abcdef0", "us-east-1a", "us-east-1"
@@ -52,6 +59,9 @@ META = {
     NIC + "vpc-ipv4-cidr-block": CIDR,
     NIC + "vpc-ipv4-cidr-blocks": CIDR,
 }
+if not PUBKEY:
+    del META["public-keys/0/openssh-key"]
+
 # directory listings derived from META (IMDS format: one entry per line, dirs end in "/")
 def listing(prefix):
     names = set()
@@ -75,31 +85,68 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, fmt, *a):
         pass
     def send(self, code, body="", ctype="text/plain"):
-        b = body.encode()
+        b = body if isinstance(body, bytes) else body.encode()
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(b)))
+        self.send_header("Connection", "close")   # as EC2 does, also to a client that asks for keep-alive
         self.end_headers()
         self.wfile.write(b)
+    def fault(self):
+        """Sends the answer <faults-file> has for this path, if any."""
+        if not FAULTS or not os.path.exists(FAULTS):
+            return False
+        with open(FAULTS) as f:
+            fault = json.load(f).get(self.path.removeprefix("/latest"))
+        if fault is None:
+            return False
+        body, framing = fault.get("body", "").encode(), fault.get("framing")
+        if not framing and "lengths" not in fault:
+            self.send(fault.get("status", 200), body)
+            return True
+        self.send_response(fault.get("status", 200))
+        for length in fault.get("lengths", []):
+            self.send_header("Content-Length", length)
+        if framing == "short":
+            self.send_header("Content-Length", str(len(body)))
+            body = body[:len(body) // 2]
+        if framing == "chunked":
+            self.send_header("Transfer-Encoding", "chunked")
+            body = b"%x\r\n%s\r\n0\r\n\r\n" % (len(body), body)
+        if framing == "cut":
+            self.flush_headers()
+        else:
+            self.end_headers()
+            self.wfile.write(body)
+        self.close_connection = True
+        return True
     def do_PUT(self):
+        if self.fault():
+            return
         if self.path == "/latest/api/token":
-            self.send(200, TOKEN)
+            ttl = self.headers.get("X-aws-ec2-metadata-token-ttl-seconds", "")
+            if ttl.isdigit() and 1 <= int(ttl) <= 21600:
+                self.send(200, TOKEN)
+            else:
+                self.send(400)   # as EC2
         else:
             self.send(404)
     def do_GET(self):
         if self.headers.get("X-aws-ec2-metadata-token") != TOKEN:
             return self.send(401)
+        if self.fault():
+            return
         p = self.path.split("?")[0]
         for ver in ("/latest", "/2009-04-04", "/2016-09-02", "/2018-09-24", "/2021-03-23"):
             if p.startswith(ver + "/") or p == ver:
                 p = p[len(ver):]; break
-        if p == "/user-data":
+        if p == "/user-data" and USER_DATA:
             return self.send(200, USER_DATA)
         if p in ("/dynamic/instance-identity", "/dynamic/instance-identity/"):
             return self.send(200, "document")
         if p == "/dynamic/instance-identity/document":
             return self.send(200, DOC, "application/json")
-        if p == "/meta-data/public-keys/":
+        if p == "/meta-data/public-keys/" and PUBKEY:
             return self.send(200, "0=smoke")   # IMDS format: <index>=<key name>
         if p in ("/meta-data", "/meta-data/"):
             return self.send(200, listing(""))
@@ -107,10 +154,13 @@ class H(BaseHTTPRequestHandler):
             k = p[len("/meta-data/"):]
             if k in META:
                 return self.send(200, META[k])
-            if k.endswith("/") or any(m.startswith(k + "/") for m in META):
+            if any(m.startswith(k.rstrip("/") + "/") for m in META):
                 return self.send(200, listing(k.rstrip("/") + "/"))
         self.send(404)
 
+if port_file == "-":
+    H(socket.socket(fileno=0), ("guest", 0), None)
+    sys.exit()
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
 open(port_file, "w").write(str(srv.server_address[1]))
 srv.serve_forever()

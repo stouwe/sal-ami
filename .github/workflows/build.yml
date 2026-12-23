@@ -46,6 +46,9 @@ jobs:
       - name: Lint
         run: tests/lint.sh
 
+      - name: sal-init tests (ubuntu-nano's first-boot agent)
+        run: tests/sal-init-test.sh
+
   # The images to build, from images.json, as the matrices of the four jobs below. Same `if` as
   # build-and-boot. A matrix job's `if` is evaluated first, so a skipped job never reads an empty output.
   plan:
@@ -123,6 +126,7 @@ jobs:
           KEEP_LOG: ${{ runner.temp }}/serial-nvme.log
         run: tests/boot.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
 
+      # Also the test that the root filesystem grows (4 GiB; the NVMe one is 1 GiB, see tests/boot.sh).
       # virtio-blk only on amd64: Graviton is NVMe-only, and arm64 runs under TCG.
       - name: Boot test, virtio-blk
         if: matrix.arch == 'amd64'

@@ -1,20 +1,23 @@
 #!/bin/bash
 # Boot an image under QEMU/OVMF as a fake EC2 instance and smoke-test it over SSH.
 #
-#  - The image is never modified: the guest writes to a qcow2 overlay that is
-#    larger than the image, so growpart/resize2fs on first boot is exercised.
+#  - The image is never modified: the guest writes to a qcow2 overlay. With virtio that is 4 GiB by
+#    default, so the root fs must grow on first boot. With nvme it has the image's own size, 1 GiB, the
+#    smallest volume people use: nothing to grow, and that must not fail either. The EC2 smoke test
+#    (tests/ec2-smoke.sh, 4 GiB) covers growth on NVMe.
 #  - If check-image.sh proved the image safe to upload without its zero blocks
 #    (manifest.json: sparse_proof), the overlay is on a copy with random data in
 #    those blocks, the worst case (an encrypted volume). The EC2 smoke test still
 #    boots what was uploaded, so nothing is lost by not booting the plain image.
-#  - SMBIOS says "Amazon EC2" and tests/imds.py serves IMDSv2 at 169.254.169.254.
-#  - First boot: tests/guest-checks.sh runs over SSH (cloud-init, systemd, DNS,
+#  - SMBIOS says "Amazon EC2" and has the instance id, as on Nitro, and tests/imds.py serves IMDSv2 at 169.254.169.254.
+#  - First boot: tests/guest-checks.sh runs over SSH (first-boot system, systemd, DNS,
 #    time sync, apt, credentials, root growth, ...).
 #  - Then the guest reboots; the second boot must come up with the same SSH host
 #    keys and pass the checks again. Finally it is powered off.
 #
 # Usage: tests/boot.sh <distro> <release> <arch>
-# Env:   DISK=nvme|virtio (root disk bus, default nvme), DISK_SIZE (overlay size, default 4G),
+# Env:   DISK=nvme|virtio (root disk bus, default nvme),
+#        DISK_SIZE (overlay size, default 1G with nvme and 4G with virtio),
 #        TIMEOUT (seconds per boot, default 300), KEEP_LOG (copy serial log here),
 #        SCRAMBLE (1/0: force the scrambled or the plain image), SCRAMBLE_SEED (default random)
 set -euo pipefail
@@ -23,9 +26,8 @@ DISTRO=${1:?usage: $0 <distro> <release> <arch>}; RELEASE=${2:?}; ARCH=${3:?}
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMG="$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH/image.raw"
 DISK=${DISK:-nvme}
-DISK_SIZE=${DISK_SIZE:-4G}
+case "$DISK" in virtio) DISK_SIZE=${DISK_SIZE:-4G} ;; *) DISK_SIZE=${DISK_SIZE:-1G} ;; esac
 TIMEOUT=${TIMEOUT:-300}
-HOSTNAME_WANT=smoke-host
 IID="i-0123456789abcdef0"
 MAC=02:00:00:00:00:01
 [[ -f "$IMG" ]] || { echo "missing $IMG; run build.sh first" >&2; exit 1; }
@@ -57,12 +59,11 @@ echo "boot.sh: ${ACCEL[*]} -smp $SMP"
 SCRAMBLE=${SCRAMBLE:-$(jq -r 'if .sparse_proof then 1 else 0 end' "${IMG%/*}/manifest.json" 2>/dev/null || echo 0)}
 SCRAMBLED=${IMG%/*}/scrambled-boot-$$.raw   # 1 GiB: next to the image, not on /tmp
 
-WORK=$(mktemp -d); QPID=; IPID=
+WORK=$(mktemp -d); QPID=
 cleanup() {
   set +e
   if [[ -n "${KEEP_LOG:-}" ]]; then cat "$WORK"/firmware.log "$WORK"/serial.log > "$KEEP_LOG" 2>/dev/null; fi
   if [[ -n "$QPID" ]]; then kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null; fi
-  if [[ -n "$IPID" ]]; then kill "$IPID" 2>/dev/null; fi
   rm -rf "$WORK" "$SCRAMBLED"
 }
 trap cleanup EXIT
@@ -81,15 +82,17 @@ else
   echo "booting the image as built, not scrambled (SCRAMBLE=0, or no sparse proof: no blocks are omitted)"
 fi
 qemu-img create -q -f qcow2 -F raw -b "$IMG" "$WORK/disk.qcow2" "$DISK_SIZE"
-# Root must end up >90% of the overlay (the image itself is 1 GiB): proves growpart + resize2fs ran.
+# Root must end up >90% of the overlay (the image itself is 1 GiB): proves that partition and fs were grown, if there was room.
 # shellcheck disable=SC2017  # whole MiB first, then 90%
 MIN_ROOT_MIB=$(( $(qemu-img info --output=json "$WORK/disk.qcow2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["virtual-size"])') / 1048576 * 9 / 10 ))
 
-# EC2 IMDSv2 shim: guest reaches 169.254.169.254:80 via slirp guestfwd -> local python server.
+# The only way in: the image has to install it from the metadata service's public-keys, user-data doesn't have it.
 ssh-keygen -q -t ed25519 -N '' -f "$WORK/key" -C smoke
 # Amazon Time Sync (169.254.169.123) doesn't exist here, and slirp can't forward UDP to the host, so
 # the guest replaces it with ntp.ubuntu.com (the host needs outbound UDP 123). The EC2 smoke test
 # covers the image's own server.
+case "$TEST_INIT" in
+cloud-init) HOSTNAME_WANT=smoke-host   # from user-data
 cat > "$WORK/user-data" <<EOT
 #cloud-config
 hostname: $HOSTNAME_WANT
@@ -101,15 +104,29 @@ write_files:
 runcmd:
   - [systemctl, restart, systemd-timesyncd]
 EOT
-python3 "$ROOT_DIR/tests/imds.py" "$WORK/port" "$WORK/user-data" "$WORK/key.pub" "$WORK/imds.log" "$ARCH" "$MAC" &
-IPID=$!
-for ((i=0; i<100; i++)); do
-  [[ -s "$WORK/port" ]] && break
-  kill -0 "$IPID" 2>/dev/null || fail "IMDS shim exited"
-  sleep 0.1
-done
-[[ -s "$WORK/port" ]] || fail "IMDS shim did not start"
-IMDS_PORT=$(cat "$WORK/port")
+;;
+sal-init) HOSTNAME_WANT=ip-10-0-0-1    # from tests/imds.py's local-hostname
+cat > "$WORK/user-data" <<EOT
+#!/bin/sh -e
+printf '[Time]\\nNTP=ntp.ubuntu.com\\n' > /etc/systemd/timesyncd.conf.d/90-qemu-test.conf
+systemctl restart systemd-timesyncd
+# A unit that waits for the whole boot, as packages have. This fails, and the script with it, if that waits for the script.
+printf '[Unit]\\nAfter=multi-user.target\\n[Service]\\nType=oneshot\\nExecStart=/bin/true\\n' > /run/systemd/system/after-boot.service
+systemctl daemon-reload
+timeout 60 systemctl start after-boot.service
+EOT
+;;
+*) fail "no user-data for TEST_INIT=$TEST_INIT" ;;
+esac
+# EC2 IMDSv2 shim: guest reaches 169.254.169.254:80 via slirp (QEMU's user networking), which starts this command
+# for each connection, with the connection as its stdin and stdout. The command serves one request, closes and
+# exits, as EC2 does. Every connection must be closed on the host's side: slirp keeps one that isn't half open
+# forever, also when the guest reboots, and a new connection from the same source port then gets no answer
+# (cloud-init waited for a minute or more on second boots). That rules out guestfwd's "tcp:" form, which shares one
+# host connection between all of the guest's, and a relay that only passes data on.
+printf '#!/bin/bash\nexec python3 %q - %q %q %q %q %q\n' "$ROOT_DIR/tests/imds.py" "$WORK/user-data" "$WORK/key.pub" \
+  "$WORK/imds.log" "$ARCH" "$MAC" > "$WORK/imds"
+chmod +x "$WORK/imds"
 SSH_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 
 # The kernel console must be ttyS0 (a 16550), as on EC2 (Nitro and Graviton). QEMU's arm64
@@ -125,7 +142,8 @@ esac
   -drive if=pflash,format=raw,file="$WORK/vars.fd" \
   -drive if=none,id=root,format=qcow2,file="$WORK/disk.qcow2" "${DISK_DEV[@]}" \
   -smbios "type=1,manufacturer=Amazon EC2,product=t3.micro,uuid=ec2e1916-9099-7caf-fd21-012345abcdef,serial=ec2e1916-9099-7caf-fd21-012345abcdef" \
-  -netdev "user,id=n0,net=169.254.169.0/24,guestfwd=tcp:169.254.169.254:80-tcp:127.0.0.1:$IMDS_PORT,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
+  -smbios "type=2,manufacturer=Amazon EC2,asset=$IID" \
+  -netdev "user,id=n0,net=169.254.169.0/24,guestfwd=tcp:169.254.169.254:80-cmd:$WORK/imds,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
   -device virtio-net-pci,netdev=n0,mac=$MAC,romfile= &
 QPID=$!
 
@@ -152,7 +170,7 @@ wait_boot() {
 }
 
 GUEST_ENV=$(printf '%s=%q ' SAL_USER "$TEST_USER" SAL_KERNEL "$TEST_KERNEL" \
-  SAL_APT_HOST "$TEST_APT_HOST" SAL_INIT "$TEST_INIT" SAL_NO_MODULES "${TEST_NO_MODULES:-}")   # quoted for the guest's shell
+  SAL_APT_HOST "$TEST_APT_HOST" SAL_INIT "$TEST_INIT" SAL_NO_MODULES "${TEST_NO_MODULES:-}" SAL_NO_PING "${TEST_NO_PING:-}")   # quoted for the guest's shell
 guest_checks() {  # guest_checks <first|second>
   gssh 900 "$GUEST_ENV" bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$MIN_ROOT_MIB" us-east-1 ntp.ubuntu.com \
     < "$ROOT_DIR/tests/guest-checks.sh" || fail "guest checks failed on $1 boot"
@@ -163,11 +181,14 @@ BOOT1=$(wait_boot "")
 echo "=== first boot: SSH up after $((SECONDS - T0))s ($DISK root disk) ==="
 guest_checks first
 
+REQUESTS1=$(wc -l < "$WORK/imds.log")
 T0=$SECONDS
 gssh 30 sudo -n systemctl reboot || true
 BOOT2=$(wait_boot "$BOOT1")
+REQUESTS2=$(( $(wc -l < "$WORK/imds.log") - REQUESTS1 ))
 echo "=== second boot: SSH up after $((SECONDS - T0))s, host key unchanged ==="
 guest_checks second
+pgrep -f "imds.py - $WORK/" >/dev/null && fail "IMDS connections of the guest were left open"
 
 gssh 30 sudo -n systemctl poweroff || true
 for ((i=0; i<60; i++)); do kill -0 "$QPID" 2>/dev/null || break; sleep 1; done
@@ -177,5 +198,11 @@ wait "$QPID" || true; QPID=
 # Host-side checks.
 echo "--- IMDS requests ---"; sort "$WORK/imds.log" | uniq -c
 grep -q ' 401$' "$WORK/imds.log" && fail "a client queried IMDS without a token (IMDSv1 fallback)"
+# sal-init knows the instance by its SMBIOS id, so an instance that is set up needs nothing from IMDS.
+[[ $TEST_INIT != sal-init || $REQUESTS2 -eq 0 ]] || fail "sal-init made $REQUESTS2 IMDS request(s) on the second boot"
+# The user can check the host key we connected to against the console output.
+FP=$(ssh-keygen -lf "$WORK/known_hosts" | awk 'NR == 1 {print $2}')
+sed -n '/BEGIN SSH HOST KEY FINGERPRINTS/,/END SSH HOST KEY FINGERPRINTS/p' "$WORK/serial.log" | grep -aqF "$FP" ||
+  fail "the host key's fingerprint ($FP) is not on the serial console"
 grep -aq 'Linux version' "$WORK/serial.log" || fail "no kernel output on the serial console"
 echo "BOOT TEST PASSED ($ARCH, $DISK, boots $BOOT1 -> $BOOT2)"
