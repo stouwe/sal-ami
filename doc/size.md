@@ -9,22 +9,22 @@ Root filesystem used, in MiB, kernel 7.0.0-1021-aws, measured 2026-12-23 (`root_
 
 | Image | Before | After |
 |---|---|---|
-| noble amd64 | 473.3 | 321.3 |
-| resolute amd64 | 523.3 | 357.0 |
+| noble amd64 | 473.3 | 317.6 |
+| resolute amd64 | 523.3 | 352.7 |
 
 Saved per item, in MiB (disk blocks, before and after):
 
 | Item | noble amd64 | resolute amd64 | Where |
 |---|---|---|---|
-| Kernel modules, with their depmod index | 88.4 | 89.6 | `distros/ubuntu/dpkg-kernel-modules.conf` |
+| Kernel modules, with their directories and depmod index | 91.0 | 92.2 | `distros/ubuntu/dpkg-kernel-modules.conf` |
 | initrd, because those modules are gone | 19.3 | 20.1 | same |
 | initrd, `MODULES=list` instead of `most` | 8.0 | 9.1 | `initramfs_config` in `lib/bootloader.sh` |
 | Device name database (udev hwdb) | 18.4 | 20.8 | `distros/ubuntu/dpkg-unused-data.conf` |
 | initrd, copy of that database (estimated from its compressed size) | 2 | 2 | same |
 | Prebuilt GRUB images | 7.0 | 7.3 | same |
 | GRUB graphics font (three copies) | 6.9 | 6.9 | same |
-| rust-coreutils translations | - | 6.8 | same |
-| Man pages and docs of the debootstrap packages | 0.9 | 2.2 | `bootstrap_apply_excludes` in `lib/bootstrap.sh` |
+| rust-coreutils translations | - | 7.2 | same |
+| Man pages, docs and locales: the debootstrap packages' files, and all empty directories and links | 1.8 | 3.2 | `distros/ubuntu/dpkg-nodoc.conf`, `bootstrap_apply_excludes` in `lib/bootstrap.sh` |
 | debconf and dpkg `*-old` backups | 1.2 | 1.2 | `lib/finalize.sh` |
 
 A second kernel, as during an upgrade, takes about 100 MiB on resolute.
@@ -32,23 +32,31 @@ A second kernel, as during an upgrade, takes about 100 MiB on resolute.
 ## Kernel modules
 
 dpkg's `path-exclude` skips the files when it unpacks a kernel, so an upgrade installs the same reduced set.
-Of about 6,050 modules on amd64, about 2,680 are installed. The excluded classes, in MiB:
+Of about 6,050 modules on amd64, about 2,640 are installed. A kernel postinst hook
+(`/etc/kernel/postinst.d/sal-ami-empty-dirs`) removes the directories this leaves empty. The excluded classes, in MiB:
 
 | Class | amd64 | arm64 |
 |---|---|---|
 | Media and graphics: V4L, DVB, GPU and display drivers | 28.0 | 30.4 |
 | Networking hardware: Wi-Fi, cellular, NFC, NICs other than ENA and mlx5, PHY and switch chips, RDMA other than EFA and mlx5 | 29.4 | 29.6 |
 | Storage hardware: RAID, SAS and Fibre Channel adapters, raw flash, SD/eMMC, UFS | 6.5 | 6.9 |
-| Sensors, input, USB, FireWire, Thunderbolt, ISDN, comedi, staging | 15.8 | 15.6 |
-| Laptop and board drivers: hotkeys, batteries, SoC clocks, pins, regulators | 4.7 | 10.3 |
+| Sensors, input, USB, FireWire, Thunderbolt, ISDN, comedi, staging | 15.5 | 15.3 |
+| Laptop and board drivers: hotkeys, batteries, SoC clocks, pins, regulators | 5.2 | 10.3 |
 
-A few dozen modules at most are installed but depend on an excluded one, such as hwmon drivers for USB fan
-controllers. They drive hardware EC2 doesn't have either. `tests/check-image.sh` lists what they miss.
+The image only boots on UEFI types, so hardware of x86 `.metal` types doesn't count: all 92 of them report
+`legacy-bios` only (`describe-instance-types`, us-east-1, 2026-12-23). Graviton `.metal` does boot UEFI. That it has
+none of the excluded SoC devices is reasoned from it booting with ACPI, not tested. No UEFI type has an AMD GPU.
+
+`tests/check-image.sh` fails if an installed module needs an excluded one. The exceptions, drivers for hardware
+EC2 doesn't have either, are in `distros/ubuntu/kernel-modules-dangling`. The header of the exclusion list names
+the kernels it was validated against, which are all aws kernel series noble and resolute offer.
 
 This does affect:
-- **g4ad instances** (AMD Radeon Pro V520): the in-kernel `amdgpu` driver is excluded. Restore the full set and
-  install `linux-firmware`, or use AMD's own driver package.
 - **v4l2loopback** (virtual camera): needs the V4L core. Restore the full set.
+- **usbip**: HID devices (including security keys), storage, modems and FTDI, CP210x, CH341 and PL2303 serial
+  adapters work with the installed modules; other USB devices need the full set. Not tested with a device.
+- **lsusb** (`usbutils`, not installed): shows IDs without vendor and model names, which it reads from the
+  excluded udev database. `lspci` has its own.
 
 ### Restoring the full set on an instance
 
@@ -71,7 +79,8 @@ the package (`udev`, `grub-common`, ...).
 
 The drivers for the root disk (NVMe, virtio) and ext4 are built into the aws kernel on both architectures, so
 the initrd needs hardly any modules. It has ENA, xfs and btrfs, plus the disk drivers by name in case a later
-kernel makes them modules. It doesn't depend on the build host.
+kernel makes them modules. It doesn't depend on the build host. `tests/check-image.sh` checks that ENA, xfs and
+btrfs are in it, because no boot test uses them there.
 
 A root filesystem other than ext4, xfs or btrfs, or one on NFS, needs its module added to
 `/etc/initramfs-tools/modules` before switching to it.
@@ -88,5 +97,5 @@ A root filesystem other than ext4, xfs or btrfs, or one on NFS, needs its module
 | libc-gconv-modules-extra (resolute) | 8 | `libc6` depends on it (noble has the files in `libc6`). Without them `iconv` loses character sets. |
 | python3-passlib (resolute) | 4.5 | `cloud-init` depends on it. Only the Azure and NetBSD code uses it. Dropping it means installing `cloud-init-base` instead, on resolute only. |
 | CAN bus modules | 0.8 | Virtual CAN (`vcan`) works without hardware and is used for automotive development. |
-| hwmon, RTC, ATA modules | 1 to 3 each | A `.metal` instance may use them. |
+| hwmon, RTC, IPMI modules | up to 3 each | A Graviton `.metal` instance may use them. |
 | OCFS2, GFS2, Ceph and other filesystems | under 1 each | Usable on EC2, e.g. on multi-attach volumes. |

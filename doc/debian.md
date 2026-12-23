@@ -7,17 +7,20 @@ Debian 13 (trixie), amd64 and arm64: `./build.sh debian trixie amd64`. The build
 
 | Image | Root used (MiB) | Packages |
 |---|---|---|
-| trixie amd64 | 291 (measured) | 217 |
-| trixie arm64 | 345 (estimated) | 217 |
+| trixie amd64 | 289 (measured) | 217 |
+| trixie arm64 | 336 (estimated) | 217 |
 
-The arm64 number is not measured: the image can't be built on an x86 host. It is the amd64 size plus the
-difference (50 MiB) between the same 217 packages unpacked for both architectures, without the excluded files,
-and a few MiB of margin. The kernel image (30 MB, not compressed, against 12) and libraries aligned to 64 KiB pages account for most of it.
+CI measured 338 for arm64 before empty directories and dangling links were removed, which took 2 off amd64.
+arm64 is larger mostly because its kernel image is not compressed (30 MB against 12) and its libraries are
+aligned to 64 KiB pages.
 
-What was left out, in MiB on amd64: translations, docs and man pages of the packages debootstrap unpacks (39; most
-Debian packages carry their own translations, Ubuntu has language packs for that), and the rest of
+What was left out, in MiB on amd64: translations, docs and man pages of the packages debootstrap unpacks (about 40;
+most Debian packages carry their own translations, Ubuntu has language packs for that), and the rest of
 [dpkg-unused-data.conf](../distros/debian/dpkg-unused-data.conf) with the short initrd module list (45). On arm64
-also the kernel's device trees (22), which only boards without ACPI use. [size.md](size.md) explains the shared parts and how to restore files.
+also the kernel's device trees (22), which only boards without ACPI use.
+
+[size.md](size.md) is about the Ubuntu images. Its parts on the initrd, the udev database (`lsusb` shows no names)
+and the GRUB files hold here too, and those files come back the same way.
 
 There is no kernel module exclude list as on Ubuntu: all modules of the cloud kernel together are 25 MiB.
 
@@ -30,8 +33,11 @@ so boot setup, SSH and time sync defaults are the same.
   architectures. It is built without some drivers the Ubuntu kernel has:
   - `efa` (and IPoIB, iSER): **no Elastic Fabric Adapter RDMA**. This matters for HPC and multi-node ML; install AWS's EFA
     driver or `linux-image-amd64`/`linux-image-arm64` there. Normal networking on EFA-capable instances uses ENA.
-  - `ipmi_si`: no IPMI, which only `.metal` instances could have.
-  - `virtio_gpu`, `drm_display_helper` and all GPU drivers: no in-kernel GPU support.
+  - `ipmi_si`: no IPMI. Only a Graviton `.metal` instance could use it; x86 `.metal` types boot legacy BIOS only, so
+    they can't run this UEFI image at all.
+  - The whole graphics layer (`CONFIG_DRM`), including the helpers NVIDIA's display module links against. On GPU
+    instances, install the generic kernel (`linux-image-amd64`/`linux-image-arm64`) before NVIDIA's driver. Not tested.
+  - USB, so also usbip (USB over the network), and on arm64 HID.
 - **Network**: cloud-init, netplan, systemd-networkd, as on Ubuntu. cloud-init can write networkd files without
   netplan (about 6 MiB less), but calls that renderer experimental, and it sets up policy routing for secondary
   network interfaces only through netplan.
