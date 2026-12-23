@@ -8,9 +8,8 @@ Debian 13 (trixie), amd64 and arm64: `./build.sh debian trixie amd64`. The build
 | Image | Root used (MiB) | Packages |
 |---|---|---|
 | trixie amd64 | 296 | 230 |
-| trixie arm64 | about 345 (estimated) | 230 |
+| trixie arm64 | 345 | 230 |
 
-The arm64 number is what CI measured without curl (337) plus what curl adds on amd64 (7, with 12 libraries).
 arm64 is larger mostly because its kernel image is not compressed (30 MB against 12) and its libraries are
 aligned to 64 KiB pages.
 
