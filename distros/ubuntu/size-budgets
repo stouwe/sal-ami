@@ -5,6 +5,6 @@
 # can explain (the CI job summary lists the packages that changed against main).
 # release  arch   max-used-MiB
 noble      amd64  335   # measured 318
-noble      arm64  375   # measured 357
+noble      arm64  370   # measured 353
 resolute   amd64  370   # measured 353
-resolute   arm64  410   # measured 389
+resolute   arm64  405   # measured 384
