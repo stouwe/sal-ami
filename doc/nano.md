@@ -23,7 +23,7 @@ network interfaces.
 | Secondary private IP addresses | configured from instance metadata | not configured |
 | EC2 Instance Connect | yes | no (an Instance Connect *Endpoint* works, with your own key) |
 | apt mirror | Ubuntu's EC2 mirror in the region | `archive.ubuntu.com` / `ports.ubuntu.com` |
-| Metadata unreachable | keeps trying for minutes | after at most 60 s sshd starts anyway |
+| Metadata unreachable | keeps trying for minutes | sshd starts anyway, after 60 s on the first boot and 10 s on later ones |
 | Data sources | EC2 and many others | EC2, IMDSv2 only |
 
 ## User-data
@@ -39,34 +39,56 @@ network interfaces.
 
 ## How sal-init decides
 
-An instance is new if its id differs from `/var/lib/sal-init/instance-id`, as on an AMI made from a nano
+An instance is new if its id differs from the one in `/var/lib/sal-init/instance`, as on an AMI made from a nano
 instance. That file is written last. If any step fails, the others still run and sshd still starts, but
 user-data does not run, `sal-init.service` is left failed, and the next boot does everything again, new host
 keys included.
 
 If the metadata service can't be reached at all, sal-init creates only missing host keys and changes nothing
-else. If you turn it off on a running instance, each boot is delayed by up to 60 s (not if it answers 403);
-`systemctl disable sal-init` avoids that.
+else. That is after 60 s on an instance that was never set up, and after 10 s on one that was: it continues as the
+instance it was before, with a warning. (So a copy of an instance that can't reach the metadata service on its
+first boot keeps the original's host keys until a later boot does reach it.)
 
 sshd waits for sal-init. On both releases systemd listens on port 22 earlier, so a client that connects
 in between waits rather than being refused.
 
-## Booting without an initramfs
+## Kernel and bootloader
+
+There is no initramfs and there are no GRUB packages. The EFI system partition holds one GRUB binary and a
+fixed `grub.cfg`, both made at build time:
+
+- `/boot/efi/EFI/BOOT/BOOTX64.EFI` (arm64: `BOOTAA64.EFI`), made from the release's own GRUB packages;
+- `/boot/efi/EFI/BOOT/grub.cfg` boots `/boot/vmlinuz`, and has a second entry for `/boot/vmlinuz.old`.
+
+Ubuntu's kernel packages keep those two links current themselves: the kernel installed last, and the one before
+it. If GRUB can't load the first one, it boots the second by itself. To choose the second, set `default=1`
+in `grub.cfg`. Kernel arguments are changed there too. Nothing overwrites the file.
+Installing an *older* kernel makes that one the default.
+
+**Remove a kernel with its modules:** `apt purge linux-image-X linux-modules-X`. If you name only the image, apt
+installs the unsigned build of the same kernel in its place.
+
+**apt does not update the bootloader.** GRUB's security fixes nearly all protect Secure Boot, which these images
+don't use, and this GRUB only reads files that root on the same instance wrote. New images get the current GRUB.
+To rebuild it on an instance (amd64; for arm64 use `grub-efi-arm64-bin`, `arm64-efi`, `BOOTAA64.EFI`, and leave out
+`serial terminal`):
+
+    sudo apt-get update
+    sudo apt-get install grub-efi-amd64-bin grub2-common
+    sudo grub-mkimage -O x86_64-efi -p /EFI/BOOT -o /boot/efi/EFI/BOOT/BOOTX64.EFI \
+      normal part_gpt fat ext2 search search_fs_uuid linux gzio echo ls cat test reboot halt serial terminal
+    sudo apt-get purge --autoremove grub-efi-amd64-bin grub2-common grub-common
+
+This also installs Python, which stays: `apt purge python3-minimal` and `apt autoremove` if nothing else needs it.
 
 NVMe, virtio, ext4 and GPT support are built into Ubuntu's aws kernels, and the kernel finds the root by its
 partition GUID (`root=PARTUUID=`). `tests/check-image.sh` fails the build if a kernel makes one of them a module.
-That protects new images, not running ones: a kernel upgrade on an instance has no such check. A root filesystem
-on LVM, RAID, LUKS, or a type that is a module (xfs, btrfs) needs `initramfs-tools` installed first.
+That protects new images, not running ones: a kernel upgrade on an instance has no such check. The root filesystem
+can't be moved to LVM, RAID, LUKS, or a type that is a module (xfs, btrfs).
 
-## Python
-
-GRUB depends on Python, for one script that sorts kernel versions. The package `sal-ami-no-python` replaces the
-script with a shell version and satisfies the dependency. The real `python3` installs normally next to it.
-Don't remove `sal-ami-no-python` without installing `python3` and `python3-apt`: apt would remove GRUB with it.
-
-One side effect: about 200 of the 7,000 Python packages in Ubuntu ask for `python3` without a version, so apt
-takes the stand-in and doesn't install Python. Among them are `cifs-utils`, `nfs-common` (only their Python
-helpers are affected) and `amazon-ec2-utils`. Run `apt install python3` as well for those.
+apt doesn't install recommended packages (`/etc/apt/apt.conf.d/90-nano`). The kernel packages recommend GRUB and
+initramfs-tools, so the first kernel upgrade would otherwise bring them back. If a package misses a feature you
+expect, install it with `--install-recommends`.
 
 ## Also left out
 
@@ -81,9 +103,9 @@ Kernel 7.0.0-1021-aws, 2026-12-23, amd64:
 | Image | Root used (MiB) | Free (MiB) | Packages |
 |---|---|---|---|
 | ubuntu noble | 322 | 626 | 224 |
-| ubuntu-nano noble | 221 | 726 | 155 |
+| ubuntu-nano noble | 200 | 747 | 143 |
 | ubuntu resolute | 358 | 590 | 238 |
-| ubuntu-nano resolute | 243 | 705 | 156 |
+| ubuntu-nano resolute | 218 | 730 | 143 |
 
 Where the difference comes from, in MiB of files on disk (the filesystem itself accounts for 2 more):
 
@@ -92,6 +114,7 @@ Where the difference comes from, in MiB of files on disk (the filesystem itself 
 | Python | 58.2 | 64.7 |
 | cloud-init, netplan and their libraries | 9.2 | 9.5 |
 | initrd, initramfs-tools, zstd | 12.1 | 15.7 |
+| GRUB packages and `/boot/grub` | 21.0 | 25.3 |
 | Kernel modules | 10.1 | 8.2 |
 | ec2-instance-connect with curl | 2.6 | 2.5 |
 | Everything else (tzdata, hwdb, package database, unused libraries, ...) | 6.4 | 11.9 |
@@ -101,5 +124,6 @@ standard image's. Not yet measured on EC2.
 
 ## Not tested
 
-- arm64 has not been booted. Its kernel configuration has the same drivers built in.
+- arm64 has not been booted. Its kernel configuration has the same drivers built in, and its GRUB has the
+  same modules.
 - IPv6-only subnets: sal-init uses the metadata service's IPv4 address only.

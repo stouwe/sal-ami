@@ -1,18 +1,10 @@
-# Bootloader steps. Sourced by build.sh; uses DISTRO, GRUB_TARGET, MNT, ROOT_UUID, ROOT_PARTUUID, EFI_UUID
-# and the distro config's INITRAMFS (default 1; 0: the image boots without one).
-
-# Sets ROOT_ARGS, the kernel's root= argument. Finding a filesystem by UUID is an initramfs's work;
-# without one, the kernel itself only knows partition GUIDs. rootwait: then nothing else waits for the
-# disk to appear either.
-bootloader_root_args() {
-  ROOT_ARGS="root=UUID=$ROOT_UUID"
-  [[ ${INITRAMFS:-1} == 1 ]] || ROOT_ARGS="root=PARTUUID=$ROOT_PARTUUID rootwait"
-}
+# Bootloader steps. Sourced by build.sh; uses DISTRO, GRUB_TARGET, MNT, ROOT_UUID, EFI_UUID,
+# ROOT_PARTUUID and the distro config's STATIC_BOOT (1: no GRUB packages and no initramfs in the image).
 
 # Must run before bootstrap_packages.
 # grub's postinst hooks run during kernel install; give them a sane config first.
 bootloader_defaults() {
-  bootloader_root_args
+  [[ ${STATIC_BOOT:-0} == 0 ]] || return 0
   # GRUB's serial terminal: x86 only. GRUB's "serial" there means the 16550 port com0; arm64-efi
   # has no com0 ("serial port `com0' isn't found") and its firmware console (ConOut) already
   # includes the UART. The kernel console= args cover both arches.
@@ -27,18 +19,13 @@ GRUB_SERIAL_COMMAND="serial --speed=115200 --unit=0 --word=8 --parity=no --stop=
 GRUB_DEFAULT=0
 GRUB_TIMEOUT=0
 GRUB_DISTRIBUTOR=$DISTRO
-GRUB_CMDLINE_LINUX="$ROOT_ARGS console=tty0 console=ttyS0,115200n8 nvme_core.io_timeout=4294967295"
+GRUB_CMDLINE_LINUX="root=UUID=$ROOT_UUID console=tty0 console=ttyS0,115200n8 nvme_core.io_timeout=4294967295"
 GRUB_CMDLINE_LINUX_DEFAULT=""
 GRUB_DISABLE_OS_PROBER=true
 GRUB_DISABLE_RECOVERY=true
 $grub_terminal
 EOT
-  if [[ ${INITRAMFS:-1} == 1 ]]; then
-    initramfs_config
-  else
-    # So that update-grub on a running instance writes root=PARTUUID= too, not a device name.
-    echo GRUB_DISABLE_LINUX_PARTUUID=false >> "$MNT/etc/default/grub"
-  fi
+  initramfs_config
 }
 
 # Replace initramfs-tools' default MODULES=most, which copies every storage, network, HID and filesystem
@@ -69,10 +56,11 @@ EOT
 
 # Must run after bootstrap_packages.
 bootloader_install() {
-  [[ ${INITRAMFS:-1} == 0 ]] || chroot "$MNT" update-initramfs -u -k all
+  if [[ ${STATIC_BOOT:-0} == 1 ]]; then bootloader_install_static; return; fi
+  chroot "$MNT" update-initramfs -u -k all
   chroot "$MNT" update-grub
-  # grub-mkconfig probes the *host* for the root device; force ours, drop device paths.
-  sed -i -E "s/root=(PART)?UUID=[A-Fa-f0-9-]*/${ROOT_ARGS%% *}/g; s| root=/dev/[^ \"]*||g" "$MNT/boot/grub/grub.cfg"
+  # grub-mkconfig probes the *host* for the root device; force our UUID, drop device paths.
+  sed -i "s|root=UUID=[A-Fa-f0-9-]*|root=UUID=$ROOT_UUID|g; s| root=/dev/[^ \"]*||g" "$MNT/boot/grub/grub.cfg"
   chroot "$MNT" grub-install --target="$GRUB_TARGET" --efi-directory=/boot/efi --no-nvram --removable
 
   # Locate the ESP by UUID so the image boots regardless of disk enumeration order.
@@ -81,5 +69,58 @@ search --no-floppy --fs-uuid --set=root $EFI_UUID
 set prefix=(\$root)/grub
 configfile \$prefix/grub.cfg
 EOT
-  grep -qF "$ROOT_ARGS" "$MNT/boot/grub/grub.cfg" || { echo "grub.cfg lacks $ROOT_ARGS" >&2; exit 1; }
+  grep -q "$ROOT_UUID" "$MNT/boot/grub/grub.cfg" || { echo "grub.cfg lacks root UUID" >&2; exit 1; }
+}
+
+# One GRUB binary and a fixed grub.cfg on the ESP, instead of GRUB packages that write a new config for
+# every kernel. The kernel packages keep /boot/vmlinuz (newest installed) and /boot/vmlinuz.old current by
+# themselves (linux-update-symlinks from linux-base), so the config never has to change.
+bootloader_install_static() {
+  local dir=/run/grub deb version modules bin serial=
+  # The release's own GRUB, never the build host's. Downloaded with every dependency the image lacks and
+  # unpacked in the chroot's /run (a tmpfs), not installed: nothing of it stays behind.
+  mkdir -p "$MNT$dir/debs/partial" "$MNT$dir/root"
+  chroot "$MNT" apt-get install -y -q --no-install-recommends --download-only -o "Dir::Cache::archives=$dir/debs" "$GRUB_PKG"
+  for deb in "$MNT$dir"/debs/*.deb; do chroot "$MNT" dpkg-deb -x "${deb#"$MNT"}" "$dir/root"; done
+  version=$(dpkg-deb -f "$MNT$dir/debs/$GRUB_PKG"_*.deb Version)
+
+  # gzio: arm64 kernels are gzip files. The other modules read the disk (GPT, ESP, ext4), run the config,
+  # or are for whoever has to fix a boot at the GRUB prompt.
+  modules="normal part_gpt fat ext2 search search_fs_uuid linux gzio echo ls cat test reboot halt"
+  case "$ARCH" in amd64) bin=BOOTX64.EFI ;; arm64) bin=BOOTAA64.EFI ;; esac
+  # GRUB's serial terminal is x86 only, see bootloader_defaults.
+  if [[ $ARCH == amd64 ]]; then
+    modules+=" serial terminal"
+    serial="serial --speed=115200 --unit=0 --word=8 --parity=no --stop=1
+terminal_input console serial
+terminal_output console serial"
+  fi
+  mkdir -p "$MNT/boot/efi/EFI/BOOT"
+  # The prefix has no device, so it is on the partition the binary was loaded from: GRUB reads
+  # EFI/BOOT/grub.cfg next to itself.
+  # shellcheck disable=SC2086  # a word list
+  chroot "$MNT" env LD_LIBRARY_PATH="$dir/root/usr/lib/$(uname -m)-linux-gnu:$dir/root/lib/$(uname -m)-linux-gnu" \
+    "$dir/root/usr/bin/grub-mkimage" -d "$dir/root/usr/lib/grub/$GRUB_TARGET" -O "$GRUB_TARGET" \
+    -p /EFI/BOOT -o "/boot/efi/EFI/BOOT/$bin" $modules
+  rm -rf "${MNT:?}$dir"
+
+  # In a file, not embedded in the binary: kernel arguments can be changed on an instance without GRUB's tools.
+  # root=: without an initramfs the kernel only knows partition GUIDs, not filesystem UUIDs. rootwait:
+  # nothing else waits for the disk to appear.
+  local args="root=PARTUUID=$ROOT_PARTUUID ro rootwait console=tty0 console=ttyS0,115200n8 nvme_core.io_timeout=4294967295"
+  cat > "$MNT/boot/efi/EFI/BOOT/grub.cfg" <<EOT
+# Written at build time and never regenerated; edit it to change kernel arguments. GRUB $version.
+$serial
+set timeout=0
+# To boot the previous kernel, set this to 1. GRUB does so by itself if it can't load the first one.
+set default=0
+set fallback=1
+search --no-floppy --fs-uuid --set=root $ROOT_UUID
+menuentry "Linux" {
+  linux /boot/vmlinuz $args
+}
+menuentry "Linux, previous kernel" {
+  linux /boot/vmlinuz.old $args
+}
+EOT
 }

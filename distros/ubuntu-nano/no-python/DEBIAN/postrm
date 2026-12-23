@@ -1,6 +1,0 @@
-#!/bin/sh
-set -e
-case "$1" in remove|disappear|abort-install)
-  dpkg-divert --package sal-ami-no-python --remove --rename --divert /usr/lib/grub/grub-sort-version.python \
-    /usr/lib/grub/grub-sort-version ;;
-esac

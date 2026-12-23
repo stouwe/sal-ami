@@ -8,9 +8,10 @@ source "$DISTRO_DIR/config.sh"
 # Keep Ubuntu's hook, to call it from the one below.
 eval "ubuntu_$(declare -f distro_pre_install)"
 
-# The aws kernels have the drivers to mount the root filesystem built in, so they need no initramfs.
-# tests/check-image.sh checks the drivers on every build.
-INITRAMFS=0
+# No initramfs: the aws kernels have the drivers to mount the root filesystem built in, and
+# tests/check-image.sh checks that on every build. No GRUB packages either: they depend on Python, and
+# without an initramfs a fixed GRUB config will do (lib/bootloader.sh, doc/nano.md).
+STATIC_BOOT=1
 
 # What it takes to log in, manage packages and run a service; replaces Ubuntu's list. Sizes are MB
 # on noble amd64, with the dependencies nothing else needs.
@@ -26,13 +27,14 @@ INITRAMFS=0
 # Dropped, `apt install` brings each one back:
 #  cloud-init, netplan.io, lsb-release and Python (with cloud-guest-utils' growpart, which needs Python too)
 #  initramfs-tools, zstd      no initramfs
+#  grub-*                     see STATIC_BOOT
 #  ec2-instance-connect       2.6 MB, nearly all of it curl and its libraries. SSH keys come from the key pair
 #                             or user-data; Instance Connect *Endpoints* work without it
 #  tzdata                     1.9 MB, came with Python. The clock is UTC
 #  less                       0.2 MB; journalctl and systemctl page with `more`
 #  iputils-ping               0.1 MB
 PACKAGES=(
-  "$GRUB_PKG" linux-image-aws udev
+  linux-image-aws udev
   systemd-sysv systemd-resolved systemd-timesyncd dbus
   openssh-server sudo iproute2 ca-certificates netbase libidn2-0
 )
@@ -47,12 +49,9 @@ distro_pre_install() {
   ubuntu_distro_pre_install
 
   cp "$NANO_DIR/dpkg-nano.conf" "$MNT/etc/dpkg/dpkg.cfg.d/04-nano"
-
-  # Ubuntu's GRUB depends on Python; see the package description.
-  cp -r "$NANO_DIR/no-python" "$MNT/tmp/no-python"
-  dpkg-deb --root-owner-group -b "$MNT/tmp/no-python" "$MNT/tmp/no-python.deb" >/dev/null
-  chroot "$MNT" dpkg -i /tmp/no-python.deb
-  rm -rf "$MNT/tmp/no-python" "$MNT/tmp/no-python.deb"
+  # Kernel packages recommend GRUB and initramfs-tools: without this, the first kernel upgrade on an
+  # instance would bring them back, and Python with them.
+  echo 'APT::Install-Recommends "false";' > "$MNT/etc/apt/apt.conf.d/90-nano"
 
   local src="$NANO_DIR/sal-init"
   install -D -m 755 "$src/sal-init" "$MNT/usr/lib/sal-init/sal-init"
