@@ -3,12 +3,16 @@
 
 # debootstrap the base system and write the static config files.
 bootstrap_base() {
-  debootstrap --variant="$BOOTSTRAP_VARIANT" "${BOOTSTRAP_EXTRA[@]}" --arch="$ARCH" "$RELEASE" "$MNT" "$BUILD_MIRROR"
+  # --force-check-gpg: without the distro's keyring on the build host, debootstrap would otherwise only warn
+  # and unpack whatever the mirror sends, over plain http, including the keys apt trusts from then on.
+  debootstrap --force-check-gpg --variant="$BOOTSTRAP_VARIANT" "${BOOTSTRAP_EXTRA[@]}" --arch="$ARCH" "$RELEASE" "$MNT" "$BUILD_MIRROR"
 
   mkdir -p "$MNT/etc/dpkg/dpkg.cfg.d"
-  cp "$DISTRO_DIR/dpkg-nodoc.conf" "$MNT/etc/dpkg/dpkg.cfg.d/01-nodoc"
-  cp "$DISTRO_DIR/dpkg-unused-data.conf" "$MNT/etc/dpkg/dpkg.cfg.d/02-unused-data"
-  cp "$DISTRO_DIR/dpkg-kernel-modules.conf" "$MNT/etc/dpkg/dpkg.cfg.d/03-kernel-modules"
+  local n=0 c
+  for c in nodoc unused-data kernel-modules; do   # dpkg-<name>.conf, those the distro has; the order matters to dpkg
+    n=$((n + 1))
+    if [[ -f "$DISTRO_DIR/dpkg-$c.conf" ]]; then cp "$DISTRO_DIR/dpkg-$c.conf" "$MNT/etc/dpkg/dpkg.cfg.d/0$n-$c"; fi
+  done
   bootstrap_apply_excludes
   distro_sources_list "$BUILD_MIRROR" > "$MNT/etc/apt/sources.list"   # finalize_cleanup switches to the live mirror
   rm -f "$MNT/etc/apt/sources.list.d/"*.sources   # noble+ ships deb822 sources; we use sources.list
@@ -78,6 +82,7 @@ EOPY
   done
   # dpkg can't leave out the directories of excluded kernel modules (see dpkg-kernel-modules.conf).
   # Runs after each kernel or modules package is installed.
+  [[ -f "$DISTRO_DIR/dpkg-kernel-modules.conf" ]] || return 0
   mkdir -p "$MNT/etc/kernel/postinst.d"
   cat > "$MNT/etc/kernel/postinst.d/sal-ami-empty-dirs" <<'EOT'
 #!/bin/sh
@@ -120,7 +125,7 @@ KbdInteractiveAuthentication no
 EOT
 
   # Time from the Amazon Time Sync Service: link-local, so it works on every EC2 instance, including
-  # private subnets without internet access (the default, ntp.ubuntu.com, needs outbound UDP 123).
+  # private subnets without internet access (the distros' default servers need outbound UDP 123).
   # FallbackNTP, not NTP: any server configured elsewhere (an NTP= drop-in such as cloud-init's ntp
   # module writes, or DHCP via networkd) replaces it instead of being listed after it.
   mkdir -p "$MNT/etc/systemd/timesyncd.conf.d"

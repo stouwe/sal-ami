@@ -17,6 +17,8 @@ finalize_cleanup() {
          "$MNT"/etc/ssh/ssh_host_* "$MNT/usr/sbin/policy-rc.d" \
          "$MNT/etc/tmpfiles.d/static-nodes-permissions.conf" \
          "$MNT/etc/.resolv.conf.systemd-resolved.bak"   # the build host's resolv.conf
+  # Package defaults ucf and dpkg put next to a config file we wrote first (/etc/default/grub).
+  find "$MNT/etc" -type f \( -name '*.ucf-*' -o -name '*.dpkg-*' \) -delete
   find "$MNT/var/log" -type f -delete
   rm -f "$MNT"/var/cache/debconf/*-old "$MNT"/var/lib/dpkg/*-old   # backups from the last package run
   : > "$MNT/etc/machine-id"          # regenerated on first boot
