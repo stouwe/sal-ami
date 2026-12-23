@@ -12,7 +12,7 @@ network interfaces.
 
 | | Standard image (cloud-init) | nano (sal-init) |
 |---|---|---|
-| SSH host keys | generated per instance, with the fingerprints in the console output | same |
+| SSH host keys | generated per instance, with the fingerprints in the console output | same; the fingerprint lines lack cloud-init's log prefix |
 | EC2 key pair | added to `ubuntu`'s `authorized_keys` | same |
 | Login user | created at boot, name configurable | `ubuntu`, in the image: locked password, sudo without one |
 | Hostname | from instance metadata or user-data | short name from instance metadata; a script can change it |
@@ -28,13 +28,16 @@ network interfaces.
 
 ## User-data
 
-- It must start with `#!`. It runs as root, once per instance, after `ssh.service` has started and
+- It must start with `#!`. It runs as root, once per instance, after sal-init has finished and
   `network-online.target` is reached. systemd stops waiting for the network after two minutes, and then the
-  script runs without it.
+  script runs without it. By then port 22 is open: systemd listens on it early in the boot and starts sshd for the
+  first connection. So `ssh.service` may not be running yet when the script starts, and `systemctl reload ssh`
+  can fail: use `try-reload-or-restart`.
 - It is stored as is, binary content included, in `/var/lib/sal-init/user-data` (readable by root only).
 - "Once" means at most once: it isn't run again if it fails or reboots the machine. A failure leaves
   `sal-init-user-data.service` failed.
 - Anything else is never executed. The warning names the kind of document, not its content.
+- At most 64 KiB is accepted. (EC2's own limit is 16 KiB.)
 - Logs: `journalctl -u sal-init -u sal-init-user-data`.
 
 `/run/sal-init/state` has `INSTANCE_ID`, `REGION` and `AVAILABILITY_ZONE` as `KEY=value` lines, for scripts.
@@ -48,15 +51,30 @@ host keys even if it can't reach the metadata service.
 A new instance first gets its host keys, and is recorded as soon as it has them. Then come four steps: login
 keys, user-data, region and Availability Zone, hostname. They don't depend on each other:
 
-- What can't work is logged as a warning and not tried again: no user `ubuntu`, a hostname that isn't one, or a
-  `~/.ssh` or `authorized_keys` that is a symbolic link (sal-init runs as root and doesn't follow it).
-- What could not be fetched or written stays in `/var/lib/sal-init/todo`. `sal-init.service` is then left failed, and
-  the next boot does only those steps. The host keys stay, and user-data still runs at most once.
-- An answer without a length, or shorter than its length, is never used: a script could be cut off halfway.
+- **Not tried again**, with one warning: what can't work. That is no user `ubuntu`; a `~/.ssh` or `authorized_keys`
+  that is a symbolic link, isn't a directory or file, or that `ubuntu` may not write; a listed key pair whose key
+  the service doesn't have; a hostname that isn't one or has more than 63 characters before the first dot; an
+  answer without one clear length (a script could be cut off halfway); and everything, if the metadata service is
+  disabled for the instance. An AMI with your keys in it can so be launched with the metadata service disabled,
+  without a failed unit.
+- **Tried again on the next boot**: what could not be fetched in time or not be written. It stays in
+  `/var/lib/sal-init/todo`, and `sal-init.service` is left failed for as long as something is in there. The next boot
+  does only those steps. The host keys stay, and user-data still runs at most once.
 
 A new instance waits up to 60 s for the metadata service to answer, and then up to 15 s per step. With nothing left
 to do, later boots make no request at all; with steps left they wait 10 s. sshd starts in any case.
-sal-init never adds host keys to an instance that is set up, so a key type you delete stays deleted.
+
+**A late step acts on the instance as it is then.** If the metadata service first answers weeks after the launch,
+that boot runs the user-data script for the first time, and sets the metadata hostname over one you set by hand. If
+one of several key pairs was missing, it also adds the others again, even if you removed them since. There is no time
+limit on purpose: a new instance that could not get its login key has no other way in than a next boot. To cancel
+what is left, empty the file (`sudo truncate -s 0 /var/lib/sal-init/todo`). To have a step done after all, for
+example after enabling the metadata service, add its name: `login-keys`, `user-data`, `placement` or `hostname`.
+
+**Host keys** are made for a new instance, and on any boot that finds none at all. So you can delete them before
+making an AMI and start the original again (it gets new ones). If you delete only some types, those stay away.
+
+sal-init reads and writes `~/.ssh` as `ubuntu`, not as root, so nothing `ubuntu` puts there can lead it elsewhere.
 
 Where the hardware has no instance id (other hypervisors), sal-init asks the metadata service on every boot, 10 s
 at most on an instance that is set up. If there is no answer, it continues as the instance it was before, with a
