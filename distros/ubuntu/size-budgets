@@ -12,7 +12,7 @@
 # from a run that tested three kernel upgrades. A ~ means estimated, not measured: the upgrade test fails if the
 # upgrades take more than that.
 # release  arch   max-used  upgrade
-noble      amd64  335       457   # measured 317; lowest free 174
-noble      arm64  370       ~470  # measured 352; upgrade estimated from amd64 and an earlier arm64 run
-resolute   amd64  370       485   # measured 352; lowest free 111
-resolute   arm64  405       ~495  # measured 383; upgrade estimated, as for noble
+noble      amd64  335       457   # measured 317; lowest free 175
+noble      arm64  370       480   # measured 352; lowest free 117
+resolute   amd64  370       486   # measured 352; lowest free 112
+resolute   arm64  405       489   # measured 383; lowest free 76
