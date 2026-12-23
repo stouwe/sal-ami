@@ -40,21 +40,43 @@ EOT
   mkdir -p "$MNT/etc/tmpfiles.d"; ln -s /dev/null "$MNT/etc/tmpfiles.d/static-nodes-permissions.conf"
 }
 
-# debootstrap unpacked the base packages before the dpkg excludes were in place: delete what they match,
-# so those packages look as they will after their first upgrade.
+# debootstrap unpacked the base packages before the dpkg excludes were in place: delete what dpkg would not
+# have unpacked, so those packages look as they will after their first upgrade. Same rules as dpkg's
+# filter_should_skip(): the last matching line decides, but an excluded symlink or directory stays if its path
+# starts with the part of any path-include before its first wildcard. Directories go only when empty.
 bootstrap_apply_excludes() {
   python3 - "$MNT" <<'EOPY'
-import fnmatch, glob, os, sys
+import fnmatch, glob, os, re, sys
 root = sys.argv[1]
 rules = [line.strip().split("=", 1) for conf in sorted(glob.glob(f"{root}/etc/dpkg/dpkg.cfg.d/*"))
          for line in open(conf) if line.startswith(("path-exclude=", "path-include="))]
-for d, _, files in os.walk(root):
-    for f in files:
-        path = os.path.join(d, f)
-        last = [kind for kind, pattern in rules if fnmatch.fnmatchcase(path[len(root):], pattern)][-1:]
-        if last == ["path-exclude"]:   # like dpkg: the last matching rule decides
-            os.unlink(path)
+prefixes = tuple(re.split(r"[*?[\\]", pattern)[0].rstrip("/") for kind, pattern in rules if kind == "path-include")
+
+def skipped(path):
+    name = path[len(root):]
+    last = [kind for kind, pattern in rules if fnmatch.fnmatchcase(name, pattern)][-1:]
+    if last != ["path-exclude"]:
+        return False
+    return not ((os.path.islink(path) or os.path.isdir(path)) and name.startswith(prefixes))
+
+for d, dirs, files in os.walk(root, topdown=False):   # bottom-up: a directory after its contents
+    for path in (os.path.join(d, name) for name in files + dirs):
+        if skipped(path):
+            if os.path.isdir(path) and not os.path.islink(path):
+                if not os.listdir(path):
+                    os.rmdir(path)
+            else:
+                os.unlink(path)
 EOPY
+  # dpkg can't leave out the directories of excluded kernel modules (see dpkg-kernel-modules.conf).
+  # Runs after each kernel or modules package is installed.
+  mkdir -p "$MNT/etc/kernel/postinst.d"
+  cat > "$MNT/etc/kernel/postinst.d/sal-ami-empty-dirs" <<'EOT'
+#!/bin/sh
+# Remove the directories /etc/dpkg/dpkg.cfg.d/03-kernel-modules left empty. $1: kernel version
+find "/lib/modules/$1/kernel" -type d -empty -delete
+EOT
+  chmod +x "$MNT/etc/kernel/postinst.d/sal-ami-empty-dirs"
 }
 
 # Bind/tmpfs mounts the chroot needs. build.sh's cleanup trap unmounts them (umount -R).
