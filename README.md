@@ -4,7 +4,7 @@
 
 **sal** stands for **S**ize-**A**ware **L**inux. sal-ami builds minimal-size AMIs for popular Linux distros, starting with Ubuntu and Debian ([doc/debian.md](doc/debian.md)).
 
-The goal is the smallest image that is still a normal server: a 1 GiB root volume (the EBS minimum) with enough free space left for `apt upgrade` to work on a running instance. Image size is measured, budgeted and enforced in CI, so it cannot creep up unnoticed.
+The goal is the smallest image that is still a normal server: a 1 GiB root volume (the EBS minimum) with enough free space left to keep installing updates, new kernels included ([doc/upgrade-test.md](doc/upgrade-test.md)). Image size is measured, budgeted and enforced in CI, so it cannot creep up unnoticed.
 
 Images are built to a raw disk image with a plain root shell script (no Packer, no AWS credentials, runs locally). They are published to EC2 only after they have booted and passed smoke tests on a real instance.
 
@@ -33,7 +33,8 @@ the snapshot (or `null`) and every installed package version.
 - boot config: GPT/ESP, fstab and grub.cfg by UUID, removable EFI loader, `console=ttyS0`;
 - build leftovers: no SSH host keys, machine-id, passwords, authorized_keys, logs, apt caches or cloud-init state;
 - size budget: root used <= the image's line in `distros/<distro>/size-budgets`
-  (`MAX_USED_MIB` overrides it) and free >= `MIN_FREE_MIB` (300).
+  (`MAX_USED_MIB` overrides it), and enough free for repeated kernel upgrades: what they took at their peak when
+  measured, from the same line, plus 50 MiB (`MIN_FREE_MIB` overrides the sum).
 
 In CI the job summary also shows what changed in size since the last `main` build of the same image: root MiB,
 package count and the packages added, removed or resized ([tests/size-diff-main.sh](tests/size-diff-main.sh)).

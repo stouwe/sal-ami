@@ -1,10 +1,22 @@
 # Upgrade test
 
-Principle 1: on a 1 GiB volume, `apt-get update && apt-get dist-upgrade` keeps working, kernel after kernel, for
-a user who never cleans up. This test installs real updates on such a disk and reboots into the result.
+**The promise** (principle 1): on a 1 GiB volume, a user who only ever runs `apt-get update` and
+`apt-get dist-upgrade` can install one kernel upgrade after another, without `clean` or `autoremove`, whether or not
+they reboot in between.
 
-**Status, 2026-12-23: noble, resolute and trixie pass on amd64**, with three kernel upgrades in a row, with and
-without reboots in between. resolute has the least room: 94 MiB free at the lowest point. arm64 is not tested.
+**Tested**: amd64, in QEMU, three kernel upgrades in a row on noble, resolute and trixie (2026-12-23). CI repeats two
+in a row for every image. **arm64 is not measured yet**: its numbers are estimates until CI has run.
+
+**What it costs**:
+- `apt` commands that read the package lists take 2.5 to 4 times as long (4 to 6 seconds instead of 1 to 2 for a
+  small install on one vCPU), because apt rebuilds its cache in memory each time.
+- `apt-get` removes old kernels by itself, and doesn't keep downloaded packages. Three kernels stay after an
+  upgrade. See [Keeping more kernels](#keeping-more-kernels).
+
+**The limit**: it holds for the image as shipped. Whatever else is stored on the root volume comes out of the same space.
+On resolute, the tightest image, up to about 50 MiB is safe, and about 90 MiB makes an upgrade like the
+largest one measured fail. `df` doesn't show that: it says 325 MiB free between upgrades, because an upgrade
+needs about 250 of them for a while. Keep 300 MiB free on resolute, or use a larger volume. 2 GiB is plenty.
 
 ## Results
 
@@ -42,10 +54,7 @@ The third upgrade is the largest: a month of updates plus a kernel. About 25 to 
 packages. If all of them were updated at once, that would be 61 (noble), 70 (resolute) and 74 MiB (trixie), so
 the worst month costs resolute about 42 MiB more and leaves it about 50. Root has 10 MiB beyond what `df` shows.
 
-What a user installs or stores comes out of the same margin. On resolute, 50 to 90 MiB of it can make a
-kernel upgrade fail. Instances that hold more than the image need a larger volume; 2 GiB takes away the problem.
-
-arm64 is an estimate from package sizes: kernel downloads are 6 to 8 MiB larger, and the images use 31 to 47 MiB
+The arm64 estimate is from package sizes: kernel downloads are 6 to 8 MiB larger, and the images use 31 to 48 MiB
 more. Lowest free would be about 60 on resolute and 115 on noble. resolute arm64 is then only just above the
 floor of `tests/check-image.sh`.
 
@@ -94,6 +103,16 @@ and caches on disk:
 
 `apt-get update` took 6 to 18 seconds with every setting, without a clear order. Nothing ran out of memory.
 
+### Keeping more kernels
+
+`APT::Get::AutomaticRemove::Kernels "true"` in `/etc/apt/apt.conf.d/60sal-ami` is what removes them. It never removes the
+running or the newest one, and never a kernel installed by hand. On a volume with room for it (110 MiB each on
+Ubuntu, 55 on Debian), to have
+
+- one specific kernel stay: `sudo apt-mark manual linux-image-<version>`;
+- all of them stay: put `APT::Get::AutomaticRemove::Kernels "false";` in a file that sorts later, such as
+  `/etc/apt/apt.conf.d/90local`. `apt-get autoremove` then still removes them when you run it.
+
 To get apt's defaults back on a larger volume, delete `/etc/apt/apt.conf.d/60sal-ami`; for the journal,
 `/etc/systemd/journald.conf.d/60-sal-ami.conf`.
 
@@ -102,8 +121,12 @@ To get apt's defaults back on a larger volume, delete `/etc/apt/apt.conf.d/60sal
 `tests/check-image.sh` used to demand 300 MiB free "for apt upgrade". The images had twice that and still failed,
 so the number said nothing. It now demands what the heaviest measured series took at its peak (resolute: 502)
 plus a reserve of 50, per image, in the `size-budgets` files. That stops an image from growing into the space
-upgrades need, also when someone raises its size budget. It can't see that an upgrade itself got heavier; this
-test does.
+upgrades need, also when someone raises its size budget.
+
+It can't see that an upgrade itself got heavier, or that an estimate was wrong. This test does: it computes what
+the upgrades took at their peak and prints it next to the number in `size-budgets`. Numbers with a `~` there are
+estimates, and the test fails if the upgrades take more. For a measured number it prints a note, since the reserve
+is there for heavier months.
 
 ## What it does
 
@@ -127,7 +150,7 @@ doesn't install some other kernel to fill the gap: that would measure an upgrade
 
 ## Running it
 
-In CI it is the `upgrade-test` job, one leg per amd64 image: built from packages of 56 days ago, upgraded to 28 days
+In CI it is the `upgrade-test` job, one leg per image: built from packages of 56 days ago, upgraded to 28 days
 ago and then to today. No other job waits for it. The same locally:
 
     export OUT_DIR=$PWD/out/upgrade-test
@@ -147,7 +170,8 @@ adds 2 to 4 minutes per image. Pick timestamps with a new kernel in each step:
 ## Limits
 
 - QEMU, not EC2.
-- amd64 only: CI's arm64 runners have no KVM.
+- CI's arm64 runners have no KVM, so there the test is slow and takes fewer samples of the free space. Without KVM
+  the two upgrades took 16 (trixie) to 24 minutes (resolute) here, on amd64.
 - The result depends on what is pending that day. A mirror that changes or fails during the run can fail it.
 - Very short dips in free space can fall between two samples.
 - On an overloaded host a reboot can take longer than the boot test's `TIMEOUT` (300 s).
