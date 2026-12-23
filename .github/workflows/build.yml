@@ -151,24 +151,21 @@ jobs:
             out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}/manifest.json
           retention-days: 7
 
-  # Does an instance on a 1 GiB volume survive its first month of updates, kernel included (principle 1,
-  # doc/upgrade-test.md)? Builds an image from four-week-old packages and upgrades it against the live
-  # mirror. No other job needs this one: a flaky mirror must not block a merge or a publish.
+  # Does an instance on a 1 GiB volume keep taking updates, kernels included (principle 1,
+  # doc/upgrade-test.md)? Builds an image from eight-week-old packages and upgrades it twice. No other
+  # job needs this one: a flaky mirror must not block a merge or a publish.
   upgrade-test:
     name: upgrade test ${{ matrix.image.distro }} ${{ matrix.image.release }} ${{ matrix.image.arch }}
     needs: plan
     if: github.event.action != 'closed' && (github.event_name != 'schedule' || github.event.schedule == '17 5 * * 1')
     runs-on: ${{ matrix.image.runner }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.image.arch == 'arm64' && 90 || 45 }}   # arm64 runners have no KVM
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
         image: ${{ fromJSON(needs.plan.outputs.build) }}
-        # amd64 only: arm64 runners have no KVM, and an upgrade with an initramfs build is slow under TCG.
-        exclude:
-          - image: { arch: arm64 }
     steps:
       - uses: actions/checkout@v7
 
@@ -176,7 +173,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk dosfstools mtools e2fsprogs qemu-utils openssh-client ${{ matrix.image.qemu }}
+            debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk dosfstools mtools e2fsprogs qemu-utils openssh-client kmod initramfs-tools-core ${{ matrix.image.qemu }}
 
       # Two upgrades, because the second has one more kernel on the disk than the first.
       - name: Build raw image from packages of 56 days ago
@@ -190,7 +187,8 @@ jobs:
         run: tests/check-image.sh ${{ matrix.image.distro }} ${{ matrix.image.release }} ${{ matrix.image.arch }}
 
       - name: Enable KVM
-        run: sudo chmod 666 /dev/kvm   # only root can open it on hosted runners
+        if: matrix.image.arch == 'amd64'   # arm64 runners have none
+        run: sudo chmod 666 /dev/kvm       # only root can open it on hosted runners
 
       - name: Upgrade test on a 1 GiB disk (QEMU + fake EC2 IMDS)
         run: UPGRADE=1 UPGRADE_SUMMARY=$GITHUB_STEP_SUMMARY tests/boot.sh ${{ matrix.image.distro }} ${{ matrix.image.release }} ${{ matrix.image.arch }}
