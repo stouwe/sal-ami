@@ -1,5 +1,5 @@
 #!/bin/bash
-# publish/publish.sh's upload retries and snapshot cleanup, with a fake `aws` and `coldsnap`.
+# publish/publish.sh's upload retries, snapshot cleanup and sparse upload, with a fake `aws` and `coldsnap`.
 # Usage: tests/publish-test.sh
 set -euo pipefail
 
@@ -19,17 +19,18 @@ NAME="sal-ami-d-r-amd64-20260102-030405-$(sha256sum "$TMP/out/d-r-amd64/image.ra
 # $FAKE/snapshots: one "<id> <Name> <number of listings that don't show it yet>" per line.
 # coldsnap: call n makes snapshot id(n) and fails for the first $FAIL_UPLOADS calls, printing what
 # $ERROR says: id (names the snapshot), silent (doesn't), refused (EC2 rejected StartSnapshot, so there
-# is no snapshot), panic (a source path that looks a bit like an id).
+# is no snapshot), panic (a source path that looks a bit like an id). $FAKE/uploads: each call's blocks.
 cat >"$TMP/bin/coldsnap" <<'FAKE'
 #!/bin/bash
 n=$(($(cat "$FAKE/n" 2>/dev/null || echo 0) + 1)); echo $n >"$FAKE/n"
 id=snap-0000000000000000$n
+if [[ " $* " == *" --omit-zero-blocks "* ]]; then echo sparse >>"$FAKE/uploads"; else echo full >>"$FAKE/uploads"; fi
 if ((n <= FAIL_UPLOADS)) && [[ $ERROR == refused ]]; then
   echo "Failed to upload snapshot: Failed to start snapshot: service error: throttled" >&2; exit 1
 fi
 while [[ $1 == -* || $1 == upload ]]; do
   [[ $1 == --tag && $2 == Key=Name,* ]] && name=${2#*Value=}
-  [[ $1 == --no-progress || $1 == upload ]] && shift || shift 2
+  [[ $1 == --no-progress || $1 == --omit-zero-blocks || $1 == upload ]] && shift || shift 2
 done
 lag=$LAG; ((n <= FAIL_UPLOADS)) || lag=0
 echo "$id $name $lag" >>"$FAKE/snapshots"
@@ -44,13 +45,14 @@ if ((n <= FAIL_UPLOADS)); then
 fi
 echo "$id"
 FAKE
-# aws. STALE=1: the listing keeps showing deleted snapshots. LIST_FAILS=1: it fails once a snapshot
+# aws. SNAPSHOT_ENCRYPTED: what EC2 says about an uploaded snapshot. STALE=1: the listing keeps showing deleted snapshots. LIST_FAILS=1: it fails once a snapshot
 # exists. DELETE_FAILS=1: deleting fails.
 cat >"$TMP/bin/aws" <<'FAKE'
 #!/bin/bash
 case "$2" in
   describe-images) if [[ -f "$FAKE/ami" ]]; then cat "$FAKE/ami"; else echo None; fi ;;
   describe-snapshots)
+    [[ "$*" != *"--snapshot-ids"*"Snapshots[0].Encrypted"* ]] || { echo "${SNAPSHOT_ENCRYPTED:-False}"; exit; }
     # Only the query publish.sh is meant to send, applied to the Name tag.
     query=${*: -1}
     name=$(sed -n "s/^Snapshots\[?Tags\[?Key=='Name' && Value=='\([^']*\)'\]\]\.SnapshotId$/\1/p" <<<"$query")
@@ -73,7 +75,7 @@ chmod +x "$TMP/bin/aws" "$TMP/bin/coldsnap"
 FAKE="$TMP/state"   # not STATE: publish.sh has a variable of that name
 reset() {
   rm -rf "$FAKE"; mkdir "$FAKE"; : >"$FAKE/snapshots"; : >"$FAKE/deleted"
-  export FAKE FAIL_UPLOADS=0 ERROR=id LAG=0 STALE="" LIST_FAILS="" DELETE_FAILS="" FAIL_REGISTER="" HANG="" SWEEP_ONLY=""
+  export FAKE FAIL_UPLOADS=0 ERROR=id LAG=0 STALE="" LIST_FAILS="" DELETE_FAILS="" FAIL_REGISTER="" HANG="" SWEEP_ONLY="" SNAPSHOT_ENCRYPTED=""
 }
 publish() {
   PATH="$TMP/bin:$PATH" GITHUB_REF='' AWS_REGION=x RETRY_DELAY=0 POLL_DELAY=0 "$@" "$TMP/publish/publish.sh" d r amd64
@@ -123,6 +125,33 @@ run "sweep only waits for the listing" 0 "" 1 no
 reset; echo "snap-00000000000000002 $NAME 3" >"$FAKE/snapshots"; echo "snap-00000000000000001" >"$FAKE/deleted"
 SWEEP_ONLY=1 STALE=1; run "sweep only is not satisfied by a deleted one" 0 "" 1,2 no
 reset; SWEEP_ONLY=1; run "sweep only with nothing to find" 0 "" "" no
+
+# Sparse upload: only with check-image.sh's proof for this very image, the same on every attempt.
+manifest="$TMP/out/d-r-amd64/manifest.json"
+cp "$manifest" "$TMP/manifest.plain"
+prove() { jq --arg s "$1" '.sparse_proof = $s' "$TMP/manifest.plain" >"$manifest"; }
+# blocks <test name> <what each coldsnap call uploaded, comma-separated>
+blocks() {
+  local got; got=$(paste -sd, "$FAKE/uploads")
+  if [[ "$got" == "$2" ]]; then echo "PASS $1"
+  else echo "FAIL $1: uploads were $got, want $2"; cat "$TMP/log"; FAILS=$((FAILS + 1)); fi
+}
+sha=$(jq -r .image_sha256 "$manifest")
+reset; run "no proof: upload works" 0 1 "" no
+blocks "no proof: every block" full
+prove "$sha"
+reset; FAIL_UPLOADS=1 LAG=99; run "sparse: failed attempt is removed and retried" 0 2 1 no
+blocks "sparse: the retry omits the same blocks" sparse,sparse
+reset; FAIL_UPLOADS=3 LAG=99; run "sparse: every attempt fails" 1 "" 1,2,3 no
+blocks "sparse: no attempt falls back to another selection" sparse,sparse,sparse
+reset; SNAPSHOT_ENCRYPTED=True; run "sparse: encrypted snapshot is replaced" 0 2 1 no
+blocks "sparse: encrypted snapshot is replaced by a full one" sparse,full
+reset; FULL_UPLOAD=1; export FULL_UPLOAD; run "FULL_UPLOAD with a proof" 0 1 "" no
+blocks "FULL_UPLOAD: every block" full
+unset FULL_UPLOAD
+prove "another image"; reset; run "proof of another image" 0 1 "" no
+blocks "proof of another image: every block" full
+cp "$TMP/manifest.plain" "$manifest"
 
 # Cancelled mid-upload: the runner signals the whole process group.
 for error in id silent; do

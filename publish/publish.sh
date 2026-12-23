@@ -5,9 +5,10 @@
 #        cancelled or failed publish, which may have been killed before it could clean up).
 # Input:  out/<distro>-<release>-<arch>/{image.raw,manifest.json}   (from build.sh)
 # Output: out/<distro>-<release>-<arch>/ami.json
-# Needs AWS credentials and AWS_REGION. Launches no instances; the AMI is tagged
-# sal-ami:status=candidate; tests/ec2-smoke.sh records its result in sal-ami:smoke-test, and only
-# promotion changes the status (principle 8).
+# Needs AWS credentials and AWS_REGION. FULL_UPLOAD=1 uploads every block, zeros included; it fails
+# if this image is already registered with a snapshot that lacks some.
+# Launches no instances; the AMI is tagged sal-ami:status=candidate; tests/ec2-smoke.sh records its
+# result in sal-ami:smoke-test, and only promotion changes the status (principle 8).
 set -euo pipefail
 
 DISTRO=${1:?usage: $0 <distro> <release> <arch>}
@@ -57,8 +58,13 @@ TAGS=(
 )
 
 write_ami_json() {
+  local size   # informational, so a failed lookup doesn't fail the publish
+  size=$(aws ec2 describe-snapshots --snapshot-ids "$SNAP" --output json \
+           --query 'Snapshots[0].FullSnapshotSizeInBytes') || size=null
   jq -n --arg image_id "$AMI" --arg snapshot_id "$SNAP" --arg name "$NAME" --arg region "$AWS_REGION" \
-    '{image_id: $image_id, snapshot_id: $snapshot_id, name: $name, region: $region}' > "$OUT/ami.json"
+    --argjson snapshot_bytes "${size:-null}" \
+    '{image_id: $image_id, snapshot_id: $snapshot_id, name: $name, region: $region,
+      snapshot_bytes: $snapshot_bytes}' > "$OUT/ami.json"
   cat "$OUT/ami.json"
 }
 
@@ -144,6 +150,13 @@ if [[ "$EXISTING" != None* ]]; then
   if [[ "$STATE" == available || "$STATE" == pending ]]; then
     echo "Already published as $AMI ($STATE)"
     aws ec2 wait image-available --image-ids "$AMI"
+    if [[ "${FULL_UPLOAD:-}" == 1 ]]; then
+      stored=$(aws ec2 describe-snapshots --snapshot-ids "$SNAP" --output text \
+                 --query 'Snapshots[0].FullSnapshotSizeInBytes')
+      [[ "$stored" == "$(stat -c %s "$IMG")" ]] || die "FULL_UPLOAD=1, but $AMI's snapshot $SNAP stores \
+$stored of $(stat -c %s "$IMG") bytes. Build a new image, or, if $AMI is an unused candidate, remove it \
+(aws ec2 deregister-image --image-id $AMI; aws ec2 delete-snapshot --snapshot-id $SNAP) and publish again."
+    fi
     write_ami_json
     final_sweep "$SNAP" 1
     exit 0
@@ -176,31 +189,60 @@ trap 'exit 143' TERM
 coldsnap_tags=()
 for t in "${TAGS[@]}"; do coldsnap_tags+=(--tag "Key=${t%%=*},Value=${t#*=}"); done
 
-echo "Uploading $IMG as an EBS snapshot ($AWS_REGION)"
-# The volume size defaults to the image size (1 GiB); users grow it at launch.
-# All blocks are uploaded, zeros included: with EBS encryption by default, blocks that were
-# never written don't read back as zeros.
+# upload [coldsnap flags...]: sets SNAP. The volume size defaults to the image size (1 GiB); users
+# grow it at launch.
 # coldsnap gives up on a block after a few quick retries, so a burst of EBS errors (several runs
 # uploading at once) fails the whole upload: try again after a pause, with a new snapshot.
-for attempt in 1 2 3; do
-  UPLOADING=1
-  if coldsnap upload --no-progress --description "$DESC" "${coldsnap_tags[@]}" "$IMG" \
-       2>&1 >"$WORK/snapshot-id" | tee "$WORK/coldsnap.log" >&2; then
-    break
-  fi
-  (( attempt < 3 )) || die "upload failed $attempt times"
-  echo "Upload attempt $attempt failed; removing its snapshot before trying again" >&2
-  failed_upload
+upload() {
+  local attempt
+  echo "Uploading $IMG as an EBS snapshot ($AWS_REGION)${*:+ with $*}"
+  for attempt in 1 2 3; do
+    UPLOADING=1
+    if coldsnap upload --no-progress "$@" --description "$DESC" "${coldsnap_tags[@]}" "$IMG" \
+         2>&1 >"$WORK/snapshot-id" | tee "$WORK/coldsnap.log" >&2; then
+      break
+    fi
+    (( attempt < 3 )) || die "upload failed $attempt times"
+    echo "Upload attempt $attempt failed; removing its snapshot before trying again" >&2
+    failed_upload
+    UPLOADING=""
+    # Jitter, so that legs throttled together don't come back together.
+    sleep $(( attempt * RETRY_DELAY + RANDOM % (RETRY_DELAY + 1) ))
+    sweep "" 1   # what has shown up in the listing by now
+  done
+  SNAP=$(<"$WORK/snapshot-id")
   UPLOADING=""
-  # Jitter, so that legs throttled together don't come back together.
-  sleep $(( attempt * RETRY_DELAY + RANDOM % (RETRY_DELAY + 1) ))
-  sweep "" 1   # what has shown up in the listing by now
-done
-SNAP=$(<"$WORK/snapshot-id")
-UPLOADING=""
-echo "Snapshot: $SNAP"
-# aws's waiter allows ~10 min; coldsnap's own --wait gives up after ~3.
-aws ec2 wait snapshot-completed --snapshot-ids "$SNAP"
+  echo "Snapshot: $SNAP"
+  # aws's waiter allows ~10 min; coldsnap's own --wait gives up after ~3.
+  aws ec2 wait snapshot-completed --snapshot-ids "$SNAP"
+}
+
+# About half of the image is all-zero 512 KiB blocks (57% for noble amd64, 53% for resolute amd64,
+# when this was written), so leave them out of the snapshot. Omitted blocks read as zeros on an
+# unencrypted volume, but as random data on an encrypted one (the zeros on disk, decrypted),
+# including a volume encrypted only when an unencrypted snapshot is launched or copied:
+#   https://docs.aws.amazon.com/ebs/latest/userguide/data-protection.html (new volumes are "zeroed
+#     or contain cryptographically pseudorandom data"; it doesn't say which applies when)
+#   https://github.com/awslabs/coldsnap/issues/395, https://github.com/awslabs/coldsnap/pull/472
+#     (maintainers; the latter tested it against EBS)
+# So this needs proof that nothing in use is in an omitted block: tests/check-image.sh records the
+# image's sha256 in the manifest (tests/check-sparse.py). And if EBS encrypted the snapshot, which
+# the publish role can't ask about beforehand, don't rely on it: upload every block.
+if [[ "${FULL_UPLOAD:-}" == 1 ]]; then
+  upload
+elif [[ $(jq -r '.sparse_proof // empty' "$MANIFEST") != "$SHA" ]]; then
+  echo "tests/check-image.sh has not shown this image safe to upload without its zero blocks; uploading all of it"
+  upload
+else
+  upload --omit-zero-blocks
+  encrypted=$(aws ec2 describe-snapshots --snapshot-ids "$SNAP" --query 'Snapshots[0].Encrypted' --output text)
+  if [[ "$encrypted" != False ]]; then
+    echo "$SNAP is encrypted; replacing it with a full upload"
+    delete_snapshot "$SNAP" || true   # warned; the sweep before exiting tries again
+    SNAP=""
+    upload
+  fi
+fi
 
 tag_spec=$(jq -cn '[{ResourceType: "image",
   Tags: [$ARGS.positional[] | capture("^(?<Key>[^=]+)=(?<Value>.*)$")]}]' --args "${TAGS[@]}")
