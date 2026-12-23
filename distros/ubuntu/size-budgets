@@ -7,4 +7,4 @@
 noble      amd64  335   # measured 318
 noble      arm64  370   # measured 353
 resolute   amd64  370   # measured 353
-resolute   arm64  405   # measured 384
+resolute   arm64  1   # measured 384
