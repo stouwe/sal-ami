@@ -3,6 +3,10 @@
 #
 #  - The image is never modified: the guest writes to a qcow2 overlay that is
 #    larger than the image, so growpart/resize2fs on first boot is exercised.
+#  - If check-image.sh proved the image safe to upload without its zero blocks
+#    (manifest.json: sparse_proof), the overlay is on a copy with random data in
+#    those blocks, the worst case (an encrypted volume). The EC2 smoke test still
+#    boots what was uploaded, so nothing is lost by not booting the plain image.
 #  - SMBIOS says "Amazon EC2" and tests/imds.py serves IMDSv2 at 169.254.169.254.
 #  - First boot: tests/guest-checks.sh runs over SSH (cloud-init, systemd, DNS,
 #    time sync, apt, credentials, root growth, ...).
@@ -14,6 +18,7 @@
 # Usage: tests/boot.sh <distro> <release> <arch>
 # Env:   DISK=nvme|virtio (root disk bus, default nvme), DISK_SIZE (overlay size, default 4G),
 #        TIMEOUT (seconds per boot, default 300), KEEP_LOG (copy serial log here),
+#        SCRAMBLE (1/0: force the scrambled or the plain image), SCRAMBLE_SEED (default random),
 #        OUT_DIR (build directory, default out/<distro>-<release>-<arch>),
 #        MEM (MiB, default 1024), SMP (vCPUs, default up to 4),
 #        UPGRADE=1 (default DISK_SIZE is then 1G and MEM 512), UPGRADE_VIA (snapshots to upgrade to, in
@@ -68,6 +73,9 @@ else ACCEL=(-accel tcg -cpu "${QEMU_CPU:-$TCG_CPU}"); echo "note: no KVM, using 
 SMP=${SMP:-$(( $(nproc) < 4 ? $(nproc) : 4 ))}   # MTTCG: more vCPUs parallelize boot
 echo "boot.sh: ${ACCEL[*]} -smp $SMP"
 
+SCRAMBLE=${SCRAMBLE:-$(jq -r 'if .sparse_proof then 1 else 0 end' "${IMG%/*}/manifest.json" 2>/dev/null || echo 0)}
+SCRAMBLED=${IMG%/*}/scrambled-boot-$$.raw   # 1 GiB: next to the image, not on /tmp
+
 WORK=$(mktemp -d); QPID=; IPID=
 cleanup() {
   local rc=$?
@@ -76,7 +84,7 @@ cleanup() {
   if [[ -n "${KEEP_LOG:-}" ]]; then cat "$WORK"/firmware.log "$WORK"/serial.log > "$KEEP_LOG" 2>/dev/null; fi
   if [[ -n "$QPID" ]]; then kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null; fi
   if [[ -n "$IPID" ]]; then kill "$IPID" 2>/dev/null; fi
-  rm -rf "$WORK"
+  rm -rf "$WORK" "$SCRAMBLED"
 }
 trap cleanup EXIT
 # upgrade_summary <exit status>: the RESULT lines, one line per upgrade, and as a table in $UPGRADE_SUMMARY.
@@ -129,6 +137,12 @@ fail() {
 }
 
 cp "$FW_VARS" "$WORK/vars.fd"
+if [[ $SCRAMBLE == 1 ]]; then
+  python3 -I "$ROOT_DIR/tests/check-sparse.py" --scramble "$IMG" "$SCRAMBLED" ${SCRAMBLE_SEED:+"$SCRAMBLE_SEED"}
+  IMG=$SCRAMBLED
+else
+  echo "booting the image as built, not scrambled (SCRAMBLE=0, or no sparse proof: no blocks are omitted)"
+fi
 qemu-img create -q -f qcow2 -F raw -b "$IMG" "$WORK/disk.qcow2" "$DISK_SIZE"
 # Root must end up >90% of the overlay: with one larger than the image, proves growpart + resize2fs ran.
 # At the image's own size there is nothing to grow; the guest checks that the filesystem fills its partition.
