@@ -1,0 +1,62 @@
+# Build and test locally
+
+[images.json](../images.json) lists the images CI builds: one distro, release and arch per entry.
+
+Host needs, as packages on Ubuntu or Debian: `debootstrap ubuntu-keyring debian-archive-keyring qemu-system-x86
+qemu-utils ovmf gdisk parted dosfstools e2fsprogs python3 openssh-client kmod initramfs-tools-core`, and sudo.
+arm64 images are built on an arm64 host, with `qemu-system-arm qemu-efi-aarch64` instead of `qemu-system-x86 ovmf`.
+Each keyring is needed only for that distro's images; without it, the build refuses to start.
+Read/write access to `/dev/kvm` makes the boot test fast; without it QEMU falls back to TCG.
+
+    ./build.sh ubuntu noble amd64              # -> out/ubuntu-noble-amd64/{image.raw,manifest.json,packages.tsv}
+    tests/check-image.sh ubuntu noble amd64    # static checks, no boot (uses sudo)
+    tests/boot.sh ubuntu noble amd64           # boots in QEMU/OVMF, NVMe root disk
+    DISK=virtio tests/boot.sh ubuntu noble amd64
+
+Set `SNAPSHOT=<YYYYMMDDTHHMMSSZ>` (e.g. `SNAPSHOT=20261201T000000Z ./build.sh ubuntu noble amd64`) to build
+from the distro's snapshot service (snapshot.ubuntu.com or snapshot.debian.org) for reproducible package versions. The image's own
+`sources.list` still points at the live mirror, so instances keep getting updates. `manifest.json` records
+the snapshot (or `null`) and every installed package version.
+
+## Static checks
+
+`tests/check-image.sh` attaches the image read-only and checks:
+- boot config: GPT/ESP, fstab and grub.cfg by UUID, removable EFI loader, `console=ttyS0`;
+- build leftovers: no SSH host keys, machine-id, passwords, authorized_keys, logs, apt caches or cloud-init state;
+- size budget: root used <= the image's line in `distros/<distro>/size-budgets`
+  (`MAX_USED_MIB` overrides it) and free >= `MIN_FREE_MIB` (300).
+
+In CI the job summary also shows what changed in size since the last `main` build of the same image: root MiB,
+package count and the packages added, removed or resized ([tests/size-diff-main.sh](../tests/size-diff-main.sh)).
+It is informational and never fails the build. To compare two build directories locally:
+`tests/size-diff.py <baseline-dir> <new-dir>`.
+
+## Boot test
+
+`tests/boot.sh` fakes EC2: SMBIOS identifies the VM as Amazon EC2 and `tests/imds.py` serves an
+IMDSv2 (token-required) metadata service on 169.254.169.254. The guest boots from a 4 GiB qcow2 overlay
+(the image itself is never modified), so the first boot must grow the root filesystem. Over SSH,
+`tests/guest-checks.sh` then checks:
+- systemd reports `running` (no failed units);
+- `cloud-init status` is done with no errors or warnings;
+- the `aws` datasource, instance id, region and hostname from IMDS and user-data;
+- `sudo`, locked passwords, key-only sshd, generated host keys and machine-id;
+- the root device and filesystem, and that the root fs was grown;
+- networking from IMDS metadata, a default route, DNS via systemd-resolved, NTP sync from the expected server, `apt-get update`.
+  The image syncs from Amazon Time Sync (169.254.169.123), which QEMU can't provide, so this test's user-data
+  switches the guest to ntp.ubuntu.com; the EC2 smoke test checks the real server.
+
+The guest then reboots, must come back with the same SSH host keys and pass the checks again, and
+powers off. Finally the test fails if any IMDS request was made without a token (IMDSv1) or if there
+was no kernel output on `ttyS0`.
+
+## Lint
+
+`tests/lint.sh` runs CI's `lint` job: shellcheck on every `*.sh` (settings in `.shellcheckrc`), actionlint on
+the workflow (a pinned container image), syntax checks of `publish/iam/*.json` and every `*.py`, the
+`images.json` check and the size diff tests. It needs `jq`, `python3` and `docker` (shellcheck runs from a
+pinned container image too).
+
+## Layout
+
+`build.sh` (generic entry point), `lib/` (shared build steps), `distros/<distro>/` (packages, mirrors, excluded files, size budgets), `publish/` (snapshot, AMI, promotion, retention, IAM policies), `tests/`.

@@ -4,6 +4,9 @@ Measured on 2026-12-23 in eu-north-1 with [tests/ec2-bench.sh](../tests/ec2-benc
 image (Debian: see the label), with warm snapshots and `unlimited` CPU credits. Ranges, definitions and
 caveats are below. SSH ready and Boot finished count from the launch request.
 
+**The nano rows are not from a released image**: they were measured on candidate images of pull request #23, which is
+not merged. `main` does not build nano.
+
 x86_64, t3.micro:
 
 | Image | SSH ready, s | Boot finished, s | Reboot to SSH, s | First-boot CPU, s | Memory used, MiB | Root used, MiB | Packages | Minimum volume, GiB |
@@ -53,11 +56,11 @@ In short:
 
 - **sal-ami Ubuntu**: the images promoted at about 04:18 UTC that day. `main` has since promoted rebuilds with the same
   content, so their ids differ from today's `latest`.
-- **sal-ami nano**: pull-request candidates, from before two rounds of fixes to its first-boot agent. The fixes
+- **sal-ami nano**: candidates of pull request #23, from before two rounds of fixes to its first-boot agent. The fixes
   are functional and not expected to change the timing, but the fixed images were not measured. nano 26.04 ended every
   boot `degraded`: `systemd-repart.service` failed with "Can't fit requested partitions into available free space
   (1004K)", because the volume was exactly the size of the image. That is fixed too, by aligning the end of the partition.
-- **sal-ami Debian**: candidates from before `curl` was added (about 7 MiB) and before a fix to GRUB's debconf settings.
+- **sal-ami Debian**: candidates from before `curl` was added (about 7 MiB and 13 packages) and before a fix to GRUB's debconf settings.
   The images promoted since use 297 MiB (amd64) and 345 MiB (arm64) in CI's measurement, taken on the image
   before it boots; the numbers here are from running instances. The candidates were deleted when the pull request merged, late in the
   session, so there are 4 runs on x86_64 and 3 on arm64. The other 3 launches failed because the AMI was gone.
@@ -304,7 +307,7 @@ point to CPU credits, not to the image.
 
 ## Reproduce
 
-Needs AWS credentials, `jq` and the network of the [EC2 smoke test](../README.md#ec2-smoke-test-ci). Results go to
+Needs AWS credentials, `jq` and the network of the [EC2 smoke test](pipeline.md#ec2-smoke-test-ci). Results go to
 `out/bench/` (or `BENCH_OUT`). 100 runs take about an hour and cost a few cents.
 
     export AWS_REGION=eu-north-1 SUBNET_IDS=subnet-x SECURITY_GROUP_IDS=sg-x INSTANCE_CONNECT_ENDPOINT_ID=eice-x
