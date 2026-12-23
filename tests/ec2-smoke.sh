@@ -205,7 +205,8 @@ ssh-keygen -q -t ed25519 -N '' -f "$WORK/key" -C sal-ami-smoke
 # minutes after each boot, and instance-initiated shutdown terminates it. runcmd enables it late in
 # the first boot. Not systemd-run in bootcmd: that runs in cloud-init.service, ordered before
 # sysinit.target, and hung the boot there (even with --no-block).
-cat > "$WORK/user-data" <<EOT
+case "$TEST_INIT" in
+cloud-init) cat > "$WORK/user-data" <<EOT
 #cloud-config
 hostname: $HOSTNAME_WANT
 ssh_authorized_keys:
@@ -225,6 +226,23 @@ write_files:
 runcmd:
   - [systemctl, enable, --now, sal-ami-smoke-deadline.timer]
 EOT
+;;
+sal-init) cat > "$WORK/user-data" <<EOT
+#!/bin/sh -e
+cd /etc/systemd/system
+printf '[Timer]\\nOnBootSec=${LIFETIME_MIN}min\\n[Install]\\nWantedBy=timers.target\\n' > sal-ami-smoke-deadline.timer
+printf '[Service]\\nType=oneshot\\nExecStart=/usr/bin/systemctl poweroff\\n' > sal-ami-smoke-deadline.service
+systemctl enable --now sal-ami-smoke-deadline.timer
+echo $HOSTNAME_WANT > /etc/hostname
+hostname $HOSTNAME_WANT
+install -d -m 700 -o $TEST_USER -g $TEST_USER ~$TEST_USER/.ssh
+echo '$(cat "$WORK/key.pub")' > ~$TEST_USER/.ssh/authorized_keys
+chown $TEST_USER:$TEST_USER ~$TEST_USER/.ssh/authorized_keys
+chmod 600 ~$TEST_USER/.ssh/authorized_keys
+EOT
+;;
+*) die "no user-data for TEST_INIT=$TEST_INIT" ;;
+esac
 
 # Keep the keys in sync with publish/iam/smoke-test-policy.json.
 tags=$(jq -cn --arg name "sal-ami-smoke-$AMI_NAME" --arg ami "$AMI" --arg ref "$GIT_REF" \
@@ -383,7 +401,7 @@ wait_boot() {
 }
 
 GUEST_ENV=$(printf '%s=%q ' SAL_USER "$TEST_USER" SAL_KERNEL "$TEST_KERNEL" \
-  SAL_APT_HOST "$TEST_APT_HOST" SAL_INIT "$TEST_INIT" SAL_NO_MODULES "${TEST_NO_MODULES:-}")   # quoted for the guest's shell
+  SAL_APT_HOST "$TEST_APT_HOST" SAL_INIT "$TEST_INIT" SAL_NO_MODULES "${TEST_NO_MODULES:-}" SAL_NO_PING "${TEST_NO_PING:-}")   # quoted for the guest's shell
 guest_checks() {  # guest_checks <first|second>
   local rc=0
   gssh 900 "$GUEST_ENV" bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$((VOLUME_SIZE * 1024 * 9 / 10))" "$AWS_REGION" \

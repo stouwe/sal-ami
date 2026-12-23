@@ -3,11 +3,11 @@
 # Every check runs; the script exits non-zero if any failed.
 # Usage: bash -s -- <boot: first|second> <hostname> <instance-id> <root-dev> <min-root-mib> [region] [ntp-server]
 # Env (from the distro config's TEST_*, see distros/ubuntu/config.sh; defaults are Ubuntu's):
-#   SAL_USER, SAL_KERNEL, SAL_APT_HOST, SAL_INIT, SAL_NO_MODULES
+#   SAL_USER, SAL_KERNEL, SAL_APT_HOST, SAL_INIT, SAL_NO_MODULES, SAL_NO_PING
 set -uo pipefail
 BOOT=$1 WANT_HOST=$2 WANT_IID=$3 WANT_ROOT=$4 MIN_ROOT_MIB=$5 WANT_REGION=${6:-us-east-1} WANT_NTP=${7:-169.254.169.123}
 SAL_USER=${SAL_USER:-ubuntu} SAL_KERNEL=${SAL_KERNEL:--aws$} SAL_APT_HOST=${SAL_APT_HOST:-archive.ubuntu.com}
-SAL_INIT=${SAL_INIT:-cloud-init} SAL_NO_MODULES=${SAL_NO_MODULES:-}
+SAL_INIT=${SAL_INIT:-cloud-init} SAL_NO_MODULES=${SAL_NO_MODULES:-} SAL_NO_PING=${SAL_NO_PING:-}
 FAILS=0
 ok()   { echo "PASS $1: $2"; }
 bad()  { echo "FAIL $1: $2"; FAILS=$((FAILS + 1)); }
@@ -39,6 +39,16 @@ check datasource aws "$(cloud-init query v1.cloud_name 2>&1)"
 iid=$(cloud-init query v1.instance_id 2>&1)
 region=$(cloud-init query v1.region 2>&1)
 ;;
+sal-init)
+check sal-init "active success" "$(systemctl is-active sal-init) $(systemctl show -P Result sal-init)"
+# The user-data script runs on the first boot only.
+want=inactive; [[ $BOOT == first ]] && want=active
+check sal-init-user-data "$want success" "$(systemctl is-active sal-init-user-data) $(systemctl show -P Result sal-init-user-data)"
+check no-cloud-init ok "$(command -v cloud-init || echo ok)"
+check no-python ok "$(command -v python3 || echo ok)"
+iid=$(sed -n 's/^INSTANCE_ID=//p' /run/sal-init/state)
+region=$(sed -n 's/^REGION=//p' /run/sal-init/state)
+;;
 *) bad init "no checks for SAL_INIT=$SAL_INIT" ;;
 esac
 check instance-id "$WANT_IID" "$iid"
@@ -46,6 +56,10 @@ check region "$WANT_REGION" "$region"
 check hostname "$WANT_HOST" "$(hostname)"
 [[ $(uname -r) =~ $SAL_KERNEL ]] && ok kernel-flavour "$(uname -r)" || bad kernel-flavour "$(uname -r) does not match $SAL_KERNEL"
 check console-ttyS0 yes "$(grep -qw 'console=ttyS0,115200n8' /proc/cmdline && echo yes || echo no)"
+
+# udev loads the drivers that are modules. EC2's network driver (ena) is one; QEMU's virtio-net is not,
+# so without udev only the EC2 test would fail.
+check udev active "$(systemctl is-active systemd-udevd)"
 
 # Access and credentials.
 check sudo ok "$(sudo -n true 2>&1 && echo ok)"
@@ -57,12 +71,12 @@ n_keys=$(ls /etc/ssh/ssh_host_*_key.pub 2>/dev/null | wc -l)
 [[ $n_keys -ge 1 ]] && ok ssh-host-keys "$n_keys generated" || bad ssh-host-keys "none in /etc/ssh"
 check machine-id ok "$(grep -qE '^[0-9a-f]{32}$' /etc/machine-id && echo ok || cat /etc/machine-id)"
 
-# Root filesystem: by expected device, ext4, grown to the volume size by growpart.
+# Root filesystem: by expected device, ext4, grown to the volume size.
 read -r src fstype size < <(findmnt -bno SOURCE,FSTYPE,SIZE /)
 check root-device "$WANT_ROOT" "$src"
 check root-fstype ext4 "$fstype"
 [[ $((size / 1048576)) -ge $MIN_ROOT_MIB ]] && ok root-grown "$((size / 1048576)) MiB" \
-  || bad root-grown "$((size / 1048576)) MiB < $MIN_ROOT_MIB MiB (growpart/resize2fs did not run?)"
+  || bad root-grown "$((size / 1048576)) MiB < $MIN_ROOT_MIB MiB (partition or filesystem not grown?)"
 
 # Networking: network config from IMDS (written by the first-boot system), default route, DNS via resolved stub.
 if [[ $SAL_INIT == cloud-init ]]; then
@@ -80,7 +94,7 @@ done
 check dns ok "$dns"
 
 # Unprivileged ping: needs the file capability on ping (kept by the build) or net.ipv4.ping_group_range.
-check ping ok "$(ping -c1 -W5 127.0.0.1 >/dev/null 2>&1 && echo ok)"
+if [[ -z $SAL_NO_PING ]]; then check ping ok "$(ping -c1 -W5 127.0.0.1 >/dev/null 2>&1 && echo ok)"; fi
 
 # Time sync (systemd-timesyncd) within 90 s, from the expected server (on EC2: Amazon Time Sync).
 for _ in $(seq 90); do
