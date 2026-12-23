@@ -12,6 +12,10 @@
 #    Spot price in the given subnets' AZs. The cheapest that launches wins; after MAX_ATTEMPTS Spot
 #    failures (e.g. no capacity) it falls back to On-Demand, unless ON_DEMAND_FALLBACK=0.
 #  - The root volume is VOLUME_SIZE GiB, larger than the image, so the root fs must grow on first boot.
+#  - ENCRYPTED=1 launches with an encrypted root volume (AWS-managed key aws/ebs), so the blocks a
+#    sparse snapshot omits read as random data: the worst case for publish.sh's sparse upload. For a
+#    manual run with administrator credentials; CI's role may not use KMS. The result tags the AMI
+#    like any run.
 #  - First boot: guest checks. Then the guest reboots, must come back with the same SSH host keys
 #    and pass the checks again.
 #  - The instance is always terminated: on exit, on failure and on INT/TERM. In CI, a scheduled
@@ -36,7 +40,7 @@
 #         choices), SECURITY_GROUP_IDS (must allow SSH from the Instance Connect Endpoint),
 #         optional: INSTANCE_CONNECT_ENDPOINT_ID (default: the CLI finds the VPC's endpoint),
 #         INSTANCE_TYPES, MIN_MEMORY_MIB (512), MAX_MEMORY_MIB (4096), MAX_ATTEMPTS (5),
-#         ON_DEMAND_FALLBACK (1), VOLUME_SIZE (4; the CI role allows up to 8), TIMEOUT (seconds per boot, 600),
+#         ENCRYPTED (0), ON_DEMAND_FALLBACK (1), VOLUME_SIZE (4; the CI role allows up to 8), TIMEOUT (seconds per boot, 600),
 #         LIFETIME_MIN (45), KEEP_FAILED (0), RUN_ID (default: random; tagged sal-ami:smoke-run on the
 #         instance, so a launch whose response got lost can still be found and terminated).
 set -euo pipefail
@@ -56,6 +60,7 @@ VOLUME_SIZE=${VOLUME_SIZE:-4}
 TIMEOUT=${TIMEOUT:-600}
 LIFETIME_MIN=${LIFETIME_MIN:-45}
 KEEP_FAILED=${KEEP_FAILED:-0}
+ENCRYPTED=${ENCRYPTED:-0}
 GIT_REF=${GITHUB_REF:-local}
 HOSTNAME_WANT=sal-ami-smoke
 ROOT_DEV=/dev/nvme0n1p2      # EBS volumes are NVMe devices on Nitro
@@ -200,8 +205,9 @@ tags=$(jq -cn --arg name "sal-ami-smoke-$AMI_NAME" --arg ami "$AMI" --arg ref "$
   '[{Key: "Name", Value: $name}, {Key: "sal-ami:role", Value: "smoke-test"}, {Key: "sal-ami:smoke-run", Value: $run},
     {Key: "sal-ami:smoke-test-of", Value: $ami}, {Key: "sal-ami:git-ref", Value: $ref}]')
 tag_spec=$(jq -cn --argjson t "$tags" '[{ResourceType: "instance", Tags: $t}, {ResourceType: "volume", Tags: $t}]')
-bdm=$(jq -cn --argjson size "$VOLUME_SIZE" \
-  '[{DeviceName: "/dev/xvda", Ebs: {VolumeSize: $size, VolumeType: "gp3", DeleteOnTermination: true}}]')
+bdm=$(jq -cn --argjson size "$VOLUME_SIZE" --arg encrypted "$ENCRYPTED" \
+  '[{DeviceName: "/dev/xvda", Ebs: ({VolumeSize: $size, VolumeType: "gp3", DeleteOnTermination: true}
+     + (if $encrypted == "1" then {Encrypted: true, KmsKeyId: "alias/aws/ebs"} else {} end))}]')
 
 # launch <spot|on-demand> <type> <subnet>: prints the instance id
 launch() {
