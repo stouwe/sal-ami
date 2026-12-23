@@ -239,12 +239,14 @@ jobs:
             echo "Snapshot size: $stored (as large as the image: every block was uploaded)"
             echo '```'; cat "$OUT/ami.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
-      # Hand-off to the EC2 smoke test.
+      # Hand-off to the EC2 smoke test; the manifest is for the metrics job.
       - uses: actions/upload-artifact@v7
         if: steps.upstream.outputs.ok == 'true'
         with:
           name: ami-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
-          path: ${{ env.OUT }}/ami.json
+          path: |
+            ${{ env.OUT }}/ami.json
+            ${{ env.OUT }}/manifest.json
 
   # Launches each candidate AMI on the cheapest Spot instance, private address only, and runs the guest
   # checks over SSH through an EC2 Instance Connect Endpoint (tests/ec2-smoke.sh). Tags the AMI
@@ -383,6 +385,32 @@ jobs:
         run: |
           { echo "### ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}"
             echo '```'; cat "$OUT/promote.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  # Appends this run's size and boot-time measurements to the gh-pages branch and refreshes the page that
+  # charts them (metrics/update.sh, doc/metrics.md). Only runs on main; does nothing if the repository has no
+  # gh-pages branch. The only job that can write to the repository, and it gets no AWS credentials; it only
+  # reads checked fields from the artifacts. No concurrency group: GitHub would cancel a waiting run and lose
+  # its measurements. The script retries when another run pushes first.
+  metrics:
+    name: record metrics
+    needs: smoke-test
+    if: >-
+      !cancelled() && needs.smoke-test.result != 'skipped' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.schedule == '17 5 * * 1')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: "{ami,smoke-test}-*"
+          path: artifacts
+
+      - name: Record metrics
+        run: metrics/update.sh artifacts
 
   # Backstop for smoke-test instances whose runner died before any cleanup ran and whose guest never
   # reached its deadline timer. Runs from main on a schedule; IAM lets only such a run terminate

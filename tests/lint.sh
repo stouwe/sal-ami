@@ -25,5 +25,6 @@ tests/size-diff-test.sh
 tests/upstream-leg-test.sh
 tests/publish-test.sh
 tests/ec2-smoke-skip-test.sh
+tests/metrics-test.sh
 
 echo "LINT PASSED"

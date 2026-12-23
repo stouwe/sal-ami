@@ -139,6 +139,8 @@ fi
 echo "INFO boot-id: $(cat /proc/sys/kernel/random/boot_id)"
 echo "INFO kernel: $(uname -r)"
 echo "INFO boot time: $(systemd-analyze 2>&1 | head -1)"
+# The same times, for tests/ec2-smoke.sh: microseconds since the kernel started (doc/metrics.md).
+systemctl show -p UserspaceTimestampMonotonic -p FinishTimestampMonotonic | sed 's/^/METRIC /'
 echo "INFO root: $src $((size / 1048576)) MiB, $(df -m --output=avail / | tail -1 | tr -d ' ') MiB free"
 echo "INFO journal errors this boot: $(sudo -n journalctl -b -p err --no-pager -q | wc -l)"
 sudo -n journalctl -b -p err --no-pager -q | sed 's/^/  /' | head -20

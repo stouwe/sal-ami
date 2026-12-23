@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>sal-ami: image size and boot time</title>
+<link rel="icon" href="data:,">
+<!-- Reads data/metrics.jsonl and data/bench.json next to it (doc/metrics.md). No build step, no dependencies.
+     Data only reaches the page through textContent and attributes set by svg() and el(). -->
+<style>
+:root {
+  --page: #f9f9f9; --surface: #fff; --ink: #191919; --ink-2: #666; --grid: #e7e7e7; --axis: #c2c2c2;
+  --border: rgba(11, 11, 11, .1); --amd64: #257de0; --arm64: #f47230; --other: #a3a3a3;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --grid: #303030; --axis: #474747;
+    --border: rgba(255, 255, 255, .1); --amd64: #338ced; --arm64: #e76624; --other: #6e6e6e;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1120px; margin: 0 auto; padding: 32px 16px 48px; }
+h1 { font-size: 24px; line-height: 1.25; margin: 0 0 4px; }
+h2 { font-size: 18px; margin: 0; }
+h3 { font-size: 14px; margin: 0; }
+p { margin: 0; color: var(--ink-2); max-width: 75ch; }
+a { color: inherit; }
+section { margin-top: 40px; }
+.head { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 4px; }
+select { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 5px 8px; max-width: 100%; }
+.legend { display: flex; gap: 16px; font-size: 13px; color: var(--ink-2); margin-left: auto; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 12px; margin-top: 12px; }
+#bench .grid { grid-template-columns: repeat(auto-fill, minmax(min(440px, 100%), 1fr)); }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px; min-width: 0; }
+svg { display: block; width: 100%; height: auto; margin-top: 4px; touch-action: pan-y; }
+svg text { fill: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+svg text.value { fill: var(--ink); font-weight: 600; }
+.scroll { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; margin-top: 12px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { padding: 7px 10px; text-align: right; white-space: nowrap; border-top: 1px solid var(--grid); }
+thead th { border-top: 0; white-space: normal; vertical-align: bottom; color: var(--ink-2); font-weight: 500; }
+th:first-child, td:first-child { text-align: left; }
+tbody th { font-weight: 600; }
+summary { cursor: pointer; }
+details .scroll { max-height: 480px; overflow-y: auto; }
+.bar { display: grid; grid-template-columns: minmax(0, 11.5em) 1fr; gap: 8px; align-items: center; font-size: 12px; margin-top: 6px; }
+.bar > span { overflow-wrap: anywhere; line-height: 1.2; }
+.track { display: flex; align-items: center; gap: 6px; padding-right: 6em; }
+.track i { height: 14px; min-width: 2px; border-radius: 0 4px 4px 0; flex: none; }
+.track b { font-weight: 500; white-space: nowrap; }
+#tip { position: fixed; pointer-events: none; background: var(--surface); color: var(--ink); border: 1px solid var(--axis); border-radius: 6px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .15); padding: 8px 10px; font-size: 12px; max-width: 260px; z-index: 1; }
+#tip div:first-child { font-weight: 600; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>sal-ami: image size and boot time</h1>
+  <p id="intro">Every image built from <code>main</code> that passed its test on a real EC2 instance. The charts have one step per run.</p>
+  <p id="error" role="alert" hidden></p>
+
+  <section id="latest" hidden>
+    <h2>Latest images</h2>
+    <div class="scroll"><table></table></div>
+  </section>
+
+  <section id="size" hidden>
+    <div class="head"><h2>Size over time</h2><select aria-label="Size measurement"></select></div>
+    <p></p>
+    <div class="grid"></div>
+  </section>
+
+  <section id="speed" hidden>
+    <div class="head"><h2>Boot time over time</h2><select aria-label="Boot time measurement"></select></div>
+    <p></p>
+    <div class="grid"></div>
+  </section>
+
+  <section id="bench" hidden>
+    <div class="head"><h2>Compared to the official images</h2><select aria-label="Architecture"></select></div>
+    <p></p>
+    <div class="grid"></div>
+  </section>
+
+  <section id="all" hidden>
+    <details><summary>All measurements</summary><div class="scroll"><table></table></div></details>
+  </section>
+</main>
+<div id="tip" hidden></div>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const MIB = 1048576;
+const ARCHES = ["amd64", "arm64"];
+const add = (a, b) => a == null || b == null ? null : a + b;
+const mib = b => b == null ? null : b / MIB;
+
+const SIZE = [
+  { name: "Disk used", unit: "MiB", get: r => mib(r.used_bytes), note: "Space used on the root filesystem of the freshly built image." },
+  { name: "Packages", unit: "", get: r => r.packages, note: "Number of installed packages." },
+  { name: "Snapshot", unit: "MiB", get: r => mib(r.snapshot_bytes), note: "Blocks stored in the EBS snapshot. All-zero blocks are left out if that is proven safe for the image; otherwise this is the whole 1 GiB volume." },
+];
+const SPEED = [
+  { name: "Launch to SSH", unit: "s", get: r => r.boot?.ssh_s, note: "From the launch until the first SSH login, in steps of about 5 s." },
+  { name: "First boot, kernel to finished", unit: "s", get: r => add(r.boot?.kernel_s, r.boot?.userspace_s), note: "From the kernel's start until systemd finished booting, as measured inside the instance." },
+  { name: "Reboot to SSH", unit: "s", get: r => r.reboot?.ssh_s, note: "From the reboot command until the next SSH login, in steps of about 5 s." },
+];
+const NOISE = " One boot per image, on the cheapest Spot type of that moment, so expect noise: look at the trend. A line only connects tests on the same instance type.";
+
+function el(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...kids);
+  return e;
+}
+function svg(tag, attrs = {}, text) {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  return e;
+}
+const fmt = (v, unit, digits) => v == null ? "–"
+  : v.toLocaleString("en", { maximumFractionDigits: digits ?? (v < 100 && !Number.isInteger(v) ? 1 : 0) }) + (unit ? " " + unit : "");
+const day = t => t.slice(0, 10);
+const titleCase = s => s.split("-").map(w => w[0].toUpperCase() + w.slice(1)).join(" ");
+const family = r => titleCase(r.distro) + " " + r.release;
+const groupBy = (rows, key) => rows.reduce((m, r) => m.set(key(r), [...(m.get(key(r)) || []), r]), new Map());
+
+// On <owner>.github.io/<repo>/ the repository is known, so runs and commits can be links.
+const repo = location.hostname.endsWith(".github.io")
+  ? `https://github.com/${location.hostname.split(".")[0]}/${location.pathname.split("/")[1] || location.hostname}` : null;
+const link = (path, text) => repo ? el("a", { href: `${repo}/${path}` }, text) : text;
+
+function showTip(lines, x, y) {
+  const tip = $("#tip");
+  tip.replaceChildren(...lines.map(l => el("div", {}, l)));
+  tip.hidden = false;
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = Math.max(4, Math.min(x + 14, innerWidth - w - 4)) + "px";
+  tip.style.top = (y + h + 20 > innerHeight ? Math.max(4, y - h - 12) : y + 14) + "px";
+}
+const hideTip = () => { $("#tip").hidden = true; };
+
+// Round tick step: at most `n` steps up to max.
+function step(max, n) {
+  const p = 10 ** Math.floor(Math.log10(max / n));
+  return [1, 2, 5, 10].map(m => m * p).find(s => max / s <= n);
+}
+
+// One panel: an image's amd64 and arm64 history. Scales are shared by all panels.
+// The x axis has one step per run on main, not a time scale: runs come in bursts, days apart.
+function chart(name, rows, metric, runs, max) {
+  const W = 340, H = 190, L = 38, R = 66, T = 10, B = 22;
+  const s = step(max, 4), top = Math.ceil(max / s) * s;
+  const x = run => L + 6 + (runs.length === 1 ? .5 : runs.findIndex(r => r.run === run) / (runs.length - 1)) * (W - L - R - 6);
+  const y = v => H - B - v / top * (H - T - B);
+  const g = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${name}, ${metric.name} over time; the values are in the table "All measurements"` });
+  for (let v = 0; v <= top + s / 2; v += s) {
+    g.append(svg("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: v ? "var(--grid)" : "var(--axis)" }),
+      svg("text", { x: L - 6, y: y(v) + 4, "text-anchor": "end" }, fmt(v)));
+  }
+  g.append(svg("text", { x: L, y: H - 6 }, day(runs[0].time)));
+  if (runs.length > 1) g.append(svg("text", { x: W - R + 6, y: H - 6, "text-anchor": "end" }, day(runs.at(-1).time)));
+
+  const points = [], ends = [];
+  for (const arch of ARCHES) {
+    const pts = rows.filter(r => r.arch === arch && metric.get(r) != null)
+      .map(r => ({ r, x: x(r.run), y: y(metric.get(r)), v: metric.get(r) }));
+    if (!pts.length) continue;
+    let d = "", prev;
+    for (const p of pts) {
+      const joined = prev && (metric.unit !== "s" || prev.r.instance_type === p.r.instance_type);
+      d += `${joined ? "L" : "M"}${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+      prev = p;
+    }
+    g.append(svg("path", { d, fill: "none", stroke: `var(--${arch})`, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    for (const p of pts) g.append(svg("circle", { cx: p.x, cy: p.y, r: runs.length > 12 ? 2.5 : 4, fill: `var(--${arch})` }));
+    points.push(...pts);
+    ends.push(pts.at(-1));
+  }
+  // The latest values beside their points, moved apart if they would overlap.
+  ends.sort((a, b) => a.y - b.y);
+  const gap = ends.length > 1 ? Math.max(0, 13 - (ends[1].y - ends[0].y)) / 2 : 0;
+  ends.forEach((p, i) => g.append(svg("text", { class: "value", x: p.x + 8, y: p.y + 4 + (i ? gap : -gap) }, fmt(p.v, metric.unit))));
+  if (!points.length) g.append(svg("text", { x: (L + W - R) / 2, y: H / 2, "text-anchor": "middle" }, "not measured yet"));
+
+  const ring = svg("circle", { r: 6, fill: "none", stroke: "var(--ink)", "stroke-width": 1.5, visibility: "hidden" });
+  g.append(ring);
+  const hover = e => {
+    if (!points.length) return;
+    const box = g.getBoundingClientRect(), k = W / box.width;
+    const mx = (e.clientX - box.left) * k, my = (e.clientY - box.top) * k;
+    const p = points.reduce((a, b) => Math.hypot(b.x - mx, b.y - my) < Math.hypot(a.x - mx, a.y - my) ? b : a);
+    ring.setAttribute("cx", p.x); ring.setAttribute("cy", p.y); ring.setAttribute("visibility", "visible");
+    const lines = [`${fmt(p.v, metric.unit, 1)}, ${p.r.arch}`, p.r.time.replace("T", " ").replace(/:\d\dZ/, " UTC"), `commit ${p.r.commit.slice(0, 8)}`];
+    if (metric.unit === "s") lines.push(`${p.r.instance_type}, ${p.r.market}`);
+    showTip(lines, e.clientX, e.clientY);
+  };
+  g.addEventListener("pointermove", hover);
+  g.addEventListener("pointerdown", hover);
+  g.addEventListener("pointerleave", () => { ring.setAttribute("visibility", "hidden"); hideTip(); });
+  return g;
+}
+
+function history(id, metrics, rows, suffix) {
+  const section = $(id), select = section.querySelector("select");
+  select.append(...metrics.map((m, i) => el("option", { value: i }, m.name)));
+  section.querySelector(".head").append(el("div", { className: "legend" }, ...ARCHES.map(a => {
+    const dot = el("i"); dot.style.background = `var(--${a})`;
+    return el("span", {}, dot, a);
+  })));
+  const runs = rows.filter((r, i) => rows.findIndex(o => o.run === r.run) === i);
+  const draw = () => {
+    const m = metrics[select.value];
+    section.querySelector("p").textContent = m.note + suffix;
+    const max = Math.max(1, ...rows.map(r => m.get(r) ?? 0));
+    section.querySelector(".grid").replaceChildren(...[...groupBy(rows, family)].sort().map(([name, rs]) =>
+      el("div", { className: "card" }, el("h3", {}, name), chart(name, rs, m, runs, max))));
+  };
+  select.onchange = draw;
+  draw();
+  section.hidden = false;
+}
+
+const COLUMNS = [
+  ["Disk used, MiB", r => fmt(mib(r.used_bytes), "", 1)],
+  ["Packages", r => fmt(r.packages)],
+  ["Snapshot, MiB", r => fmt(mib(r.snapshot_bytes))],
+  ["Launch to SSH, s", r => fmt(r.boot?.ssh_s)],
+  ["First boot, s", r => fmt(SPEED[1].get(r), "", 1)],
+  ["Reboot to SSH, s", r => fmt(r.reboot?.ssh_s)],
+  ["Tested on", r => r.instance_type ? `${r.instance_type} ${r.market ?? ""}` : "–"],
+  ["Commit", r => link(`commit/${r.commit}`, r.commit.slice(0, 8))],
+  ["Built (UTC)", r => link(`actions/runs/${r.run}`, r.time.slice(0, 16).replace("T", " "))],
+];
+function table(target, rows, columns) {
+  const th = (text, scope) => el("th", { scope }, text);
+  target.append(
+    el("thead", {}, el("tr", {}, th("Image", "col"), ...columns.map(c => th(c[0], "col")))),
+    el("tbody", {}, ...rows.map(r => el("tr", {}, th(`${family(r)} ${r.arch}`, "row"), ...columns.map(c => el("td", {}, c[1](r)))))));
+}
+
+function bench(b) {
+  const section = $("#bench"), select = section.querySelector("select");
+  const byArch = groupBy(b.images, i => i.arch);
+  select.append(...[...byArch.keys()].map(a => el("option", {}, a)));
+  const d = b.run_id;
+  const when = `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`;
+  const panels = [
+    ["Launch to SSH", "s", i => i.ssh_ready_s],
+    ["Disk used", "MiB", i => mib(i.disk_used_bytes)],
+  ];
+  const draw = () => {
+    const images = byArch.get(select.value);
+    section.querySelector("p").textContent =
+      `Medians of up to ${b.runs_per_image} launches per image on ${[...new Set(images.map(i => i.instance_type))].join(", ")}, measured on ${when}. Disk used is on the running instance. Not comparable to the times above: other instance types and another method.`;
+    section.querySelector(".grid").replaceChildren(...panels.map(([name, unit, get]) => {
+      const max = Math.max(...images.map(i => get(i) ?? 0));
+      return el("div", { className: "card" }, el("h3", {}, name), ...images.map(i => {
+        const bar = el("i"), v = get(i);
+        bar.style.width = `${max && v ? v / max * 100 : 0}%`;
+        bar.style.background = i.label.startsWith("sal-ami") ? "var(--amd64)" : "var(--other)";
+        return el("div", { className: "bar" }, el("span", {}, i.label), el("div", { className: "track" }, bar, el("b", {}, fmt(v, unit))));
+      }));
+    }));
+  };
+  select.onchange = draw;
+  draw();
+  section.hidden = false;
+}
+
+async function load(path) {
+  const r = await fetch(path, { cache: "no-cache" });
+  if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
+  return r.text();
+}
+function fail(message) { $("#error").textContent = message; $("#error").hidden = false; }
+
+load("data/metrics.jsonl").then(text => {
+  const rows = text.split("\n").filter(Boolean).map(l => JSON.parse(l));
+  if (!rows.length) return fail("No measurements yet. They appear after the next run on main.");
+  rows.sort((a, b) => a.run - b.run || (a.time < b.time ? -1 : 1));
+  const images = [...groupBy(rows, r => `${family(r)} ${r.arch}`)].sort().map(([, rs]) => rs);
+  const previous = new Map(images.map(rs => [rs.at(-1), rs.at(-2)]));
+  table($("#latest table"), images.map(rs => rs.at(-1)), [
+    COLUMNS[0],
+    ["Change", r => {
+      if (!previous.get(r)) return "–";
+      const d = mib(r.used_bytes - previous.get(r).used_bytes);
+      return Math.abs(d) < .05 ? "0" : (d > 0 ? "+" : "−") + fmt(Math.abs(d), "", 1);
+    }],
+    ...COLUMNS.slice(1)]);
+  $("#latest").hidden = false;
+  history("#size", SIZE, rows, "");
+  history("#speed", SPEED, rows, NOISE);
+  table($("#all table"), rows.toReversed(), COLUMNS);
+  $("#all").hidden = false;
+}).catch(e => fail(`Could not load the measurements (${e.message}).`));
+load("data/bench.json").then(text => { const b = JSON.parse(text); if (b) bench(b); }).catch(e => console.warn(e));
+</script>
+</body>
+</html>

@@ -17,6 +17,7 @@ sal-ami builds minimal-size AMIs for popular OS images, starting with Ubuntu.
    - Promotion (`sal-ami:status=promoted`, the SSM "latest" pointer, later sharing) requires a push, manual or scheduled run on `main`: a separate role only `main` can assume, whose policy also checks the TIP `ref`/`event_name` claims. It promotes only AMIs tagged `sal-ami:git-ref=refs/heads/main` and `sal-ami:smoke-test=passed`, so a PR that tags its own AMI `passed` gains nothing.
    - Retention of old `main` candidates, and of closed PRs' candidates the close event missed, is a separate role too: it can only deregister and delete candidates (`main` or `refs/pull/*`), only from a scheduled or manual run on `main`.
    - Retirement of old promoted AMIs is another role: it can only deprecate, un-deprecate and deregister `promoted` `main` AMIs, only from a scheduled or manual run on `main`. It deprecates first and deregisters only after a grace period, keeps the newest few per image for rollback, and never touches an AMI an SSM "latest" parameter points at.
+   - Recording metrics is the only job that can write to the repository (the `gh-pages` branch). It has no AWS credentials, runs only on `main`, and treats the other jobs' artifacts as untrusted data.
 
 5. **Nothing environment-specific in the repo.** No hardcoded account, VPC, subnet, instance profile or region. Everything comes from parameters or environment variables, so anyone can fork and run it.
 

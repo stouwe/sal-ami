@@ -274,13 +274,25 @@ fi
 [[ -n "$IID" ]] || die "could not launch a Spot instance (ON_DEMAND_FALLBACK=0)"
 echo "Instance: $IID ($TYPE, $MARKET, ${SUBNET_AZ[$SUBNET]})"
 
+BOOTS='{}'   # boot times for the metrics history: {first: {ssh_s, kernel_s, userspace_s}, second: {...}}
+# add_boot <first|second> <seconds until SSH>, after its guest_checks. Never fails the test: missing times are null.
+add_boot() {
+  BOOTS=$(jq -c --arg boot "$1" --argjson ssh "$2" --rawfile log "$WORK/guest-$1.log" '
+    def usec(name): [$log | scan("(?m)^METRIC \(name)=([0-9]+)$")[0] | tonumber][0] // null;
+    usec("UserspaceTimestampMonotonic") as $u | usec("FinishTimestampMonotonic") as $f
+    | .[$boot] = {ssh_s: $ssh,
+        kernel_s: (if $u then $u / 1000 | round / 1000 else null end),
+        userspace_s: (if $u and $f then ($f - $u) / 1000 | round / 1000 else null end)}' <<<"$BOOTS") ||
+    { echo "could not record the $1 boot's times" >&2; BOOTS='{}'; }
+}
+
 write_result() {  # write_result <passed|failed|error> <detail>
   jq -n --arg image_id "$AMI" --arg instance_id "$IID" --arg instance_type "$TYPE" --arg market "$MARKET" \
     --arg spot_price "$PRICE" --arg subnet "$SUBNET" --arg az "${SUBNET_AZ[$SUBNET]}" \
-    --arg result "$1" --arg detail "$2" --argjson seconds $((SECONDS - T_START)) \
+    --arg result "$1" --arg detail "$2" --argjson seconds $((SECONDS - T_START)) --argjson boots "$BOOTS" \
     '{image_id: $image_id, instance_id: $instance_id, instance_type: $instance_type, market: $market,
       spot_price: (if $spot_price == "" then null else $spot_price end), subnet: $subnet, az: $az,
-      result: $result, detail: $detail, seconds: $seconds}' > "$OUT/smoke-test.json"
+      result: $result, detail: $detail, seconds: $seconds, boots: $boots}' > "$OUT/smoke-test.json"
   cat "$OUT/smoke-test.json" >&2
 }
 
@@ -382,7 +394,7 @@ GUEST_ENV=$(printf '%s=%q ' SAL_USER "$TEST_USER" SAL_KERNEL "$TEST_KERNEL" \
 guest_checks() {  # guest_checks <first|second>
   local rc=0
   gssh 900 "$GUEST_ENV" bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$((VOLUME_SIZE * 1024 * 9 / 10))" "$AWS_REGION" \
-    < "$ROOT_DIR/tests/guest-checks.sh" || rc=$?
+    < "$ROOT_DIR/tests/guest-checks.sh" | tee "$WORK/guest-$1.log" || rc=$?
   [[ $rc -eq 0 ]] && return
   check_alive                                           # interrupted: not the image's fault
   [[ $rc -eq 1 ]] && failed "guest checks failed on $1 boot"
@@ -391,14 +403,18 @@ guest_checks() {  # guest_checks <first|second>
 
 T0=$SECONDS
 wait_boot ""; BOOT1=$BOOT_ID
-echo "=== first boot: SSH up $((SECONDS - T0))s after launch ($TYPE) ==="
+SSH_S=$((SECONDS - T0))
+echo "=== first boot: SSH up ${SSH_S}s after launch ($TYPE) ==="
 guest_checks first
+add_boot first "$SSH_S"
 
 T0=$SECONDS
 gssh 30 sudo -n systemctl reboot </dev/null || true
 wait_boot "$BOOT1"; BOOT2=$BOOT_ID
-echo "=== second boot: SSH up after $((SECONDS - T0))s, host key unchanged ==="
+SSH_S=$((SECONDS - T0))
+echo "=== second boot: SSH up after ${SSH_S}s, host key unchanged ==="
 guest_checks second
+add_boot second "$SSH_S"
 
 save_console
 grep -aq 'Linux version' "$OUT/console.log" || echo "note: no kernel output in the console log yet (it can lag)"
