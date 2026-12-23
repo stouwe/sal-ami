@@ -58,16 +58,17 @@ was no kernel output on `ttyS0`.
 
 `tests/lint.sh` runs CI's `lint` job: shellcheck on every `*.sh` (settings in `.shellcheckrc`), actionlint on
 the workflow (a pinned container image), syntax checks of `publish/iam/*.json` and every `*.py`, the
-`images.json` check and the script tests (size diff, upstream leg, publish retries). It needs `jq`, `python3`
-and `docker` (shellcheck runs from a pinned container image too).
+`images.json` check and the script tests (size diff, upstream leg, publish retries, smoke-test skip). It needs
+`jq`, `python3` and `docker` (shellcheck runs from a pinned container image too).
 
 ## Publish (CI)
 
-Each image goes through build → publish → smoke test → promote on its own: a failure of one image doesn't
-stop the others, and the run still ends red. A leg whose image failed earlier in the run does nothing and
-stays green, with a "Nothing done for this image" warning on the run page. Each publish, smoke-test and
-promote leg first asks GitHub whether the same image's previous leg did its work in this run attempt
-([publish/upstream-leg.sh](publish/upstream-leg.sh)). A failing `lint` or `plan` job stops all publishing.
+Each image goes through build → publish → smoke test → promote on its own: a failure of one image doesn't stop
+the others, and the run still ends red. A leg whose image failed earlier in the run does nothing and stays
+green, with a "Nothing done for this image" warning on the run page. Each publish, smoke-test and promote leg
+first asks GitHub whether the same image's previous leg did its work in this run attempt
+([publish/upstream-leg.sh](publish/upstream-leg.sh)). A failing `lint` job stops publishing, and so the smoke
+test and promotion, but not the build legs; a failing `plan` job stops everything that uses the image list.
 
 On pushes to `main`, manual runs on `main` and pull requests from branches in this repository, after the
 build and boot tests pass, the `publish` job
@@ -82,11 +83,13 @@ deletes its snapshots (`publish/delete-candidates.sh refs/pull/<n>/merge`), and 
 PR's run still in progress. GitHub sends no `pull_request` event for a PR with a merge conflict, so the weekly
 run also deletes the candidates of every closed PR (see [retention](#scheduled-rebuilds-and-retention-ci)).
 No instance is launched. A failed upload is tried up to three times, with a pause and a new snapshot each
-time. If a step fails or the job is cancelled, the script deregisters the AMI and deletes the snapshot (EC2
-lists a new snapshot only after a delay, so it may look for a few minutes). A snapshot left by a runner that
-died is removed by the next publish of the same image, or by retention. Re-running the job for the same image
-reuses the AMI it already registered, or, if there is none, first deletes snapshots an earlier attempt left
-behind.
+time. If a step fails, the script deregisters the AMI and deletes the snapshot. It removes every snapshot of
+the image that no AMI uses, also after a successful publish. A cancelled job (e.g. by a new push to the PR)
+may be killed before the script can finish, and coldsnap names its snapshot only at the end, so a follow-up
+step looks for it for two minutes (`SWEEP_ONLY=1`). EC2 lists a new snapshot only after a delay: if one may
+have been missed, the run page says "Snapshot may remain", and the next publish of the same image or retention
+removes it. Re-running the job for the same image reuses the AMI it already registered, or, if there is none,
+first deletes snapshots an earlier attempt left behind.
 
 Only the publish job can get AWS credentials. It assumes a role over GitHub OIDC and needs two repository
 variables (Settings → Secrets and variables → Actions → Variables); without them, publishing is skipped:
@@ -155,6 +158,9 @@ and Graviton without emulation.
   ([tests/ec2-smoke-sweep.sh](tests/ec2-smoke-sweep.sh)). That limit is account-wide: it also ends local
   runs in the same account and region. As a last resort, the instance powers
   itself off (and so terminates) 45 minutes after boot.
+- **Re-runs.** An AMI of the run's own commit that is already promoted is not tested again: "re-run failed
+  jobs" on `main` re-runs every smoke-test leg, those of promoted images too. The promote leg then changes
+  nothing.
 - **Result.** Passed: the AMI is tagged `sal-ami:smoke-test=passed`. Checks failed: tagged `failed`, then
   deregistered and its snapshot deleted (principle 8). The test couldn't run (no capacity, SSH never came up,
   Spot interruption): exit code 2, the AMI is left alone and untested, since that may be the environment and
