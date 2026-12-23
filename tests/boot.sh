@@ -25,8 +25,8 @@
 #        order, before the live mirror), UPGRADE_REBOOT=last (no reboot between upgrades), UPGRADE_MIN_FREE_MIB
 #        (fail when free space drops below this during an upgrade, default 50), UPGRADE_SUMMARY (append a
 #        Markdown result table here)
-# Exit:  0 passed, 1 failed, 2 the test could not run (principle 8): a mirror that can't be reached, or a guest
-#        that shut down for a reboot and then the firmware (OVMF) hung, or no disk space on the host
+# Exit:  0 passed, 1 failed, 2 the test could not run (principle 8): a mirror that can't be reached, or no disk
+#        space on the host
 set -euo pipefail
 
 DISTRO=${1:?usage: $0 <distro> <release> <arch>}; RELEASE=${2:?}; ARCH=${3:?}
@@ -84,7 +84,7 @@ cleanup() {
   local rc=$?
   set +e
   if [[ -n "$UPGRADE" ]]; then upgrade_summary "$rc"; fi
-  if [[ -n "${KEEP_LOG:-}" ]]; then cat "$WORK"/firmware.log "$WORK"/serial.log > "$KEEP_LOG" 2>/dev/null; fi
+  if [[ -n "${KEEP_LOG:-}" ]]; then cat "$WORK"/firmware.log "$WORK"/serial.log.hung "$WORK"/serial.log > "$KEEP_LOG" 2>/dev/null; fi
   if [[ -n "$QPID" ]]; then kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null; fi
   if [[ -n "$IPID" ]]; then kill "$IPID" 2>/dev/null; fi
   rm -rf "$WORK" "$SCRAMBLED" "$OVERLAY"
@@ -207,6 +207,7 @@ esac
 
 # cache=unsafe: the guest's flushes don't wait for the host's disk. The overlay is thrown away, and an upgrade flushes
 # after every package and writes 1 GiB or more.
+start_qemu() {
 "${QEMU[@]}" "${ACCEL[@]}" -m "$MEM" -smp "$SMP" -nographic "${SERIAL[@]}" -monitor none \
   -drive if=pflash,format=raw,readonly=on,file="$FW_CODE" \
   -drive if=pflash,format=raw,file="$WORK/vars.fd" \
@@ -215,6 +216,8 @@ esac
   -netdev "user,id=n0,net=169.254.169.0/24,guestfwd=tcp:169.254.169.254:80-cmd:python3 '${ROOT_DIR//,/,,}/tests/imds.py' --connect $IMDS_PORT,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
   -device virtio-net-pci,netdev=n0,mac=$MAC,romfile= &
 QPID=$!
+}
+start_qemu
 
 # First boot: accept and pin the host key; later connections require the same key.
 # Keepalives + a hard timeout per call: a session opened just before a reboot must not hang
@@ -224,7 +227,12 @@ SSH_OPTS=(-i "$WORK/key" -p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=30 -o
           -o UserKnownHostsFile="$WORK/known_hosts" -o StrictHostKeyChecking=accept-new)
 gssh() { local t=$1; shift; timeout "$t" ssh "${SSH_OPTS[@]}" "$TEST_USER@127.0.0.1" "$@"; }  # gssh <secs> <cmd...>
 
-# wait_boot <previous boot id or ""> -> prints the new boot id
+# firmware_hung: the guest shut down for a reboot, and nothing has started since. It happens in OVMF, before anything
+# of the image runs (doc/upgrade-test.md, Limits). amd64 only (no firmware.log): there the firmware writes to the
+# serial log too, before it starts the boot loader. So a broken boot loader does not look like this.
+firmware_hung() { [[ ! -e "$WORK/firmware.log" && $(grep -a . "$WORK/serial.log" | tail -n 1) == *"reboot: "* ]]; }
+
+# wait_boot <previous boot id or ""> -> prints the new boot id. Exit status 3: firmware_hung for 2 minutes.
 wait_boot() {
   local id start=$SECONDS
   while (( SECONDS - start < TIMEOUT )); do
@@ -233,12 +241,9 @@ wait_boot() {
       echo "$id"; return 0
     fi
     grep -q 'REMOTE HOST IDENTIFICATION HAS CHANGED' "$WORK/ssh.err" && fail "SSH host key changed across reboot"
+    if [[ -n $1 ]] && (( SECONDS - start >= 120 )) && firmware_hung; then return 3; fi
     sleep 2
   done
-  # amd64 only (no firmware.log): there the firmware writes to the serial log too, before it starts the boot loader.
-  if [[ -n $1 && ! -e "$WORK/firmware.log" && $(grep -a . "$WORK/serial.log" | tail -n 1) == *"reboot: "* ]]; then
-    cannot_run "the guest shut down for a reboot, but nothing started after it within ${TIMEOUT}s, not even the firmware's console. Known to happen in OVMF, before anything of the image runs (doc/upgrade-test.md, Limits). Run it again"
-  fi
   fail "no SSH login within ${TIMEOUT}s (last error: $(tail -1 "$WORK/ssh.err"))"
 }
 
@@ -283,9 +288,18 @@ guest_checks first
 
 BOOT2=$BOOT1
 reboot_and_check() {
-  local previous=$BOOT2; T0=$SECONDS
+  local previous=$BOOT2 rc=0; T0=$SECONDS
   gssh 30 sudo -n systemctl reboot || true
-  BOOT2=$(wait_boot "$previous")
+  BOOT2=$(wait_boot "$previous") || rc=$?
+  if [[ $rc -eq 3 ]]; then
+    echo "NOTE: QEMU's firmware hung in the reboot. Starting QEMU again on the same disk (doc/upgrade-test.md, Limits)."
+    kill "$QPID"; wait "$QPID" || true
+    mv "$WORK/serial.log" "$WORK/serial.log.hung"
+    start_qemu
+    BOOT2=$(wait_boot "")
+  elif [[ $rc -ne 0 ]]; then
+    exit "$rc"
+  fi
   echo "=== rebooted: SSH up after $((SECONDS - T0))s, host key unchanged ==="
   guest_checks second
 }
