@@ -4,7 +4,7 @@
 # after a size reduction, set it to the new "root-used" value times 1.05; raise it only for growth you
 # can explain (the CI job summary lists the packages that changed against main).
 # release  arch   max-used-MiB
-noble      amd64  495   # measured 473
-noble      arm64  555   # measured 530
-resolute   amd64  550   # measured 523
-resolute   arm64  605   # measured 578
+noble      amd64  340   # measured 322
+noble      arm64  390   # estimated 355; set from the first CI build
+resolute   amd64  375   # measured 358
+resolute   arm64  425   # estimated 390; set from the first CI build

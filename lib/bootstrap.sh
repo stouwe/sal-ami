@@ -7,6 +7,9 @@ bootstrap_base() {
 
   mkdir -p "$MNT/etc/dpkg/dpkg.cfg.d"
   cp "$DISTRO_DIR/dpkg-nodoc.conf" "$MNT/etc/dpkg/dpkg.cfg.d/01-nodoc"
+  cp "$DISTRO_DIR/dpkg-unused-data.conf" "$MNT/etc/dpkg/dpkg.cfg.d/02-unused-data"
+  cp "$DISTRO_DIR/dpkg-kernel-modules.conf" "$MNT/etc/dpkg/dpkg.cfg.d/03-kernel-modules"
+  bootstrap_apply_excludes
   distro_sources_list "$BUILD_MIRROR" > "$MNT/etc/apt/sources.list"   # finalize_cleanup switches to the live mirror
   rm -f "$MNT/etc/apt/sources.list.d/"*.sources   # noble+ ships deb822 sources; we use sources.list
 
@@ -32,6 +35,23 @@ EOT
 
   # Don't let packages start services inside the chroot.
   printf '#!/bin/sh\nexit 101\n' > "$MNT/usr/sbin/policy-rc.d"; chmod +x "$MNT/usr/sbin/policy-rc.d"
+}
+
+# debootstrap unpacked the base packages before the dpkg excludes were in place: delete what they match,
+# so those packages look as they will after their first upgrade.
+bootstrap_apply_excludes() {
+  python3 - "$MNT" <<'EOPY'
+import fnmatch, glob, os, sys
+root = sys.argv[1]
+rules = [line.strip().split("=", 1) for conf in sorted(glob.glob(f"{root}/etc/dpkg/dpkg.cfg.d/*"))
+         for line in open(conf) if line.startswith(("path-exclude=", "path-include="))]
+for d, _, files in os.walk(root):
+    for f in files:
+        path = os.path.join(d, f)
+        last = [kind for kind, pattern in rules if fnmatch.fnmatchcase(path[len(root):], pattern)][-1:]
+        if last == ["path-exclude"]:   # like dpkg: the last matching rule decides
+            os.unlink(path)
+EOPY
 }
 
 # Bind/tmpfs mounts the chroot needs. build.sh's cleanup trap unmounts them (umount -R).

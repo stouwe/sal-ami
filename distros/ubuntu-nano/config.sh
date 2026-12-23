@@ -46,7 +46,7 @@ distro_pre_install() {
 
   # udev's hardware database names and tunes input devices, sound cards, USB gadgets and the like: 21 MiB
   # with the compiled copy udev's postinst makes. EC2 has none of those; no rule needs it to load a driver.
-  echo 'path-exclude=/usr/lib/udev/hwdb.d/*' > "$MNT/etc/dpkg/dpkg.cfg.d/02-no-hwdb"
+  echo 'path-exclude=/usr/lib/udev/hwdb.d/*' > "$MNT/etc/dpkg/dpkg.cfg.d/04-nano"
 
   # Ubuntu's GRUB depends on Python; see the package description.
   cp -r "$NANO_DIR/no-python" "$MNT/tmp/no-python"

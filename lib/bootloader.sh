@@ -33,8 +33,38 @@ GRUB_DISABLE_OS_PROBER=true
 GRUB_DISABLE_RECOVERY=true
 $grub_terminal
 EOT
-  # So that update-grub on a running instance writes root=PARTUUID= too, not a device name.
-  [[ ${INITRAMFS:-1} == 1 ]] || echo GRUB_DISABLE_LINUX_PARTUUID=false >> "$MNT/etc/default/grub"
+  if [[ ${INITRAMFS:-1} == 1 ]]; then
+    initramfs_config
+  else
+    # So that update-grub on a running instance writes root=PARTUUID= too, not a device name.
+    echo GRUB_DISABLE_LINUX_PARTUUID=false >> "$MNT/etc/default/grub"
+  fi
+}
+
+# Replace initramfs-tools' default MODULES=most, which copies every storage, network, HID and filesystem
+# driver, with a short list: that is ~9 MB off every initrd, and a kernel upgrade writes a new one while
+# the old one is still there. The drivers the root disk needs are built into the aws kernel today; they
+# are listed in case that changes. MODULES=dep is not an option: it would copy what the build host has.
+# The config is in /etc, so kernel upgrades use it too. Packages for a root on LVM, RAID or LUKS
+# add their modules with hooks of their own.
+initramfs_config() {
+  mkdir -p "$MNT/etc/initramfs-tools/conf.d" "$MNT/etc/initramfs-tools/hooks"
+  cat > "$MNT/etc/initramfs-tools/conf.d/sal-ami.conf" <<'EOT'
+# Only what /etc/initramfs-tools/hooks/sal-ami lists; delete this file for all drivers.
+MODULES=list
+EOT
+  # A hook, not /etc/initramfs-tools/modules: modules named there are loaded on every boot, these only
+  # when udev or mount asks for them.
+  cat > "$MNT/etc/initramfs-tools/hooks/sal-ami" <<'EOT'
+#!/bin/sh
+[ "$1" = prereqs ] && exit 0
+. /usr/share/initramfs-tools/hook-functions
+# Root disk: EBS and instance store, QEMU/virtio. ena: for hooks that need the network early.
+manual_add_modules nvme virtio_pci virtio_blk virtio_scsi ena
+# Root filesystem: what people move the root to, not only the ext4 it ships with.
+manual_add_modules ext4 xfs btrfs
+EOT
+  chmod +x "$MNT/etc/initramfs-tools/hooks/sal-ami"
 }
 
 # Must run after bootstrap_packages.
