@@ -111,7 +111,7 @@ class H(BaseHTTPRequestHandler):
             k = p[len("/meta-data/"):]
             if k in META:
                 return self.send(200, META[k])
-            if any(m.startswith(k + "/") for m in META):
+            if any(m.startswith(k.rstrip("/") + "/") for m in META):
                 return self.send(200, listing(k.rstrip("/") + "/"))
         self.send(404)
 

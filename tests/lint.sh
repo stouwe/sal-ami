@@ -4,7 +4,9 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 echo "shellcheck"
-git ls-files -z --cached --others --exclude-standard '*.sh' | xargs -0 shellcheck
+# The image's own scripts have no extension.
+git ls-files -z --cached --others --exclude-standard '*.sh' distros/ubuntu-nano/sal-init/sal-init \
+  'distros/ubuntu-nano/no-python/DEBIAN/p*' distros/ubuntu-nano/no-python/usr/lib/grub/grub-sort-version | xargs -0 shellcheck
 
 echo "actionlint"   # the image brings its own shellcheck for the run: blocks
 docker run --rm -v "$PWD:/mnt:ro" -w /mnt \
