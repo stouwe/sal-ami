@@ -2,5 +2,5 @@
 # Each number is the measured size plus about 5% headroom, rounded to a multiple of 5; see
 # distros/ubuntu/size-budgets for when and how to change one.
 # release  arch   max-used-MiB
-trixie     amd64  310   # measured 291
-trixie     arm64  365   # estimated 345 (doc/debian.md); set from the first CI build
+trixie     amd64  305   # measured 290
+trixie     arm64  355   # measured 337

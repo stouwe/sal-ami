@@ -2,7 +2,7 @@
 # The upgrade test's steps inside the guest: tests/boot.sh sends tests/content-checks.sh and this script to
 # a root shell over SSH when UPGRADE=1 (doc/upgrade-test.md). RESULT lines are what boot.sh reports.
 # Usage: bash -s -- upgrade <live|YYYYMMDDTHHMMSSZ> <min-free-mib>   to the live mirror or a snapshot of it
-#        bash -s -- verify <modules-not-built> <excludes: yes|>      after a reboot
+#        bash -s -- verify <repo dir> <distro> <modules-not-built>   after a reboot
 #        bash -s -- autoremove                                       last
 set -uo pipefail
 STEP=$1
@@ -100,18 +100,11 @@ upgrade)
     || bad free-space "down to $low MiB during the upgrade, floor $MIN_FREE MiB"
   ;;
 verify)
-  new=$(kernels | tail -1) old=$(kernels | tail -2 | head -1)
+  new=$(kernels | tail -1)
   check running-newest-kernel "$new" "$(uname -r)"
   # shellcheck disable=SC2034  # read by content_checks
   MNT=/
-  content_checks "$new" "$2" "$3"
-  # Same initramfs configuration, so about the same size. With initramfs-tools' default MODULES=most it
-  # would be about 9 MiB larger, with the excluded modules about 19 MiB more.
-  if [[ $new != "$old" ]]; then
-    n=$(stat -c %s "/boot/initrd.img-$new") o=$(stat -c %s "/boot/initrd.img-$old")
-    [[ $n -le $((o * 6 / 5)) ]] && ok initrd-size "$((n / 1024)) KiB, was $((o / 1024)) KiB for $old" \
-      || bad initrd-size "$((n / 1024)) KiB, more than 20% over the $((o / 1024)) KiB for $old"
-  fi
+  content_checks "$new" "$2" "$3" "$4"
   # Nothing left to do. Packages Ubuntu phases in gradually may be held back for this machine-id: apt
   # would upgrade them with phasing off, so those are reported, and any other held-back package fails.
   apt update

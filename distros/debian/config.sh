@@ -50,8 +50,11 @@ TEST_USER="admin"                  # login user
 TEST_KERNEL="-cloud-$ARCH\$"       # extended regex for uname -r
 TEST_APT_HOST=deb.debian.org       # host looked up in the DNS check
 TEST_INIT=cloud-init               # first-boot system
-# Modules the tests want that Debian's cloud kernel is built without (both arches): see doc/debian.md.
-TEST_NO_MODULES="efa ib_iser ipmi_si virtio_gpu drm_display_helper"
+# Modules the tests want that Debian's cloud kernel is built without: see doc/debian.md.
+TEST_NO_MODULES="efa ib_iser ipmi_si"                                       # EFA, iSER and IPMI are off
+TEST_NO_MODULES+=" virtio_gpu video drm_ttm_helper drm_display_helper"      # CONFIG_DRM is off
+TEST_NO_MODULES+=" usbhid vhci_hcd ftdi_sio"                                # CONFIG_USB_SUPPORT is off
+if [[ $ARCH == arm64 ]]; then TEST_NO_MODULES+=" hid_generic uhid"; fi      # CONFIG_HID is off on arm64 only
 
 # $1: mirror (default: the live one)
 distro_sources_list() {

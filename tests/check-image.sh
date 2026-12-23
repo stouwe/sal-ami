@@ -20,7 +20,7 @@ source "$ROOT_DIR/distros/$DISTRO/config.sh"
 case "$ARCH" in amd64) EFI_BIN=BOOTX64.EFI ;; arm64) EFI_BIN=BOOTAA64.EFI ;; *) exit 1 ;; esac
 
 MNT=$(mktemp -d); TMP=$(mktemp -d); LOOP=
-# shellcheck disable=SC2317  # invoked by the EXIT trap
+# shellcheck disable=SC2329  # invoked by the EXIT trap
 cleanup() {
   set +e
   mountpoint -q "$MNT/boot/efi" && umount "$MNT/boot/efi"
@@ -95,9 +95,9 @@ mc=$(dpkg-query --root="$MNT" -Wf '${db:Status-Abbrev}${Package}\n' intel-microc
 [[ -z "$mc" ]] && ok microcode "no guest microcode packages" || bad microcode "installed: $mc"
 check sshd-password-auth "PasswordAuthentication no" "$(cat "$MNT"/etc/ssh/sshd_config.d/*.conf 2>/dev/null | grep -m1 -i '^PasswordAuthentication')"
 
-# --- kernel modules and unused data -----------------------------------------
+# --- kernel modules, excluded files, initrd ----------------------------------
 KVER=$(find "$MNT/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -1)   # newest
-content_checks "$KVER" "${TEST_NO_MODULES:-}" "$([[ ! -f $ROOT_DIR/distros/$DISTRO/dpkg-kernel-modules.conf ]] || echo yes)"
+content_checks "$KVER" "$ROOT_DIR" "$DISTRO" "${TEST_NO_MODULES:-}"
 
 # --- size budget ------------------------------------------------------------
 read -r used avail < <(df -m --output=used,avail "$MNT" | tail -1)

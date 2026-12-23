@@ -223,7 +223,9 @@ else
     guest_upgrade upgrade "$to" "${UPGRADE_MIN_FREE_MIB:-50}"
     [[ $to == live || "${UPGRADE_REBOOT:-each}" != last ]] || continue
     reboot_and_check
-    guest_upgrade verify "${TEST_NO_MODULES:-}" "$([[ ! -f "$ROOT_DIR/distros/$DISTRO/dpkg-kernel-modules.conf" ]] || echo yes)"
+    # content_checks reads these; /run, so gone at the next boot.
+    tar -C "$ROOT_DIR" -c tests/module-deps.sh "distros/$DISTRO" | gssh 60 "sudo -n mkdir -p /run/sal-ami-repo && sudo -n tar -C /run/sal-ami-repo -x"
+    guest_upgrade verify /run/sal-ami-repo "$DISTRO" "${TEST_NO_MODULES:-}"
   done
   guest_upgrade autoremove
 fi
