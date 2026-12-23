@@ -8,8 +8,9 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 FAILS=0
 
-mkdir -p "$TMP/tests" "$TMP/bin" "$TMP/out/d-r-amd64"
+mkdir -p "$TMP/tests" "$TMP/bin" "$TMP/out/d-r-amd64" "$TMP/distros/d"
 cp "$ROOT/tests/ec2-smoke.sh" "$TMP/tests/"
+echo 'TEST_USER=u' >"$TMP/distros/d/config.sh"   # the script sources its distro's config for the TEST_* variables
 echo '{"image_id": "ami-1", "region": "x", "name": "n"}' >"$TMP/out/d-r-amd64/ami.json"
 # aws: describe-images prints $TMP/image; any further call means the test goes ahead, and fails here.
 cat >"$TMP/bin/aws" <<'FAKE'
