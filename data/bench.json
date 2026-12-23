@@ -1,1 +1,160 @@
-null
+{
+  "run_id": "20261223T070600Z-7b80c4",
+  "runs_per_image": 5,
+  "images": [
+    {
+      "label": "sal-ami-24.04",
+      "arch": "x86_64",
+      "instance_type": "t3.micro",
+      "ssh_ready_s": 14.946,
+      "disk_used_bytes": 343242752
+    },
+    {
+      "label": "sal-ami-nano-24.04",
+      "arch": "x86_64",
+      "instance_type": "t3.micro",
+      "ssh_ready_s": 10.639,
+      "disk_used_bytes": 214599680
+    },
+    {
+      "label": "canonical-minimal-24.04",
+      "arch": "x86_64",
+      "instance_type": "t3.micro",
+      "ssh_ready_s": 21.683,
+      "disk_used_bytes": 1554503168
+    },
+    {
+      "label": "canonical-server-24.04",
+      "arch": "x86_64",
+      "instance_type": "t3.micro",
+      "ssh_ready_s": 20.443,
+      "disk_used_bytes": 2246223360
+    },
+    {
+      "label": "sal-ami-26.04",
+      "arch": "x86_64",
+      "instance_type": "t3.micro",
+      "ssh_ready_s": 12.823,
+      "disk_used_bytes": 379090944
+    },
+    {
+      "label": "sal-ami-nano-26.04",
+      "arch": "x86_64",
+      "instance_type": "t3.micro",
+      "ssh_ready_s": 11.604,
+      "disk_used_bytes": 232282112
+    },
+    {
+      "label": "canonical-minimal-26.04",
+      "arch": "x86_64",
+      "instance_type": "t3.micro",
+      "ssh_ready_s": 17.595,
+      "disk_used_bytes": 1491891712
+    },
+    {
+      "label": "canonical-server-26.04",
+      "arch": "x86_64",
+      "instance_type": "t3.micro",
+      "ssh_ready_s": 20.353,
+      "disk_used_bytes": 2243339776
+    },
+    {
+      "label": "sal-ami-debian-13",
+      "arch": "x86_64",
+      "instance_type": "t3.micro",
+      "ssh_ready_s": 20.52,
+      "disk_used_bytes": 319821824
+    },
+    {
+      "label": "debian-official-13",
+      "arch": "x86_64",
+      "instance_type": "t3.micro",
+      "ssh_ready_s": 24.557,
+      "disk_used_bytes": 809316352
+    },
+    {
+      "label": "sal-ami-24.04",
+      "arch": "arm64",
+      "instance_type": "t4g.micro",
+      "ssh_ready_s": 18.664,
+      "disk_used_bytes": 379914240
+    },
+    {
+      "label": "sal-ami-nano-24.04",
+      "arch": "arm64",
+      "instance_type": "t4g.micro",
+      "ssh_ready_s": 13.121,
+      "disk_used_bytes": 247552000
+    },
+    {
+      "label": "canonical-minimal-24.04",
+      "arch": "arm64",
+      "instance_type": "t4g.micro",
+      "ssh_ready_s": 17.229,
+      "disk_used_bytes": 1515108864
+    },
+    {
+      "label": "canonical-server-24.04",
+      "arch": "arm64",
+      "instance_type": "t4g.micro",
+      "ssh_ready_s": 21.588,
+      "disk_used_bytes": 2259110400
+    },
+    {
+      "label": "sal-ami-26.04",
+      "arch": "arm64",
+      "instance_type": "t4g.micro",
+      "ssh_ready_s": 14.683,
+      "disk_used_bytes": 412022784
+    },
+    {
+      "label": "sal-ami-nano-26.04",
+      "arch": "arm64",
+      "instance_type": "t4g.micro",
+      "ssh_ready_s": 12.091,
+      "disk_used_bytes": 260642816
+    },
+    {
+      "label": "canonical-minimal-26.04",
+      "arch": "arm64",
+      "instance_type": "t4g.micro",
+      "ssh_ready_s": 16.0435,
+      "disk_used_bytes": 1443367424
+    },
+    {
+      "label": "canonical-server-26.04",
+      "arch": "arm64",
+      "instance_type": "t4g.micro",
+      "ssh_ready_s": 18.545,
+      "disk_used_bytes": 2245884416
+    },
+    {
+      "label": "sal-ami-debian-13",
+      "arch": "arm64",
+      "instance_type": "t4g.micro",
+      "ssh_ready_s": 22.86,
+      "disk_used_bytes": 370432000
+    },
+    {
+      "label": "debian-official-13",
+      "arch": "arm64",
+      "instance_type": "t4g.micro",
+      "ssh_ready_s": 24.297,
+      "disk_used_bytes": 888397824
+    },
+    {
+      "label": "sal-ami-24.04-8gib",
+      "arch": "x86_64",
+      "instance_type": "t3.micro",
+      "ssh_ready_s": 15.567,
+      "disk_used_bytes": 343246848
+    },
+    {
+      "label": "sal-ami-24.04-8gib",
+      "arch": "arm64",
+      "instance_type": "t4g.micro",
+      "ssh_ready_s": 17.247,
+      "disk_used_bytes": 379914240
+    }
+  ]
+}
