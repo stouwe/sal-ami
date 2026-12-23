@@ -3,14 +3,23 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+SHELLCHECK=koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
+ACTIONLINT=rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+# A failed pull would fail the lint job, and that stops publishing. About 35 s of retries.
+for image in "$SHELLCHECK" "$ACTIONLINT"; do
+  for wait in 5 10 20 last; do
+    if docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image"; then break; fi
+    [[ $wait != last ]] || { echo "could not pull $image" >&2; exit 1; }
+    sleep "$wait"
+  done
+done
+
 echo "shellcheck"
 git ls-files -z --cached --others --exclude-standard '*.sh' \
-  | xargs -0 docker run --rm -v "$PWD:/mnt:ro" -w /mnt \
-    koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
+  | xargs -0 docker run --rm -v "$PWD:/mnt:ro" -w /mnt "$SHELLCHECK"
 
 echo "actionlint"   # the image brings its own shellcheck for the run: blocks
-docker run --rm -v "$PWD:/mnt:ro" -w /mnt \
-  rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+docker run --rm -v "$PWD:/mnt:ro" -w /mnt "$ACTIONLINT"
 
 echo "JSON"
 for f in publish/iam/*.json; do jq empty "$f"; done
