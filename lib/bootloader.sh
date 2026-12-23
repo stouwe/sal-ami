@@ -46,6 +46,9 @@ initramfs_config() {
   cat > "$MNT/etc/initramfs-tools/conf.d/sal-ami.conf" <<'EOT'
 # Only what /etc/initramfs-tools/hooks/sal-ami lists; delete this file for all drivers.
 MODULES=list
+# Ubuntu's default is zstd level 1; 9 makes each initrd about 13% smaller for less than a second of work.
+# Debian's default is 9 already.
+COMPRESSLEVEL=9
 EOT
   # A hook, not /etc/initramfs-tools/modules: modules named there are loaded on every boot, these only
   # when udev or mount asks for them.

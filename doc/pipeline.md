@@ -6,6 +6,7 @@ these stages. Each one needs only its own privileges (principle 4 in [project_pr
 | Stage | Runs on | AWS role variable | Result |
 |---|---|---|---|
 | Build and boot test ([building.md](building.md)) | pushes to `main`, PRs, the weekly run, manual runs on any branch | none | raw image and manifest |
+| Upgrade test ([upgrade-test.md](upgrade-test.md)) | the same | none | only a result: no other stage waits for it, so [an image can become latest while it fails](upgrade-test.md#when-it-fails-on-main) |
 | [Publish](#publish-ci) | the same on `main`, and PRs from branches in this repository | `PUBLISH_ROLE_ARN` | private candidate AMI |
 | [EC2 smoke test](#ec2-smoke-test-ci) | wherever an image was published | `SMOKE_TEST_ROLE_ARN` | AMI tagged `passed`, or deleted |
 | [Promotion](#promotion-ci) | `main` only | `PROMOTE_ROLE_ARN` | `/sal-ami/<distro>/<release>/<arch>/latest` |

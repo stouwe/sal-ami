@@ -14,26 +14,50 @@
 #    time sync, apt, credentials, root growth, ...).
 #  - Then the guest reboots; the second boot must come up with the same SSH host
 #    keys and pass the checks again. Finally it is powered off.
+#  - UPGRADE=1 upgrades all packages before the reboot, on a disk of the image's own size, and checks the
+#    result after it; more than once with UPGRADE_VIA (tests/guest-upgrade.sh, doc/upgrade-test.md).
 #
 # Usage: tests/boot.sh <distro> <release> <arch>
 # Env:   DISK=nvme|virtio (root disk bus, default nvme),
 #        DISK_SIZE (overlay size, default 1G with nvme and 4G with virtio),
 #        TIMEOUT (seconds per boot, default 300), KEEP_LOG (copy serial log here),
-#        SCRAMBLE (1/0: force the scrambled or the plain image), SCRAMBLE_SEED (default random)
+#        SCRAMBLE (1/0: force the scrambled or the plain image), SCRAMBLE_SEED (default random),
+#        OUT_DIR (build directory, default out/<distro>-<release>-<arch>),
+#        MEM (MiB, default 1024), SMP (vCPUs, default up to 4),
+#        UPGRADE=1 (default DISK_SIZE is then 1G and MEM 512), UPGRADE_VIA (snapshots to upgrade to, in
+#        order, before the live mirror), UPGRADE_REBOOT=last (no reboot between upgrades), UPGRADE_MIN_FREE_MIB
+#        (fail when free space drops below this during an upgrade, default 50), UPGRADE_SUMMARY (append a
+#        Markdown result table here)
+# Exit:  0 passed, 1 failed, 2 the test could not run (principle 8): a mirror that can't be reached, or no disk
+#        space on the host
 set -euo pipefail
 
 DISTRO=${1:?usage: $0 <distro> <release> <arch>}; RELEASE=${2:?}; ARCH=${3:?}
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-IMG="$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH/image.raw"
+OUT=$(realpath -m "${OUT_DIR:-$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH}")
+IMG="$OUT/image.raw"
+UPGRADE=${UPGRADE:-}
 DISK=${DISK:-nvme}
-case "$DISK" in virtio) DISK_SIZE=${DISK_SIZE:-4G} ;; *) DISK_SIZE=${DISK_SIZE:-1G} ;; esac
+case "$DISK$UPGRADE" in virtio) DISK_SIZE=${DISK_SIZE:-4G} ;; *) DISK_SIZE=${DISK_SIZE:-1G} ;; esac
+MEM=${MEM:-$([[ -n $UPGRADE ]] && echo 512 || echo 1024)}   # 512: the smallest instances (t3.nano, t4g.nano)
 TIMEOUT=${TIMEOUT:-300}
 IID="i-0123456789abcdef0"
 MAC=02:00:00:00:00:01
 [[ -f "$IMG" ]] || { echo "missing $IMG; run build.sh first" >&2; exit 1; }
+DISTRO_DIR=$ROOT_DIR/distros/$DISTRO       # as in build.sh: a config may point it at the distro it builds on
 # Sets TEST_*: what this distro's image is expected to look like.
 # shellcheck source=/dev/null
 source "$ROOT_DIR/distros/$DISTRO/config.sh"
+
+if [[ -n $UPGRADE ]]; then
+  # shellcheck disable=SC2206  # a list of timestamps
+  UPGRADE_TO=(${UPGRADE_VIA:-} live)
+  # What tests/check-image.sh reserves for upgrades; compared with what they take, at the end.
+  # shellcheck source=tests/content-checks.sh
+  source "$ROOT_DIR/tests/content-checks.sh"   # for UPGRADE_RESERVE_MIB
+  UPGRADE_BUDGET=$(awk -v r="$RELEASE" -v a="$ARCH" '$1 == r && $2 == a {print $4}' "$ROOT_DIR/distros/$DISTRO/size-budgets")
+  [[ $UPGRADE_BUDGET =~ ^~?[0-9]+$ ]] || { echo "no single number <upgrade-MiB> for $RELEASE $ARCH in distros/$DISTRO/size-budgets" >&2; exit 1; }
+fi
 
 case "$ARCH" in
   amd64) QEMU=(qemu-system-x86_64 -machine q35); TCG_CPU=max
@@ -58,20 +82,82 @@ echo "boot.sh: ${ACCEL[*]} -smp $SMP"
 
 SCRAMBLE=${SCRAMBLE:-$(jq -r 'if .sparse_proof then 1 else 0 end' "${IMG%/*}/manifest.json" 2>/dev/null || echo 0)}
 SCRAMBLED=${IMG%/*}/scrambled-boot-$$.raw   # 1 GiB: next to the image, not on /tmp
+OVERLAY=${IMG%/*}/boot-$$.qcow2             # an upgrade writes up to 1 GiB
 
 WORK=$(mktemp -d); QPID=
 cleanup() {
+  local rc=$?
   set +e
-  if [[ -n "${KEEP_LOG:-}" ]]; then cat "$WORK"/firmware.log "$WORK"/serial.log > "$KEEP_LOG" 2>/dev/null; fi
+  if [[ -n "$UPGRADE" ]]; then upgrade_summary "$rc"; fi
+  if [[ -n "${KEEP_LOG:-}" ]]; then cat "$WORK"/firmware.log "$WORK"/serial.log.hung "$WORK"/serial.log > "$KEEP_LOG" 2>/dev/null; fi
   if [[ -n "$QPID" ]]; then kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null; fi
-  rm -rf "$WORK" "$SCRAMBLED"
+  rm -rf "$WORK" "$SCRAMBLED" "$OVERLAY"
 }
 trap cleanup EXIT
+# upgrade_summary <exit status>: the RESULT lines, one line per upgrade, and as a table in $UPGRADE_SUMMARY.
+upgrade_summary() {
+  local result=FAILED
+  case $1 in 0) result=passed ;; 2) result='COULD NOT RUN' ;; esac
+  python3 - "$OUT/manifest.json" "$WORK/upgrade.log" "$DISTRO $RELEASE $ARCH" "$result" "${UPGRADE_SUMMARY:-}" "${#UPGRADE_TO[@]}" <<'EOPY'
+import collections, json, os, sys
+manifest, log, image, result, summary, planned = sys.argv[1:]
+steps, end = [], collections.defaultdict(lambda: "?")
+for line in open(log) if os.path.exists(log) else []:
+    if line.startswith("RESULT "):
+        k, v = line[7:].rstrip("\n").split("=", 1)
+        if k == "to":
+            steps.append(collections.defaultdict(lambda: "?"))
+        (end if k.endswith("autoremove") or k in ("peak", "journal_flood") else steps[-1])[k] = v
+built = json.load(open(manifest)).get("snapshot") or "live mirror"
+rows, tested = [], 0
+for s in steps:
+    kernel = f"{s['old_kernel']} -> {s['new_kernel']}"
+    if s["old_kernel"] == s["new_kernel"]:
+        kernel = f"{s['old_kernel']}, none pending"
+    elif s["new_kernel"] != "?":
+        tested += 1
+    rows.append([s["to"], s["upgraded"], s["installed"], kernel, s["kernels"], s["kernels_removed"], s["free_before"], s["free_lowest"], s["free_after"]])
+last = (f"After autoremove: {end['kernels_autoremove']} kernels, {end['free_autoremove']} MiB free. "
+        f"Taken from the image's free space at the lowest point: {end['peak']}.")
+count = f"Kernel upgrades tested: {tested} of {planned}."
+if tested < int(planned):
+    count += " The other upgrades had no new kernel, or didn't finish: the space numbers say nothing about the budget."
+    if os.environ.get("GITHUB_ACTIONS"):
+        print(f"::warning title=Upgrade test {image}::{count}")
+print(f"UPGRADE {result}: {image}, built from {built}")
+for r in rows:
+    print("  to {}: {} upgraded, {} new; kernel {}; {} kernels installed, {} removed; free MiB: {} before, {} lowest, {} after".format(*r))
+print(f"  {count}\n  {last}")
+if summary:
+    with open(summary, "a") as f:
+        f.write(f"### Upgrade test: {image}, {result}\n\nBuilt from {built}. Free space in MiB.\n\n"
+                "| Upgrade to | Upgraded | New | Kernel | Kernels installed | Removed | Free before | Lowest | After |\n"
+                "|---|---|---|---|---|---|---|---|---|\n")
+        f.writelines("| " + " | ".join(r) + " |\n" for r in rows)
+        f.write(f"\n**{count}** {last}\n\n")
+EOPY
+}
 fail() {
+  local d
+  # Without space for the disk overlay or the serial log, the guest gets I/O errors or seems to hang.
+  for d in "$WORK" "${OVERLAY%/*}"; do
+    head -c 1048576 /dev/zero 2>/dev/null > "$d/probe-$$" || { rm -f "$d/probe-$$"; cannot_run "no space left in $d on the host (seen as: $*)"; }
+    rm -f "$d/probe-$$"
+  done
   echo "BOOT TEST FAILED: $*" >&2
   [[ -s "$WORK/serial.log" ]] || { echo "--- firmware log tail ---" >&2; tail -n 30 "$WORK/firmware.log" >&2 2>/dev/null; }
   echo "--- serial log tail ---" >&2; tail -n 60 "$WORK/serial.log" >&2 2>/dev/null || true
   exit 1
+}
+
+# warn <text>: the test goes on, but somebody should look at this. Shown on the run's page in CI.
+warn() { echo "${GITHUB_ACTIONS:+::warning title=Boot test $DISTRO $RELEASE $ARCH::}NOTE: $*"; }
+
+# cannot_run <reason>: the test says nothing about the image
+cannot_run() {
+  echo "BOOT TEST COULD NOT RUN: $*" >&2
+  echo "--- serial log tail ---" >&2; tail -n 10 "$WORK/serial.log" >&2 2>/dev/null || true
+  exit 2
 }
 
 cp "$FW_VARS" "$WORK/vars.fd"
@@ -81,10 +167,11 @@ if [[ $SCRAMBLE == 1 ]]; then
 else
   echo "booting the image as built, not scrambled (SCRAMBLE=0, or no sparse proof: no blocks are omitted)"
 fi
-qemu-img create -q -f qcow2 -F raw -b "$IMG" "$WORK/disk.qcow2" "$DISK_SIZE"
-# Root must end up >90% of the overlay (the image itself is 1 GiB): proves that partition and fs were grown, if there was room.
+qemu-img create -q -f qcow2 -F raw -b "$IMG" "$OVERLAY" "$DISK_SIZE"
+# Root must end up >90% of the overlay: with one larger than the image, proves that partition and fs were grown.
+# At the image's own size there is nothing to grow; the guest checks that the filesystem fills its partition.
 # shellcheck disable=SC2017  # whole MiB first, then 90%
-MIN_ROOT_MIB=$(( $(qemu-img info --output=json "$WORK/disk.qcow2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["virtual-size"])') / 1048576 * 9 / 10 ))
+MIN_ROOT_MIB=$(( $(qemu-img info --output=json "$OVERLAY" | python3 -c 'import json,sys; print(json.load(sys.stdin)["virtual-size"])') / 1048576 * 9 / 10 ))
 
 # The only way in: the image has to install it from the metadata service's public-keys, user-data doesn't have it.
 ssh-keygen -q -t ed25519 -N '' -f "$WORK/key" -C smoke
@@ -137,15 +224,20 @@ case "$ARCH" in
                  -chardev "file,id=ttyS0,path=$WORK/serial.log" -device "pci-serial,chardev=ttyS0") ;;
 esac
 
-"${QEMU[@]}" "${ACCEL[@]}" -m 1024 -smp "$SMP" -nographic "${SERIAL[@]}" -monitor none \
+# cache=unsafe: the guest's flushes don't wait for the host's disk. The overlay is thrown away, and an upgrade flushes
+# after every package and writes 1 GiB or more.
+start_qemu() {
+"${QEMU[@]}" "${ACCEL[@]}" -m "$MEM" -smp "$SMP" -nographic "${SERIAL[@]}" -monitor none \
   -drive if=pflash,format=raw,readonly=on,file="$FW_CODE" \
   -drive if=pflash,format=raw,file="$WORK/vars.fd" \
-  -drive if=none,id=root,format=qcow2,file="$WORK/disk.qcow2" "${DISK_DEV[@]}" \
+  -drive if=none,id=root,format=qcow2,cache=unsafe,file="$OVERLAY" "${DISK_DEV[@]}" \
   -smbios "type=1,manufacturer=Amazon EC2,product=t3.micro,uuid=ec2e1916-9099-7caf-fd21-012345abcdef,serial=ec2e1916-9099-7caf-fd21-012345abcdef" \
   -smbios "type=2,manufacturer=Amazon EC2,asset=$IID" \
   -netdev "user,id=n0,net=169.254.169.0/24,guestfwd=tcp:169.254.169.254:80-cmd:$WORK/imds,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
   -device virtio-net-pci,netdev=n0,mac=$MAC,romfile= &
 QPID=$!
+}
+start_qemu
 
 # First boot: accept and pin the host key; later connections require the same key.
 # Keepalives + a hard timeout per call: a session opened just before a reboot must not hang
@@ -155,7 +247,13 @@ SSH_OPTS=(-i "$WORK/key" -p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=30 -o
           -o UserKnownHostsFile="$WORK/known_hosts" -o StrictHostKeyChecking=accept-new)
 gssh() { local t=$1; shift; timeout "$t" ssh "${SSH_OPTS[@]}" "$TEST_USER@127.0.0.1" "$@"; }  # gssh <secs> <cmd...>
 
-# wait_boot <previous boot id or ""> -> prints the new boot id
+# firmware_hung: the guest shut down for a reboot, and nothing has started since. It happens in OVMF, before anything
+# of the image runs (doc/upgrade-test.md, Limits). amd64 only (no firmware.log): there the firmware writes to the
+# serial log too, before it starts the boot loader. So a broken boot loader does not look like this. A kernel that can't
+# reset the machine does. So only the upgrade test starts again: the normal boot test, which publishing waits for, fails.
+firmware_hung() { [[ ! -e "$WORK/firmware.log" && $(grep -a . "$WORK/serial.log" | tail -n 1) == *"reboot: "* ]]; }
+
+# wait_boot <previous boot id or ""> -> prints the new boot id. Exit status 3: firmware_hung for 2 minutes (UPGRADE only).
 wait_boot() {
   local id start=$SECONDS
   while (( SECONDS - start < TIMEOUT )); do
@@ -164,6 +262,7 @@ wait_boot() {
       echo "$id"; return 0
     fi
     grep -q 'REMOTE HOST IDENTIFICATION HAS CHANGED' "$WORK/ssh.err" && fail "SSH host key changed across reboot"
+    if [[ -n $UPGRADE && -n $1 ]] && (( SECONDS - start >= 120 )) && firmware_hung; then return 3; fi
     sleep 2
   done
   fail "no SSH login within ${TIMEOUT}s (last error: $(tail -1 "$WORK/ssh.err"))"
@@ -176,19 +275,79 @@ guest_checks() {  # guest_checks <first|second>
     < "$ROOT_DIR/tests/guest-checks.sh" || fail "guest checks failed on $1 boot"
 }
 
+guest_upgrade() {  # guest_upgrade <step> <args...>
+  local rc=0
+  cat "$ROOT_DIR/tests/content-checks.sh" "$ROOT_DIR/tests/guest-upgrade.sh" \
+    | gssh 1800 "sudo -n STATIC_BOOT=${STATIC_BOOT:-0} bash -s -- $(printf '%q ' "$@")" | tee -a "$WORK/upgrade.log" || rc=${PIPESTATUS[1]}
+  case $rc in
+    0) ;;
+    2) cannot_run "upgrade step '$1': $(grep '^COULD NOT RUN: ' "$WORK/upgrade.log" | tail -n 1)" ;;
+    *) fail "upgrade step '$1' failed (exit $rc)" ;;
+  esac
+}
+
+# check_upgrade_budget: compare what the upgrades took at their peak with the "upgrade" column of size-budgets, on
+# which tests/check-image.sh relies. An estimate (~) that is too low fails; a measured value has the reserve.
+# On a larger disk than the images' 1 GiB the journal takes more, so the numbers can't be compared.
+check_upgrade_budget() {
+  local total used low peak need=$UPGRADE_BUDGET
+  total=$(gssh 60 df -m --output=used,avail / | awk 'NR == 2 {print $1 + $2}')
+  used=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["root_used_bytes"] // 1048576)' "$OUT/manifest.json")
+  low=$(sed -n 's/^RESULT free_lowest=//p' "$WORK/upgrade.log" | sort -n | head -1)
+  peak=$((total - used - low))
+  [[ -n $total && -n $used && -n $low ]] || fail "could not compute what the upgrades took (total '$total', used '$used', lowest '$low')"
+  echo "RESULT peak=$peak MiB, size-budgets says $need" | tee -a "$WORK/upgrade.log"   # the summary says if that counts
+  if [[ $total -gt 1100 ]]; then echo "NOTE: not compared, size-budgets is for a 1 GiB disk"; return 0; fi
+  [[ $peak -gt ${need#\~} ]] || return 0
+  [[ $need != \~* ]] || fail "the upgrades took $peak MiB at their peak, more than the estimate $need in distros/$DISTRO/size-budgets: set it to a measured value"
+  [[ $peak -le $((need + UPGRADE_RESERVE_MIB)) ]] || fail "the upgrades took $peak MiB at their peak, more than the $need in distros/$DISTRO/size-budgets plus the reserve of $UPGRADE_RESERVE_MIB (doc/upgrade-test.md)"
+  warn "The upgrades took $peak MiB at their peak, more than the $need in distros/$DISTRO/size-budgets. The reserve of $UPGRADE_RESERVE_MIB still covers it. Measure the full series and update the number (doc/upgrade-test.md)."
+}
+
 T0=$SECONDS
 BOOT1=$(wait_boot "")
 echo "=== first boot: SSH up after $((SECONDS - T0))s ($DISK root disk) ==="
+[[ -z $UPGRADE ]] || guest_upgrade flood
 guest_checks first
 
-REQUESTS1=$(wc -l < "$WORK/imds.log")
-T0=$SECONDS
-gssh 30 sudo -n systemctl reboot || true
-BOOT2=$(wait_boot "$BOOT1")
-REQUESTS2=$(( $(wc -l < "$WORK/imds.log") - REQUESTS1 ))
-echo "=== second boot: SSH up after $((SECONDS - T0))s, host key unchanged ==="
-guest_checks second
-pgrep -f "imds.py - $WORK/" >/dev/null && fail "IMDS connections of the guest were left open"
+BOOT2=$BOOT1
+reboot_and_check() {
+  local previous=$BOOT2 rc=0 requests; T0=$SECONDS
+  requests=$(wc -l < "$WORK/imds.log")
+  gssh 30 sudo -n systemctl reboot || true
+  BOOT2=$(wait_boot "$previous") || rc=$?
+  if [[ $rc -eq 3 ]]; then
+    warn "Nothing started after the guest shut down for a reboot: QEMU's firmware hung, or this kernel can't reset the machine. Starting QEMU again on the same disk (doc/upgrade-test.md, Limits)."
+    kill "$QPID"; wait "$QPID" || true
+    cat "$WORK/serial.log" >> "$WORK/serial.log.hung"
+    start_qemu
+    BOOT2=$(wait_boot "")
+  elif [[ $rc -ne 0 ]]; then
+    exit "$rc"
+  fi
+  requests=$(( $(wc -l < "$WORK/imds.log") - requests ))
+  echo "=== rebooted: SSH up after $((SECONDS - T0))s, host key unchanged ==="
+  guest_checks second
+  pgrep -f "imds.py - $WORK/" >/dev/null && fail "IMDS connections of the guest were left open"
+  # sal-init knows the instance by its SMBIOS id, so an instance that is set up needs nothing from IMDS.
+  [[ $TEST_INIT != sal-init || $requests -eq 0 ]] || fail "sal-init made $requests IMDS request(s) after a reboot"
+}
+if [[ -z "$UPGRADE" ]]; then
+  reboot_and_check
+else
+  for to in "${UPGRADE_TO[@]}"; do
+    echo "=== upgrade to $to, on a $DISK_SIZE disk with $MEM MiB of memory ==="
+    guest_upgrade upgrade "$to" "${UPGRADE_MIN_FREE_MIB:-50}"
+    [[ $to == live || "${UPGRADE_REBOOT:-each}" != last ]] || continue
+    reboot_and_check
+    # content_checks reads these; /run, so gone at the next boot.
+    tar -C "$ROOT_DIR" -c tests/module-deps.sh "distros/${DISTRO_DIR##*/}" \
+      | gssh 60 "sudo -n mkdir -p /run/sal-ami-repo && sudo -n tar -C /run/sal-ami-repo -x"
+    guest_upgrade verify /run/sal-ami-repo "${DISTRO_DIR##*/}" "${TEST_NO_MODULES:-}"
+  done
+  guest_upgrade autoremove
+  check_upgrade_budget
+fi
 
 gssh 30 sudo -n systemctl poweroff || true
 for ((i=0; i<60; i++)); do kill -0 "$QPID" 2>/dev/null || break; sleep 1; done
@@ -198,11 +357,10 @@ wait "$QPID" || true; QPID=
 # Host-side checks.
 echo "--- IMDS requests ---"; sort "$WORK/imds.log" | uniq -c
 grep -q ' 401$' "$WORK/imds.log" && fail "a client queried IMDS without a token (IMDSv1 fallback)"
-# sal-init knows the instance by its SMBIOS id, so an instance that is set up needs nothing from IMDS.
-[[ $TEST_INIT != sal-init || $REQUESTS2 -eq 0 ]] || fail "sal-init made $REQUESTS2 IMDS request(s) on the second boot"
 # The user can check the host key we connected to against the console output.
 FP=$(ssh-keygen -lf "$WORK/known_hosts" | awk 'NR == 1 {print $2}')
-sed -n '/BEGIN SSH HOST KEY FINGERPRINTS/,/END SSH HOST KEY FINGERPRINTS/p' "$WORK/serial.log" | grep -aqF "$FP" ||
+cat "$WORK"/serial.log* |   # and serial.log.hung, from before QEMU was started again
+  sed -n '/BEGIN SSH HOST KEY FINGERPRINTS/,/END SSH HOST KEY FINGERPRINTS/p' | grep -aF "$FP" >/dev/null ||
   fail "the host key's fingerprint ($FP) is not on the serial console"
 grep -aq 'Linux version' "$WORK/serial.log" || fail "no kernel output on the serial console"
 echo "BOOT TEST PASSED ($ARCH, $DISK, boots $BOOT1 -> $BOOT2)"

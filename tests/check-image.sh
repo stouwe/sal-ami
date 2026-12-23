@@ -2,17 +2,19 @@
 # Static checks on a built image, no boot: boot config, build leftovers, kernel modules, size budget.
 # The image is attached read-only. Every check runs; exits non-zero if any failed.
 # Usage: tests/check-image.sh <distro> <release> <arch>
-# Env:   SCRAMBLE_SEED (random data of the scrambled copy, default random), MAX_USED_MIB (root fs used, default from distros/<distro>/size-budgets), MIN_FREE_MIB (root fs free, default 300)
+# Env:   OUT_DIR (build directory, default out/<distro>-<release>-<arch>),
+#        SCRAMBLE_SEED (random data of the scrambled copy, default random),
+#        MAX_USED_MIB (root fs used) and MIN_FREE_MIB (root fs free): override distros/<distro>/size-budgets
 set -euo pipefail
 
 DISTRO=${1:?usage: $0 <distro> <release> <arch>}; RELEASE=${2:?}; ARCH=${3:?}
-[[ $EUID -eq 0 ]] || exec sudo SCRAMBLE_SEED="${SCRAMBLE_SEED:-}" \
+[[ $EUID -eq 0 ]] || exec sudo OUT_DIR="${OUT_DIR:-}" SCRAMBLE_SEED="${SCRAMBLE_SEED:-}" \
   MAX_USED_MIB="${MAX_USED_MIB:-}" MIN_FREE_MIB="${MIN_FREE_MIB:-}" "$0" "$@"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-IMG="$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH/image.raw"
+IMG="${OUT_DIR:-$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH}/image.raw"
 MAX_USED_MIB=${MAX_USED_MIB:-}            # empty: the image's line in $BUDGETS
 BUDGETS=distros/$DISTRO/size-budgets
-MIN_FREE_MIB=${MIN_FREE_MIB:-300}
+MIN_FREE_MIB=${MIN_FREE_MIB:-}            # empty: what upgrades need according to $BUDGETS, plus UPGRADE_RESERVE_MIB
 [[ -f "$IMG" ]] || { echo "missing $IMG; run build.sh first" >&2; exit 1; }
 DISTRO_DIR=$ROOT_DIR/distros/$DISTRO       # as in build.sh: a config may point it at the distro it builds on
 # Sets TEST_*: what this distro's image is expected to look like.
@@ -41,13 +43,8 @@ FAILS=0
 ok()  { echo "PASS $1: $2"; }
 bad() { echo "FAIL $1: $2"; FAILS=$((FAILS + 1)); }
 check() { [[ "$3" == "$2" ]] && ok "$1" "$3" || bad "$1" "got '$3', want '$2'"; }
-# none <name> <description> <find args...>: no file under the root matches
-none() {
-  local name=$1 what=$2; shift 2
-  local hits; hits=$(cd "$MNT" && find "$@" 2>/dev/null | head -5 || true)
-  # shellcheck disable=SC2116,SC2086  # echo joins the hits onto one line
-  [[ -z "$hits" ]] && ok "$name" "no $what" || bad "$name" "$what found: $(echo $hits)"
-}
+# shellcheck source=tests/content-checks.sh
+source "$ROOT_DIR/tests/content-checks.sh"
 
 # --- disk and boot config ---------------------------------------------------
 check image-size 1073741824 "$(stat -c %s "$IMG")"
@@ -89,11 +86,8 @@ if [[ ${STATIC_BOOT:-0} == 1 ]]; then
   for l in vmlinuz vmlinuz.old; do   # what the menu entries boot
     check "boot-$l" ok "$([[ -f $(readlink -f "$MNT/boot/$l") ]] && grep -q "linux /boot/$l " "$GRUB_CFG" && echo ok)"
   done
-  none grub-packages "GRUB packages or leftovers" boot/grub etc/default/grub etc/grub.d usr/lib/grub usr/sbin/update-grub \
-    var/lib/dpkg/info etc/kernel -path '*grub*'
   # Kernel packages recommend GRUB and initramfs-tools; an upgrade must not pull them in.
   check apt-no-recommends ok "$(grep -qrx 'APT::Install-Recommends "false";' "$MNT/etc/apt/apt.conf.d" && echo ok)"
-  none initrd "initrd" boot -name 'initrd*'
   # Kernels installed later: only the hook makes boot links, and only to kernels that boot here.
   check boot-links-hook "no ok ok" "$(sed -n 's/^do_symlinks = \([a-z]*\).*/\1/p' "$MNT/etc/kernel-img.conf") $(for d in postinst.d postrm.d; do
     f=$MNT/etc/kernel/$d/00-sal-ami-boot-links; [[ -x $f ]] && cmp -s "$ROOT_DIR/lib/static-boot-links.sh" "$f" && echo ok; done | xargs)"
@@ -187,100 +181,33 @@ mc=$(dpkg-query --root="$MNT" -Wf '${db:Status-Abbrev}${Package}\n' intel-microc
 [[ -z "$mc" ]] && ok microcode "no guest microcode packages" || bad microcode "installed: $mc"
 check sshd-password-auth "PasswordAuthentication no" "$(cat "$MNT"/etc/ssh/sshd_config.d/*.conf 2>/dev/null | grep -m1 -i '^PasswordAuthentication')"
 
-# --- kernel modules (see distros/<distro>/dpkg-kernel-modules.conf) ---------
+# --- kernel modules, excluded files, initrd ----------------------------------
 KVER=$(find "$MNT/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -1)   # newest
-MODDIR=$MNT/usr/lib/modules/$KVER
-# Required: boot-critical drivers, a sample of what servers use, and what NVIDIA's driver links against. Each
-# must be built in or in depmod's index; modules-files checks that what the index names is really there.
-missing=
-for m in nvme virtio_pci virtio_blk virtio_net virtio_scsi virtio_console ext4 vfat 8250_pci ena \
-         efa mlx5_ib ib_umad overlay squashfs fuse xfs btrfs nfs nfsd cifs isofs udf nls_iso8859_1 \
-         nf_tables ip_tables br_netfilter ip_vs veth vxlan geneve wireguard bonding macvlan ipvlan tun vrf \
-         openvswitch tls sctp dm_crypt dm_thin_pool raid1 loop nbd zram iscsi_tcp ib_iser kvm vhost_net \
-         ipmi_si virtio_rng virtio_balloon virtio_gpu video ecc drm_ttm_helper drm_display_helper \
-         hid_generic usbhid uhid vhci_hcd ftdi_sio; do
-  [[ " ${TEST_NO_MODULES:-} " == *" $m "* ]] && continue   # not in this distro's kernel at all
-  modprobe -d "$MNT" -S "$KVER" --show-depends "$m" >/dev/null 2>&1 || missing+=" $m"
-done
-[[ -z "$missing" ]] && ok modules-required "all present in $KVER" || bad modules-required "missing:$missing"
-# Every module and dependency in the index. (modprobe --show-depends succeeds even if a dependency's file is gone.)
-missing=$(tr -s ': ' '\n' < "$MODDIR/modules.dep" | sort -u | while read -r f; do
-            [[ -z "$f" || -f "$MODDIR/$f" ]] || echo "$f"; done | xargs || true)
-[[ -z "$missing" ]] && ok modules-files "all files in modules.dep exist" || bad modules-files "missing: $missing"
-# Excluded: at least one representative of each class, so an exclusion that stops matching is noticed.
-[[ ! -f $DISTRO_DIR/dpkg-kernel-modules.conf ]] || none modules-excluded "excluded kernel modules" "usr/lib/modules/$KVER" -name '*.ko*' \( \
-  -path '*/drivers/net/wireless/*' -o -path '*/net/mac80211/*' -o -path '*/drivers/net/dsa/*' \
-  -o -path '*/drivers/net/ethernet/intel/*' -o -path '*/drivers/net/ethernet/broadcom/*' \
-  -o -path '*/drivers/media/usb/*' -o -path '*/drivers/media/i2c/*' -o -path '*/drivers/gpu/drm/amd/*' \
-  -o -path '*/drivers/gpu/drm/nouveau/*' -o -path '*/drivers/gpu/drm/panel/*' -o -path '*/drivers/video/fbdev/*' \
-  -o -path '*/drivers/infiniband/hw/irdma/*' -o -path '*/drivers/scsi/qla2xxx/*' -o -path '*/drivers/mtd/*' \
-  -o -path '*/drivers/mmc/*' -o -path '*/drivers/iio/*/*' -o -path '*/drivers/comedi/*' -o -path '*/drivers/staging/*' \
-  -o -path '*/drivers/hid/hid-logitech*' -o -path '*/drivers/usb/gadget/*' -o -path '*/drivers/power/supply/*' \
-  -o -path '*/drivers/clk/*' -o -path '*/drivers/pinctrl/*' -o -path '*/drivers/regulator/*' \)
-none unused-data "excluded data files" usr/lib/udev/hwdb.d usr/lib/grub usr/share boot/grub \( -type f -o -type l \) \( \
-  -name 20-OUI.hwdb -o -path '*/monolithic/*' -o -name unicode.pf2 -o -path '*/coreutils/locales/*/fr-FR.ftl' \
-  -o -path 'usr/share/man/*' ! -path 'usr/share/man/man[1-8]/.keep' -o -path 'usr/share/locale/*' ! -name locale.alias \
-  -o -path 'usr/share/doc/*/changelog*' \)
-none device-trees "device trees of the arm64 kernel" usr/lib -maxdepth 1 -name 'linux-image-*'
-# The man section directories stay, for man page links of update-alternatives; .keep protects them (lib/bootstrap.sh).
-missing=
-for s in {1..8}; do [[ -f "$MNT/usr/share/man/man$s/.keep" ]] || missing+=" man$s/.keep"; done
-[[ -z "$missing" ]] && ok man-dirs "man1 to man8 present" || bad man-dirs "missing in usr/share/man:$missing"
-# Exclusions must take the other directories and symlinks along too.
-none empty-dirs "empty directories of excluded files" "usr/lib/modules/$KVER/kernel" usr/lib/grub usr/share/man \
-  usr/share/locale usr/share/coreutils -mindepth 1 -type d -empty
-dangling=   # targets are resolved inside the image, not on this host
-while read -r link; do
-  p=$link
-  while [[ -L "$MNT/$p" ]]; do
-    t=$(readlink "$MNT/$p"); if [[ $t == /* ]]; then p=$t; else p=$(dirname "$p")/$t; fi
-  done
-  [[ -e "$MNT/$p" ]] || dangling+=" $link"
-done < <(cd "$MNT" && find usr/share/{doc,man,locale} usr/lib/modules -type l)
-[[ -z "$dangling" ]] && ok symlinks "none dangling in usr/share/{doc,man,locale} and usr/lib/modules" || bad symlinks "dangling:$dangling"
-# No kept module may need an excluded one. A distro without an exceptions file has no exceptions.
-ALLOW=${DISTRO_DIR#"$ROOT_DIR/"}/kernel-modules-dangling
-allow_file=$ROOT_DIR/$ALLOW; excepted=", or listed in $ALLOW"
-[[ -f "$allow_file" ]] || { allow_file=/dev/null; excepted=; }
-if out=$("$ROOT_DIR/tests/module-deps.sh" "$MODDIR" "$allow_file" 2>&1); then
-  ok module-deps "all dependencies present$excepted"
-else
-  bad module-deps "$(wc -l <<<"$out") kept module(s) need one that isn't installed:"
-  # shellcheck disable=SC2001  # indents every line
-  sed 's/^/  /' <<<"$out"
-  echo "  If a server may load it, re-include what it needs in ${DISTRO_DIR#"$ROOT_DIR/"}/dpkg-kernel-modules.conf;"
-  echo "  if it drives hardware EC2 doesn't have, add a line to $ALLOW."
-fi
-echo "INFO modules: $(find "$MODDIR" -name '*.ko*' | wc -l) files, $(du -sm "$MODDIR" | cut -f1) MiB"
-if [[ ${STATIC_BOOT:-0} == 0 ]]; then   # otherwise there is no initrd (bootloader_install_static)
-  # initramfs_config's hook (lib/bootloader.sh) ran: every module it lists is in the initrd, or built in. A boot
-  # test covers only the disk it boots from.
-  lsinitramfs "$MNT/boot/initrd.img-$KVER" > "$TMP/initrd" || true   # unreadable: fails below
-  missing=
-  present=
-  for m in nvme virtio_pci virtio_blk virtio_scsi ena ext4 xfs btrfs; do
-    if grep -q "/$m\.ko$" "$MODDIR/modules.builtin"; then continue; fi
-    if grep -qE "/$m\.ko(\.|$)" "$TMP/initrd"; then present+=" $m"; else missing+=" $m"; fi
-  done
-  [[ -z "$missing" ]] && ok initrd-modules "$(xargs <<<"$present") (others built in)" || bad initrd-modules "not in the initrd:$missing"
-  # MODULES=list took effect: about 10 modules, against 300 or more with initramfs-tools' default (most).
-  n=$(grep -cE '\.ko(\.|$)' "$TMP/initrd" || true)
-  [[ $n -le 50 ]] && ok initrd-reduced "$n modules <= 50" || bad initrd-reduced "$n modules > 50 (MODULES=list not in effect?)"
-  echo "INFO initrd: $(( $(stat -c %s "$MNT/boot/initrd.img-$KVER") / 1048576 )) MiB"
-fi
+content_checks "$KVER" "$ROOT_DIR" "${DISTRO_DIR##*/}" "${TEST_NO_MODULES:-}"
 
 # --- size budget ------------------------------------------------------------
 read -r used avail < <(df -m --output=used,avail "$MNT" | tail -1)
-[[ -n "$MAX_USED_MIB" ]] || MAX_USED_MIB=$(awk -v r="$RELEASE" -v a="$ARCH" '$1 == r && $2 == a {print $3}' "$ROOT_DIR/$BUDGETS" || true)
+budget() { awk -v r="$RELEASE" -v a="$ARCH" -v c="$1" '$1 == r && $2 == a {print $c}' "$ROOT_DIR/$BUDGETS" || true; }  # <column>
+[[ -n "$MAX_USED_MIB" ]] || MAX_USED_MIB=$(budget 3)
 if [[ ! $MAX_USED_MIB =~ ^[0-9]+$ ]]; then
-  bad root-used "$used MiB, but no single numeric budget: add one line '$RELEASE $ARCH <max-used-MiB>' to $BUDGETS"
+  bad root-used "$used MiB, but no single numeric budget: add one line '$RELEASE $ARCH <max-used-MiB> <upgrade-MiB>' to $BUDGETS"
 elif [[ $used -le $MAX_USED_MIB ]]; then
   ok root-used "$used MiB <= $MAX_USED_MIB MiB"
 else
   bad root-used "$used MiB > budget $MAX_USED_MIB MiB ($BUDGETS)"
 fi
-[[ $avail -ge $MIN_FREE_MIB ]] && ok root-free "$avail MiB >= $MIN_FREE_MIB MiB" \
-  || bad root-free "$avail MiB < $MIN_FREE_MIB MiB needed for apt upgrade"
+# Enough for repeated kernel upgrades (doc/upgrade-test.md)?
+if [[ -z "$MIN_FREE_MIB" ]]; then
+  need=$(budget 4); need=${need#\~}   # ~: estimated
+  [[ ! $need =~ ^[0-9]+$ ]] || MIN_FREE_MIB=$((need + UPGRADE_RESERVE_MIB))
+fi
+if [[ ! $MIN_FREE_MIB =~ ^[0-9]+$ ]]; then
+  bad root-free "$avail MiB, but no single number <upgrade-MiB> for $RELEASE $ARCH in $BUDGETS"
+elif [[ $avail -ge $MIN_FREE_MIB ]]; then
+  ok root-free "$avail MiB >= $MIN_FREE_MIB MiB"
+else
+  bad root-free "$avail MiB < $MIN_FREE_MIB MiB, so repeated kernel upgrades may not fit ($BUDGETS)"
+fi
 
 [[ $FAILS -eq 0 ]] && echo "IMAGE CHECKS PASSED" || echo "IMAGE CHECKS FAILED: $FAILS"
 exit $(( FAILS > 0 ))

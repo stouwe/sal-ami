@@ -1,10 +1,18 @@
-# Size budget per image: the most the root filesystem may use, in MiB (tests/check-image.sh).
-# Each number is the measured size plus about 5% headroom, rounded to a multiple of 5, so ordinary
-# package updates in the weekly rebuild pass and a real regression fails. To change one, edit its line:
-# after a size reduction, set it to the new "root-used" value times 1.05; raise it only for growth you
-# can explain (the CI job summary lists the packages that changed against main).
-# release  arch   max-used-MiB
-noble      amd64  335   # measured 318
-noble      arm64  370   # measured 353
-resolute   amd64  370   # measured 353
-resolute   arm64  405   # measured 384
+# Size budget per image, in MiB of the root filesystem (tests/check-image.sh).
+#
+# max-used: the most the image may use. Each number is the measured size plus about 5% headroom, rounded to a
+# multiple of 5, so ordinary package updates in the weekly rebuild pass and a real regression fails. To change
+# one, edit its line: after a size reduction, set it to the new "root-used" value times 1.05; raise it only for
+# growth you can explain (the CI job summary lists the packages that changed against main).
+#
+# upgrade: what repeated kernel upgrades take at their peak: free space of the image when built, minus the
+# lowest free space seen in a series of three upgrades with a full journal and no reboot or autoremove in between
+# (doc/upgrade-test.md). The image must have that much free plus a reserve of 50 for heavier months, so either
+# column can be the limit; both leave the image about 5%. Change it to what the upgrade test reports, but only
+# from a run that tested three kernel upgrades. That test warns when the upgrades take more, and fails when they take
+# more than this plus the reserve. A ~ means estimated, not measured: then it fails without the reserve.
+# release  arch   max-used  upgrade
+noble      amd64  335       465   # measured 317; lowest free 166
+noble      arm64  370       488   # measured 352; lowest free 109
+resolute   amd64  370       486   # measured 352; lowest free 112
+resolute   arm64  405       489   # measured 383; lowest free 76

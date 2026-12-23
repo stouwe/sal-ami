@@ -30,7 +30,8 @@ Saved per item, in MiB (disk blocks, before and after):
 | Man pages, docs and locales: the debootstrap packages' files, and all empty directories and links | 1.8 | 3.2 | `distros/ubuntu/dpkg-nodoc.conf`, `bootstrap_apply_excludes` in `lib/bootstrap.sh` |
 | debconf and dpkg `*-old` backups | 1.2 | 1.2 | `lib/finalize.sh` |
 
-A second kernel, as during an upgrade, takes about 100 MiB on resolute.
+A second kernel, as during an upgrade, takes about 100 MiB on resolute. [upgrade-test.md](upgrade-test.md) has the
+space upgrades need on 1 GiB, and the settings that keep apt, old kernels and the journal within it.
 
 ## Packages it doesn't have
 

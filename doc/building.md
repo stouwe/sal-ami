@@ -30,8 +30,10 @@ the snapshot (or `null`), every installed package version and the version of the
 - build leftovers: no SSH host keys, machine-id, passwords, authorized_keys, logs, apt caches or cloud-init state;
 - all-zero blocks: that none is in use, so that the upload can leave them out. If it can't prove that, it warns and
   every block is uploaded ([more](pipeline.md#publish-ci));
-- size budget: root used <= the image's line in `distros/<distro>/size-budgets`
-  (`MAX_USED_MIB` overrides it) and free >= `MIN_FREE_MIB` (300).
+- size budget: root used <= the image's line in `distros/<distro>/size-budgets` (`MAX_USED_MIB` overrides it);
+- the apt, journal and kernel hook settings that keep upgrades within 1 GiB, as apt and systemd read them;
+- free space for repeated kernel upgrades: what they took at their peak when measured, from the same line, plus 50 MiB
+  (`MIN_FREE_MIB` overrides the sum; [why](upgrade-test.md#the-static-check)).
 
 In CI the job summary also shows what changed in size since the last `main` build of the same image: root MiB,
 package count and the packages added, removed or resized ([tests/size-diff-main.sh](../tests/size-diff-main.sh)).
@@ -60,6 +62,20 @@ The guest then reboots, must come back with the same SSH host keys and pass the 
 powers off. Finally the test fails if any IMDS request was made without a token (IMDSv1) or if there
 was no kernel output on `ttyS0`.
 
+Exit status 1 means the image failed. 2 means the test could not run: the host's disk is full, or, with `UPGRADE=1`, a mirror the upgrade needs was
+unreachable. (In the normal boot test an unreachable mirror fails the `apt-get update` check, after three tries.)
+
+## Upgrade test
+
+`UPGRADE=1 tests/boot.sh` does the same on a 1 GiB disk with 512 MiB of memory, and upgrades all packages between the two
+boots, new kernels included. It fails if free space drops below 50 MiB, or if the upgraded system doesn't boot its
+newest kernel and pass the checks again. CI's `upgrade-test` job does that for every image, with one built from old
+packages (`SNAPSHOT`) and three upgrades in a row; publishing doesn't wait for it. [upgrade-test.md](upgrade-test.md) has the results, the commands to run it
+locally, and its limits.
+
+`OUT_DIR=<dir>` makes `build.sh`, `check-image.sh` and `boot.sh` use another directory than
+`out/<distro>-<release>-<arch>`.
+
 ## Lint
 
 `tests/lint.sh` runs CI's `lint` job: shellcheck on every `*.sh` (settings in `.shellcheckrc`), actionlint on
@@ -72,8 +88,9 @@ the workflow (a pinned container image), syntax checks of `publish/iam/*.json` a
 A release of a distro that is already here:
 
 1. Add it to [images.json](../images.json), one entry per arch. All CI jobs and the metrics take their images from there.
-2. Add a line per arch to `distros/<distro>/size-budgets`; the comments in Ubuntu's file explain the numbers. `ubuntu-nano`
-   has its own entries and budgets.
+2. Add a line per arch to `distros/<distro>/size-budgets`; the comments in Ubuntu's file explain the numbers. Start with an
+   estimate (`~`) for the upgrade column, and replace it with what the upgrade test reports. `ubuntu-nano` has its own
+   entries and budgets.
 3. Build and test it as above. The host's debootstrap must know the release. If a package differs per release, use
    `$RELEASE` in `config.sh`, as [ubuntu-nano's](../distros/ubuntu-nano/config.sh) does. If a new Ubuntu kernel fails the
    `module-deps` check, its message says which of the two module lists to change.

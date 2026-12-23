@@ -9,5 +9,6 @@
 - **Not tested on Graviton `.metal`** ([more](size.md#kernel-modules)).
 - **arm64 boots in CI are emulated**: GitHub's arm runners have no KVM. The QEMU test also doesn't cover ENA, on either
   architecture. Only the EC2 smoke test covers both, so a pull request from a fork, which gets none, is tested less.
+- **Upgrades are tested in QEMU only**, not on EC2 ([limits](upgrade-test.md#limits)).
 - **Untested `main` candidates are pruned like any other.** If the smoke test couldn't run (exit 2), its AMI may be
   gone before somebody runs the test again. A new run is then the only way.

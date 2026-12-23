@@ -155,6 +155,53 @@ jobs:
             out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}/manifest.json
           retention-days: 7
 
+  # Does an instance on a 1 GiB volume keep taking updates, kernels included (principle 1,
+  # doc/upgrade-test.md)? Builds an image from twelve-week-old packages and upgrades it three times. No other
+  # job needs this one: a slow emulated test, a flaky mirror or a kernel that grew upstream must not hold back
+  # security updates. tests/check-image.sh, which publishing does need, checks the settings and the free space.
+  upgrade-test:
+    name: upgrade test ${{ matrix.image.distro }} ${{ matrix.image.release }} ${{ matrix.image.arch }}
+    needs: plan
+    if: github.event.action != 'closed' && (github.event_name != 'schedule' || github.event.schedule == '17 5 * * 1')
+    runs-on: ${{ matrix.image.runner }}
+    timeout-minutes: ${{ matrix.image.arch == 'arm64' && 150 || 45 }}   # arm64 runners have no KVM
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.plan.outputs.build) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk dosfstools mtools e2fsprogs qemu-utils openssh-client kmod initramfs-tools-core ${{ matrix.image.qemu }}
+
+      # Three upgrades: only the third finds three kernels, and has to remove the oldest. Four weeks apart, because
+      # Ubuntu's kernels come about every two and Debian's every four to eight.
+      - name: Build raw image from packages of 84 days ago
+        run: |
+          echo "OUT_DIR=$PWD/out/upgrade-test" >> "$GITHUB_ENV"
+          echo "UPGRADE_VIA=$(date -u -d '56 days ago' +%Y%m%dT000000Z) $(date -u -d '28 days ago' +%Y%m%dT000000Z)" >> "$GITHUB_ENV"
+          SNAPSHOT=$(date -u -d '84 days ago' +%Y%m%dT000000Z) OUT_DIR=$PWD/out/upgrade-test \
+            ./build.sh ${{ matrix.image.distro }} ${{ matrix.image.release }} ${{ matrix.image.arch }}
+
+      - name: Image checks (static, size budget)
+        run: tests/check-image.sh ${{ matrix.image.distro }} ${{ matrix.image.release }} ${{ matrix.image.arch }}
+
+      - name: Enable KVM
+        if: matrix.image.arch == 'amd64'   # arm64 runners have none
+        run: sudo chmod 666 /dev/kvm       # only root can open it on hosted runners
+
+      - name: Upgrade test on a 1 GiB disk (QEMU + fake EC2 IMDS)
+        # No reboot in between: that takes the most space, since files in use stay on the disk after an upgrade.
+        env:
+          TIMEOUT: 600   # per boot; the reboot after an upgrade took up to 290 s on arm64
+        run: UPGRADE=1 UPGRADE_REBOOT=last UPGRADE_SUMMARY=$GITHUB_STEP_SUMMARY tests/boot.sh ${{ matrix.image.distro }} ${{ matrix.image.release }} ${{ matrix.image.arch }}
+
   # Uploads the tested raw image as an EBS snapshot and registers a private candidate AMI.
   # Its AWS credentials (OIDC -> vars.PUBLISH_ROLE_ARN) can create candidates only.
   publish:

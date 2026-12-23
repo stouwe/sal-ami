@@ -138,4 +138,84 @@ EOT
 [Time]
 FallbackNTP=169.254.169.123
 EOT
+  bootstrap_upgrade_space
+}
+
+# Settings that let an instance on a 1 GiB volume take kernel upgrades for as long as it runs, for someone who
+# only ever runs apt-get update and dist-upgrade. doc/upgrade-test.md has the measurements; the numbers here
+# are for Ubuntu 26.04 on amd64. At the end, so the build's own apt runs don't use them.
+bootstrap_upgrade_space() {
+  cat > "$MNT/etc/apt/apt.conf.d/60sal-ami" <<'EOT'
+// sal-ami: apt settings for a 1 GiB root volume. Delete this file for apt's defaults.
+
+// Keep the package indexes compressed with gzip: 39 MiB instead of 160. (lz4, apt's own choice: 63.)
+Acquire::GzipIndexes "true";
+Acquire::IndexTargets::deb::Packages::KeepCompressedAs "gz";
+Acquire::IndexTargets::deb::Translations::KeepCompressedAs "gz";
+// Don't keep apt's binary caches of those indexes: 111 MiB. apt builds them in memory for each command
+// instead. With the line above that makes "apt-get install" of a small package take 6 seconds instead of 2 on
+// one vCPU, and needs less memory, not more.
+Dir::Cache::pkgcache "";
+Dir::Cache::srcpkgcache "";
+
+// Delete downloaded packages once they are installed, as "apt" does and apt-get doesn't: 190 MiB for an
+// upgrade with a new kernel. A reinstall downloads them again.
+APT::Keep-Downloaded-Packages "false";
+// That leaves what an interrupted upgrade, or "apt-get install -d", downloaded. Delete it at the next "update".
+// "clean" skips itself while another apt is downloading: it needs the same lock.
+APT::Update::Pre-Invoke { "apt-get clean 2>/dev/null || true"; };
+
+// Remove old kernels, as "apt full-upgrade" does and apt-get doesn't: 110 MiB each. Without this, every kernel
+// upgrade adds one until the disk is full. It removes only kernels that "apt-get autoremove" would: never the
+// running or the newest one, and two are always kept. So there can be three right after an upgrade.
+// The cost: it applies to every apt-get command that changes packages. The next one after such an upgrade, with or
+// without a reboot in between, brings it down to two, even "apt-get upgrade", which otherwise never removes
+// anything. And because of that removal "apt-get install <package>" asks for confirmation (scripts need -y), and
+// fails with --no-remove.
+APT::Get::AutomaticRemove::Kernels "true";
+EOT
+
+  # An upgrade's downloads stay on the disk until all of it is done, while the initrd of the new kernel still has to
+  # be built. Most of them are the kernel's own packages (170 of 190 MiB), which dpkg has unpacked by then.
+  mkdir -p "$MNT/etc/kernel/postinst.d"
+  cat > "$MNT/etc/kernel/postinst.d/00-sal-ami-downloads" <<'EOT'
+#!/bin/sh
+# Delete the downloaded packages of this kernel, once they are unpacked, before its initrd is built.
+[ "$(apt-config shell KEEP APT::Keep-Downloaded-Packages/b)" = "KEEP='false'" ] || exit 0
+for deb in /var/cache/apt/archives/linux-*-"$1"_*.deb; do
+  pkg=$(basename "$deb"); pkg=${pkg%%_*}
+  case $(dpkg-query -Wf '${db:Status-Status}' "$pkg" 2>/dev/null) in
+    unpacked | half-configured | triggers-* | installed) rm -f "$deb" ;;
+  esac
+done
+exit 0
+EOT
+  chmod +x "$MNT/etc/kernel/postinst.d/00-sal-ami-downloads"
+
+  # Removing a kernel without purging it leaves the index depmod made of its modules, 2 MiB each. linux-modules
+  # may write it again after this hook ran, so look at all versions: what is left is the last one's at most.
+  mkdir -p "$MNT/etc/kernel/postrm.d"
+  cat > "$MNT/etc/kernel/postrm.d/sal-ami-module-index" <<'EOT'
+#!/bin/sh
+# Delete the module index of kernels that are gone: no image, no modules.
+for d in /usr/lib/modules/*/; do
+  [ -d "$d" ] && [ ! -e "/boot/vmlinuz-$(basename "$d")" ] || continue
+  [ -z "$(find "$d" -name '*.ko*' -print -quit)" ] || continue
+  rm -f "$d"modules.*
+  rmdir "$d" 2>/dev/null || true
+done
+EOT
+  chmod +x "$MNT/etc/kernel/postrm.d/sal-ami-module-index"
+
+  # journald may grow to 10% of the volume, 97 MiB of a 1 GiB one: more than an upgrade there has to spare. It
+  # rotates at its minimum of 16 MiB while less than this is free, which is always so on 1 GiB: the smallest image
+  # (nano) has 751 free when built. Measured with 146 MiB written: 17 or 25 MiB on disk (files are 8 each, and the
+  # newest comes on top), against 94 without this. The cost is a shorter history there. On larger volumes the 10% is
+  # the limit that counts, as by default, as long as 800 MiB is free. (The default is 15% of the volume: less than
+  # 800 MiB up to 5.2 GiB, more above.)
+  mkdir -p "$MNT/etc/systemd/journald.conf.d"
+  cat > "$MNT/etc/systemd/journald.conf.d/60-sal-ami.conf" <<'EOT'
+[Journal]
+SystemKeepFree=800M
+EOT
 }
