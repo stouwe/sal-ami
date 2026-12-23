@@ -26,7 +26,7 @@
 #        (fail when free space drops below this during an upgrade, default 50), UPGRADE_SUMMARY (append a
 #        Markdown result table here)
 # Exit:  0 passed, 1 failed, 2 the test could not run (principle 8): a mirror that can't be reached, or a guest
-#        that shut down for a reboot and then nothing started, not even the boot loader, or no disk space on the host
+#        that shut down for a reboot and then the firmware (OVMF) hung, or no disk space on the host
 set -euo pipefail
 
 DISTRO=${1:?usage: $0 <distro> <release> <arch>}; RELEASE=${2:?}; ARCH=${3:?}
@@ -205,10 +205,12 @@ case "$ARCH" in
                  -chardev "file,id=ttyS0,path=$WORK/serial.log" -device "pci-serial,chardev=ttyS0") ;;
 esac
 
+# cache=unsafe: the guest's flushes don't wait for the host's disk. The overlay is thrown away, and an upgrade flushes
+# after every package and writes 1 GiB or more.
 "${QEMU[@]}" "${ACCEL[@]}" -m "$MEM" -smp "$SMP" -nographic "${SERIAL[@]}" -monitor none \
   -drive if=pflash,format=raw,readonly=on,file="$FW_CODE" \
   -drive if=pflash,format=raw,file="$WORK/vars.fd" \
-  -drive if=none,id=root,format=qcow2,file="$OVERLAY" "${DISK_DEV[@]}" \
+  -drive if=none,id=root,format=qcow2,cache=unsafe,file="$OVERLAY" "${DISK_DEV[@]}" \
   -smbios "type=1,manufacturer=Amazon EC2,product=t3.micro,uuid=ec2e1916-9099-7caf-fd21-012345abcdef,serial=ec2e1916-9099-7caf-fd21-012345abcdef" \
   -netdev "user,id=n0,net=169.254.169.0/24,guestfwd=tcp:169.254.169.254:80-cmd:python3 '${ROOT_DIR//,/,,}/tests/imds.py' --connect $IMDS_PORT,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
   -device virtio-net-pci,netdev=n0,mac=$MAC,romfile= &
@@ -233,8 +235,9 @@ wait_boot() {
     grep -q 'REMOTE HOST IDENTIFICATION HAS CHANGED' "$WORK/ssh.err" && fail "SSH host key changed across reboot"
     sleep 2
   done
-  if [[ -n $1 && $(grep -a . "$WORK/serial.log" | tail -n 1) == *"reboot: "* ]]; then
-    cannot_run "the guest shut down for a reboot, but nothing started after it within ${TIMEOUT}s: the kernel and the image's boot loader print to the serial log and didn't. Look at the host and QEMU, not the image (doc/upgrade-test.md, Limits)"
+  # amd64 only (no firmware.log): there the firmware writes to the serial log too, before it starts the boot loader.
+  if [[ -n $1 && ! -e "$WORK/firmware.log" && $(grep -a . "$WORK/serial.log" | tail -n 1) == *"reboot: "* ]]; then
+    cannot_run "the guest shut down for a reboot, but nothing started after it within ${TIMEOUT}s, not even the firmware's console. Known to happen in OVMF, before anything of the image runs (doc/upgrade-test.md, Limits). Run it again"
   fi
   fail "no SSH login within ${TIMEOUT}s (last error: $(tail -1 "$WORK/ssh.err"))"
 }

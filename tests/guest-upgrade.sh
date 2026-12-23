@@ -73,7 +73,7 @@ flood)
   conf=/run/systemd/journald.conf.d/sal-upgrade-test.conf
   mkdir -p "${conf%/*}"; printf '[Journal]\nRateLimitIntervalSec=0\n' > "$conf"
   systemctl restart systemd-journald
-  seqnum() { journalctl --sync; journalctl -q -n 1 -o json --no-pager | python3 -c 'import json, sys; print(json.load(sys.stdin)["__SEQNUM"])'; }
+  seqnum() { journalctl --sync; journalctl -q -n 1 -o export --no-pager | sed -n 's/^__SEQNUM=//p'; }
   from=$(seqnum)
   # 76897 lines of 2000 bytes
   systemd-run -q --wait bash -c 'head -c 110M /dev/urandom | base64 -w 2000'
@@ -83,7 +83,7 @@ flood)
   n=$(du -sm /var/log/journal | cut -f1)
   echo "RESULT journal_flood=$n"
   # A larger volume (DISK_SIZE) has room for more, and gets it.
-  [[ $n -le 24 || $(df -m --output=size / | tail -1) -gt 1100 ]] && ok journal-size "$n MiB" || bad journal-size "$n MiB on a 1 GiB volume, want 24 at most (journald's minimum is 16)"
+  [[ $n -le 32 || $(df -m --output=size / | tail -1) -gt 1100 ]] && ok journal-size "$n MiB" || bad journal-size "$n MiB on a 1 GiB volume, want 32 at most (17 or 25 is normal: 2 or 3 files of 8)"
   ;;
 upgrade)
   TO=$2 MIN_FREE=$3
