@@ -10,8 +10,8 @@ X-aws-ec2-metadata-token gets 401. Each request is logged as
 An empty user-data or pubkey file means the instance has none: 404, as on EC2.
 <mac> must match the guest NIC so cloud-init's network config applies to it.
 <faults-file> (JSON, read on every request) replaces answers: {"<path after /latest>": {"status": 200,
-"body": "...", "framing": "none|short|chunked"}}. none: no Content-Length; short: the connection
-closes halfway through the body.
+"body": "...", "framing": "none|short|chunked", "lengths": ["5", "9"]}}. none: no Content-Length;
+short: the connection closes halfway through the body; lengths: these Content-Length headers instead.
 """
 import json, os, socket, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -100,10 +100,12 @@ class H(BaseHTTPRequestHandler):
         if fault is None:
             return False
         body, framing = fault.get("body", "").encode(), fault.get("framing")
-        if not framing:
+        if not framing and "lengths" not in fault:
             self.send(fault.get("status", 200), body)
             return True
         self.send_response(fault.get("status", 200))
+        for length in fault.get("lengths", []):
+            self.send_header("Content-Length", length)
         if framing == "short":
             self.send_header("Content-Length", str(len(body)))
             body = body[:len(body) // 2]

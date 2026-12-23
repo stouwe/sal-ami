@@ -36,15 +36,26 @@ new_case() {
   echo "tester:x:$(id -u):$(id -g)::/home/tester:/bin/bash" > "$R/etc/passwd"
   : > "$WORK/$1/user-data"; : > "$WORK/$1/key.pub"
 }
+# Stand-ins for commands that need root. They note their arguments, and fail if $WORK/bin/<name>.fails exists.
+mkdir "$WORK/bin"
+for name in hostname setpriv; do
+  # shellcheck disable=SC2016  # expanded when it runs
+  printf '#!/bin/bash\necho "$*" >> "$0.log"; [[ ! -e $0.fails ]] || exit 1\n' > "$WORK/bin/$name"
+done
+# shellcheck disable=SC2016
+echo 'while [[ $1 != -- ]]; do shift; done; shift; exec "$@"' >> "$WORK/bin/setpriv"
+chmod +x "$WORK"/bin/*
+
 agent() {  # agent <command>: sets RC and SECS
   local start=$SECONDS
   RC=0
-  SAL_INIT_ROOT=$R SAL_INIT_USER=tester SAL_INIT_IMDS_HOST=127.0.0.1 SAL_INIT_IMDS_PORT=$PORT \
+  PATH=$WORK/bin:$PATH SAL_INIT_ROOT=$R SAL_INIT_USER=tester SAL_INIT_IMDS_HOST=127.0.0.1 SAL_INIT_IMDS_PORT=$PORT \
     SAL_INIT_IMDS_BUDGET=${BUDGET:-10} SAL_INIT_IMDS_BUDGET_KNOWN=2 "$AGENT" "$@" > "$LOG" 2>&1 || RC=$?
   SECS=$((SECONDS - start))
 }
 dmi() { echo "$1" > "$R/sys/class/dmi/id/board_asset_tag"; }   # as on Nitro; without it: IMDS only
 todo() { xargs < "$R/var/lib/sal-init/todo"; }
+faults() { cat > "${R%/root}/faults"; }
 pending() { [[ -e $R/var/lib/sal-init/user-data.pending ]] && echo pending || echo none; }
 host_key() { cat "$R/etc/ssh/ssh_host_ed25519_key.pub"; }
 
@@ -73,6 +84,7 @@ check "fingerprint on the console" 1 "$(sed -n '/^-----BEGIN SSH HOST KEY FINGER
   "$R/dev/console" | grep -cxF "$FP")"
 check "host key on the console" 1 "$(sed -n '/^-----BEGIN SSH HOST KEY KEYS-----$/,/^-----END SSH HOST KEY KEYS-----$/p' \
   "$R/dev/console" | grep -cxF "$(host_key)")"
+check "no private key on the console" 0 "$(grep -c 'PRIVATE KEY' "$R/dev/console" || true)"
 check "instance recorded" same "$(cmp "$R/run/sal-init/state" "$R/var/lib/sal-init/instance" && echo same)"
 check "user-data stored byte for byte" same \
   "$(cmp "$WORK/script/user-data" "$R/var/lib/sal-init/user-data.pending" && echo same)"
@@ -88,6 +100,7 @@ before=$(host_key); echo mine > "$R/etc/hostname"; agent boot
 check "agent succeeds" 0 "$RC"
 check "host keys unchanged" "$before" "$(host_key)"
 check "a removed host key type stays away" "" "$(cd "$R/etc/ssh" && find . -name '*rsa*')"
+check "makes no new ones" 0 "$(grep -c 'host keys generated' "$LOG" || true)"
 check "hostname unchanged" mine "$(cat "$R/etc/hostname")"
 check "no user-data pending" no "$([[ -e $R/var/lib/sal-init/user-data.pending ]] && echo yes || echo no)"
 
@@ -96,6 +109,15 @@ echo INSTANCE_ID=i-other > "$R/var/lib/sal-init/instance"; agent boot
 check "host keys regenerated" changed "$([[ "$(host_key)" != "$before" ]] && echo changed)"
 check "key not added twice" 2 "$(wc -l < "$R/home/tester/.ssh/authorized_keys")"
 check "user-data pending again" yes "$([[ -e $R/var/lib/sal-init/user-data.pending ]] && echo yes)"
+
+echo "--- all host keys deleted, as people do before making an AMI; the original starts again ---"
+for id in "$IID" ""; do
+  dmi "$id"; rm "$R"/etc/ssh/ssh_host_*; agent boot
+  check "hardware id '$id': new host keys" "0 ssh-ed25519 already set up" \
+    "$RC $(host_key | cut -d' ' -f1) $(grep -o 'already set up' "$LOG")"
+done
+rm "$R"/etc/ssh/ssh_host_*; : > "$R/etc/ssh/ssh_host_rsa_key"; IMDS=$PORT; PORT=1; agent boot; PORT=$IMDS
+check "metadata service gone, only an empty key left: new host keys" "0 ssh-ed25519" "$RC $(host_key | cut -d' ' -f1)"
 
 echo "--- no key pair, #cloud-config user-data ---"
 new_case cloud-config
@@ -156,9 +178,11 @@ before=$(host_key); requests=$(wc -l < "$WORK/dmi/imds.log"); agent boot
 check "next boot: no requests" "0 $requests" "$RC $(wc -l < "$WORK/dmi/imds.log")"
 IMDS=$PORT; PORT=$(port_of "$WORK/closed"); agent boot
 check "next boot: doesn't need the service" "0 same" "$RC $([[ $(host_key) == "$before" ]] && echo same)"
-# An AMI copy of it, launched while the metadata service doesn't answer
-dmi i-0000000000000000b; BUDGET=4 agent boot
-check "copy: fails after the long budget" "1 yes" "$RC $([[ $SECS -ge 3 && $SECS -le 8 ]] && echo yes || echo "${SECS}s")"
+# An AMI copy of it, launched while the metadata service doesn't answer. The original's script never ran.
+check "original: user-data pending" pending "$(pending)"
+dmi i-0000000000000000b; BUDGET=8 agent boot
+check "copy: fails after the long budget" "1 yes" "$RC $([[ $SECS -ge 7 ]] && echo yes || echo "${SECS}s")"   # the short one: 2 s
+check "copy: the original's user-data is gone" "" "$(find "$R/var/lib/sal-init" -name 'user-data*')"
 check "copy: new host keys" changed "$([[ $(host_key) != "$before" ]] && echo changed)"
 check "copy: its own id in the state file" INSTANCE_ID=i-0000000000000000b "$(xargs < "$R/run/sal-init/state")"
 check "copy: everything else still to do" "login-keys user-data placement hostname" "$(todo)"
@@ -202,15 +226,48 @@ logged "warns" "unexpected value for local-hostname, not used: \$(reboot)"
 check "no control characters in the log" 0 "$(grep -c $'\e' "$LOG" || true)"
 next_boot; check "next boot: done" 0 "$RC"
 
+partial label; echo old > "$R/etc/hostname"
+printf '{"/meta-data/local-hostname": {"body": "%064d.example.com"}}' 0 | faults; agent boot
+check "hostname label of 64 characters" "0 old" "$RC $(cat "$R/etc/hostname")$(todo)"
+partial kernel; echo old > "$R/etc/hostname"; touch "$WORK/bin/hostname.fails"; agent boot; rm "$WORK/bin/hostname.fails"
+check "the kernel refuses the hostname: not written either" "0 old" "$RC $(cat "$R/etc/hostname")$(todo)"
+logged "warns" "not tried again: hostname"
+
+for kind in file directory; do
+  partial "no-$kind"
+  if [[ $kind == directory ]]; then echo x > "$R/home/tester/.ssh"; else mkdir -p "$R/home/tester/.ssh/authorized_keys"; fi
+  agent boot
+  check "what should be a $kind isn't" "0 pending" "$RC $(pending)$(todo)"
+  logged "warns" "is not a $kind"; next_boot; check "next boot: done" 0 "$RC"
+done
+
+partial keys; printf 'ssh-ed25519 AAAAkey pair' > "$WORK/keys/key.pub"
+faults <<< '{"/meta-data/public-keys/": {"body": "0=a\n1=b\n2=c"}, "/meta-data/public-keys/2/openssh-key": {"body": "ssh-rsa AAAAthird c\n"}}'
+agent boot
+check "three key pairs, one 404: the others are installed" "0 ssh-ed25519 AAAAkey pair ssh-rsa AAAAthird c" \
+  "$RC $(xargs < "$R/home/tester/.ssh/authorized_keys")$(todo)"
+logged "warns" "lists SSH key 1 but doesn't have it"; logged "warns that it gives up" "not tried again: login-keys"
+next_boot; check "next boot: done" 0 "$RC"
+
 for link in .ssh .ssh/authorized_keys; do
   partial symlink; echo root > "$R/target"; mkdir "$R/dir"; dir_mode=$(stat -c %a "$R/dir")
   if [[ $link == .ssh ]]; then ln -s ../../dir "$R/home/tester/.ssh"
   else mkdir "$R/home/tester/.ssh"; ln -s ../../../target "$R/home/tester/.ssh/authorized_keys"; fi
   agent boot
-  check "$link is a symlink: not followed" "0 root $dir_mode pending" \
-    "$RC $(cat "$R/target") $(stat -c %a "$R/dir")$(ls "$R/dir") $(pending)$(todo)"
+  check "$link is a symlink: left alone, and so is its target" "0 link $dir_mode pending" \
+    "$RC $([[ -L $R/home/tester/$link ]] && echo link) $(stat -c %a "$R/dir")$(ls "$R/dir") $(pending)$(todo)"
   logged "warns" "$link is a symbolic link"; rm -r "$WORK/symlink"
 done
+
+echo "--- the user's files are only touched as the user ---"
+partial as-user; sed -i "s/:$(id -u):$(id -g):/:$(($(id -u) + 1)):4321:/" "$R/etc/passwd"; rm -f "$WORK/bin/setpriv.log"
+agent boot
+check "drops root's ids and groups" "0 1 yes" \
+  "$RC $(login_key) $(grep -q "^--reuid $(($(id -u) + 1)) --regid 4321 --clear-groups -- " "$WORK/bin/setpriv.log" && echo yes)$(todo)"
+partial no-setpriv; sed -i "s/:$(id -u):/:$(($(id -u) + 1)):/" "$R/etc/passwd"; touch "$WORK/bin/setpriv.fails"
+agent boot; rm "$WORK/bin/setpriv.fails"
+check "can't become the user: nothing written, tried again" "1 login-keys no" \
+  "$RC $(todo) $([[ -e $R/home/tester/.ssh ]] && echo yes || echo no)"
 
 echo "--- one step fails for now: the others work, and the next boot does only that one ---"
 partial no-key; echo '{"/meta-data/public-keys/0/openssh-key": {"status": 500}}' > "$WORK/no-key/faults"; agent boot
@@ -219,26 +276,54 @@ echo mine > "$R/etc/hostname"; agent user-data; rm "$WORK/no-key/faults"; next_b
 check "next boot: installs the key" "0 1" "$RC $(todo)$(login_key)"
 check "next boot: user-data not run again, hostname left alone" "none mine" "$(pending) $(cat "$R/etc/hostname")"
 
-for framing in none chunked short; do
-  partial "ud-$framing"
-  printf '{"/user-data": {"body": "#!/bin/sh\\necho one\\necho two\\n", "framing": "%s"}}' "$framing" > "$WORK/ud-$framing/faults"
-  agent boot
-  check "user-data, framing $framing: not stored" "1 user-data 1 ip-10-0-0-1" "$RC $(todo) $(login_key) $(cat "$R/etc/hostname")"
-  check "user-data, framing $framing: nothing to execute" "" "$(find "$R/var/lib/sal-init" -name 'user-data*')"
-  [[ $framing == short ]] || check "user-data, framing $framing: no retries" 1 "$(grep -c ' /latest/user-data' "$WORK/ud-$framing/imds.log")"
-  rm "$WORK/ud-$framing/faults"; next_boot
-  check "next boot: stores it" "0 pending" "$RC $(todo)$(pending)"
-done
+partial some-keys
+faults <<< '{"/meta-data/public-keys/": {"body": "0=a\n1=b"}, "/meta-data/public-keys/1/openssh-key": {"status": 500}}'; agent boot
+check "one of two key pairs unavailable: the other is installed" "1 login-keys 1" "$RC $(todo) $(login_key)"
+faults <<< '{"/meta-data/public-keys/": {"body": "0=a\n1=b"}, "/meta-data/public-keys/1/openssh-key": {"body": "ssh-rsa AAAAsecond"}}'
+next_boot; check "next boot: installs the second, the first only once" "0 1 2" "$RC $(login_key) $(wc -l < "$R/home/tester/.ssh/authorized_keys")"
 
-echo "--- metadata service disabled (403) ---"
-for id in "$IID" ""; do
-  partial "off$id"; dmi "$id"; echo '{"/api/token": {"status": 403}}' > "$WORK/off$id/faults"; agent boot
-  check "fails at once, with host keys" "1 yes yes" "$RC $([[ $SECS -le 3 ]] && echo yes) $([[ -s $R/etc/ssh/ssh_host_ed25519_key ]] && echo yes)"
-  logged "warns" "it is disabled for this instance"
-  [[ -z $id ]] || next_boot
-  rm "$WORK/off$id/faults"; agent boot
-  check "enabled again: next boot does the rest" "0 1 pending" "$RC $(todo)$(login_key) $(pending)"
+partial owed; faults <<< '{"/meta-data/public-keys/0/openssh-key": {"status": 500}}'; agent boot
+check "without a hardware id: something left to do" "1 login-keys" "$RC $(todo)"
+IMDS=$PORT; PORT=1; next_boot; PORT=$IMDS
+check "next boot, metadata service gone: still failed" "1 login-keys" "$RC $(todo)"
+rm "$WORK/owed/faults"; next_boot; check "the boot after that: done" "0 1" "$RC $(todo)$(login_key)"
+
+partial short
+printf '{"/user-data": {"body": "#!/bin/sh\\necho one\\necho two\\n", "framing": "short"}}' | faults; agent boot
+check "user-data cut off: not stored" "1 user-data 1 ip-10-0-0-1" "$RC $(todo) $(login_key) $(cat "$R/etc/hostname")"
+check "nothing to execute" "" "$(find "$R/var/lib/sal-init" -name 'user-data*')"
+rm "$WORK/short/faults"; next_boot; check "next boot: stores it" "0 pending" "$RC $(todo)$(pending)"
+
+echo "--- user-data without one usable length: never used, not asked for again ---"
+# The body is 28 bytes long.
+for how in '"framing": "none"' '"framing": "chunked"' '"lengths": ["28", "10"]' '"lengths": ["10", "28"]' '"lengths": [""]' \
+  '"lengths": ["28x"]' '"lengths": ["65537"]' '"lengths": ["999999999"]'; do
+  partial length; printf '{"/user-data": {"body": "#!/bin/sh\\necho one\\necho two\\n", %s}}' "$how" | faults; agent boot
+  check "$how" "0 1 1 " "$RC $(login_key) $(grep -c ' /latest/user-data' "$WORK/length/imds.log") $(todo)$(find "$R/var/lib/sal-init" -name 'user-data*')"
+  logged "warns" "without a usable length"; rm -r "$WORK/length"
 done
+partial same; printf '{"/user-data": {"body": "#!/bin/sh\\necho one\\necho two\\n", "lengths": ["28", "28"]}}' | faults; agent boot
+check "the same length twice is fine" "0 pending" "$RC $(todo)$(pending)"
+partial zero; faults <<< '{"/user-data": {"body": "", "lengths": ["0"]}, "/meta-data/public-keys/0/openssh-key": {"body": "", "lengths": ["0"]}}'
+agent boot; check "length 0: no script, no key" "0 none " "$RC $(pending) $(login_key)$(todo)"
+partial large; { echo '#!/bin/sh'; head -c 65526 /dev/zero | tr '\0' '#'; } > "$WORK/large/user-data"
+kill "${PIDS[-1]}"; rm "$WORK/large/port"; imds large; agent boot
+check "64 KiB is accepted" "0 65536" "$RC $(stat -c %s "$R/var/lib/sal-init/user-data.pending")"
+
+echo "--- metadata service disabled (403): host keys, and no failed unit ---"
+partial "off"; dmi "$IID"; faults <<< '{"/api/token": {"status": 403}}'; agent boot
+check "nothing left to do" "0 ssh-ed25519" "$RC $(host_key | cut -d' ' -f1)$(todo)"
+check "at once" yes "$([[ $SECS -le 3 ]] && echo yes || echo "${SECS}s")"
+logged "warns" "it is disabled for this instance"; logged "warns that it gives up" "not tried again: login-keys user-data placement hostname"
+next_boot; check "next boot: no warnings" "0 0" "$RC $(grep -c '^<4>' "$LOG" || true)"
+rm "$WORK/off/faults"; echo login-keys > "$R/var/lib/sal-init/todo"; next_boot
+check "a step put back on the list by hand is done" "0 1 none" "$RC $(login_key) $(pending)$(todo)"
+
+partial off-no-id; faults <<< '{"/api/token": {"status": 403}}'; agent boot
+check "without a hardware id: not recorded" "0 ssh-ed25519 no" \
+  "$RC $(host_key | cut -d' ' -f1) $([[ -e $R/var/lib/sal-init/instance ]] && echo yes || echo no)"
+rm "$WORK/off-no-id/faults"; agent boot
+check "enabled again: next boot sets it up" "0 1 pending" "$RC $(todo)$(login_key) $(pending)"
 
 echo "--- the machine dies between storing user-data and noting that ---"
 partial crash; agent boot; agent user-data

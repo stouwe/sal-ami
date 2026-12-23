@@ -1,9 +1,10 @@
 [Unit]
 Description=Run the EC2 user-data script (once per instance)
 ConditionPathExists=/var/lib/sal-init/user-data.pending
-# Late: the script gets a working network, and it never delays SSH access.
+# The script gets a working network. It never delays SSH access: ssh.socket listens long before this, and nothing
+# waits for this unit but multi-user.target.
 Wants=network-online.target
-After=sal-init.service ssh.service network-online.target
+After=sal-init.service network-online.target
 
 [Service]
 Type=oneshot
