@@ -46,12 +46,11 @@ else ACCEL=(-accel tcg -cpu "${QEMU_CPU:-$TCG_CPU}"); echo "note: no KVM, using 
 SMP=${SMP:-$(( $(nproc) < 4 ? $(nproc) : 4 ))}   # MTTCG: more vCPUs parallelize boot
 echo "boot.sh: ${ACCEL[*]} -smp $SMP"
 
-WORK=$(mktemp -d); QPID=; IPID=
+WORK=$(mktemp -d); QPID=
 cleanup() {
   set +e
   if [[ -n "${KEEP_LOG:-}" ]]; then cat "$WORK"/firmware.log "$WORK"/serial.log > "$KEEP_LOG" 2>/dev/null; fi
   if [[ -n "$QPID" ]]; then kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null; fi
-  if [[ -n "$IPID" ]]; then kill "$IPID" 2>/dev/null; fi
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -68,7 +67,6 @@ qemu-img create -q -f qcow2 -F raw -b "$IMG" "$WORK/disk.qcow2" "$DISK_SIZE"
 # shellcheck disable=SC2017  # whole MiB first, then 90%
 MIN_ROOT_MIB=$(( $(qemu-img info --output=json "$WORK/disk.qcow2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["virtual-size"])') / 1048576 * 9 / 10 ))
 
-# EC2 IMDSv2 shim: guest reaches 169.254.169.254:80 via slirp guestfwd -> local python server.
 ssh-keygen -q -t ed25519 -N '' -f "$WORK/key" -C smoke
 # Amazon Time Sync (169.254.169.123) doesn't exist here, and slirp can't forward UDP to the host, so
 # the guest replaces it with ntp.ubuntu.com (the host needs outbound UDP 123). The EC2 smoke test
@@ -84,15 +82,15 @@ write_files:
 runcmd:
   - [systemctl, restart, systemd-timesyncd]
 EOT
-python3 "$ROOT_DIR/tests/imds.py" "$WORK/port" "$WORK/user-data" "$WORK/key.pub" "$WORK/imds.log" "$ARCH" "$MAC" &
-IPID=$!
-for ((i=0; i<100; i++)); do
-  [[ -s "$WORK/port" ]] && break
-  kill -0 "$IPID" 2>/dev/null || fail "IMDS shim exited"
-  sleep 0.1
-done
-[[ -s "$WORK/port" ]] || fail "IMDS shim did not start"
-IMDS_PORT=$(cat "$WORK/port")
+# EC2 IMDSv2 shim: guest reaches 169.254.169.254:80 via slirp (QEMU's user networking), which starts this command
+# for each connection, with the connection as its stdin and stdout. The command serves one request, closes and
+# exits, as EC2 does. Every connection must be closed on the host's side: slirp keeps one that isn't half open
+# forever, also when the guest reboots, and a new connection from the same source port then gets no answer
+# (cloud-init waited for a minute or more on second boots). That rules out guestfwd's "tcp:" form, which shares one
+# host connection between all of the guest's, and a relay that only passes data on.
+printf '#!/bin/bash\nexec python3 %q - %q %q %q %q %q\n' "$ROOT_DIR/tests/imds.py" "$WORK/user-data" "$WORK/key.pub" \
+  "$WORK/imds.log" "$ARCH" "$MAC" > "$WORK/imds"
+chmod +x "$WORK/imds"
 SSH_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 
 # The kernel console must be ttyS0 (a 16550), as on EC2 (Nitro and Graviton). QEMU's arm64
@@ -108,7 +106,7 @@ esac
   -drive if=pflash,format=raw,file="$WORK/vars.fd" \
   -drive if=none,id=root,format=qcow2,file="$WORK/disk.qcow2" "${DISK_DEV[@]}" \
   -smbios "type=1,manufacturer=Amazon EC2,product=t3.micro,uuid=ec2e1916-9099-7caf-fd21-012345abcdef,serial=ec2e1916-9099-7caf-fd21-012345abcdef" \
-  -netdev "user,id=n0,net=169.254.169.0/24,guestfwd=tcp:169.254.169.254:80-tcp:127.0.0.1:$IMDS_PORT,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
+  -netdev "user,id=n0,net=169.254.169.0/24,guestfwd=tcp:169.254.169.254:80-cmd:$WORK/imds,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
   -device virtio-net-pci,netdev=n0,mac=$MAC,romfile= &
 QPID=$!
 
@@ -149,6 +147,7 @@ gssh 30 sudo -n systemctl reboot || true
 BOOT2=$(wait_boot "$BOOT1")
 echo "=== second boot: SSH up after $((SECONDS - T0))s, host key unchanged ==="
 guest_checks second
+pgrep -f "imds.py - $WORK/" >/dev/null && fail "IMDS connections of the guest were left open"
 
 gssh 30 sudo -n systemctl poweroff || true
 for ((i=0; i<60; i++)); do kill -0 "$QPID" 2>/dev/null || break; sleep 1; done
