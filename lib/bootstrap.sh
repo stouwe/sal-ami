@@ -5,7 +5,8 @@
 bootstrap_base() {
   # --force-check-gpg: without the distro's keyring on the build host, debootstrap would otherwise only warn
   # and unpack whatever the mirror sends, over plain http, including the keys apt trusts from then on.
-  debootstrap --force-check-gpg --variant="$BOOTSTRAP_VARIANT" "${BOOTSTRAP_EXTRA[@]}" --arch="$ARCH" "$RELEASE" "$MNT" "$BUILD_MIRROR"
+  # WGETRC: debootstrap itself doesn't retry a failed download, only a corrupt one.
+  WGETRC="$ROOT_DIR/lib/debootstrap.wgetrc" debootstrap --force-check-gpg --variant="$BOOTSTRAP_VARIANT" "${BOOTSTRAP_EXTRA[@]}" --arch="$ARCH" "$RELEASE" "$MNT" "$BUILD_MIRROR"
 
   mkdir -p "$MNT/etc/dpkg/dpkg.cfg.d"
   local n=0 c
@@ -109,10 +110,14 @@ bootstrap_mounts() {
 # Run the optional distro_pre_install hook, install PACKAGES, enable SERVICES, apply locale and SSH defaults.
 bootstrap_packages() {
   export DEBIAN_FRONTEND=noninteractive LC_ALL=C
-  chroot "$MNT" apt-get update -q
-  chroot "$MNT" apt-get upgrade -y -q
+  # 8 retries, with pauses of 1, 2, 4, ... 30 s: rides out about 2 minutes of mirror trouble (default: 3, 7 s).
+  # Error-Mode: by default "update" succeeds without the indexes it couldn't fetch, and the image would then
+  # silently miss e.g. the security updates.
+  local apt=(chroot "$MNT" apt-get -q -o Acquire::Retries=8)
+  "${apt[@]}" update -o APT::Update::Error-Mode=any
+  "${apt[@]}" upgrade -y
   declare -F distro_pre_install >/dev/null && distro_pre_install
-  chroot "$MNT" apt-get install -y -q --no-install-recommends "${PACKAGES[@]}"
+  "${apt[@]}" install -y --no-install-recommends "${PACKAGES[@]}"
   chroot "$MNT" systemctl enable "${SERVICES[@]}"
 
   echo 'LANG=C.UTF-8' > "$MNT/etc/default/locale"

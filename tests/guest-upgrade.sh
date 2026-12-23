@@ -5,6 +5,7 @@
 #        bash -s -- flood                                            fill the journal, right after the first boot
 #        bash -s -- verify <repo dir> <distro> <modules-not-built>   after a reboot
 #        bash -s -- autoremove                                       last
+# Env:   STATIC_BOOT=1: an image without initrds, where GRUB boots the link /boot/vmlinuz (doc/nano.md)
 set -uo pipefail
 STEP=$1
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C
@@ -57,6 +58,13 @@ use_mirror() {
   echo 'Acquire::Check-Valid-Until "false";' > "$SNAPSHOT_CONF"   # a snapshot's indexes expire after a week
 }
 SNAPSHOT_CONF=/etc/apt/apt.conf.d/99sal-upgrade-test
+
+# Without update-grub, these links decide what boots, and lib/static-boot-links.sh keeps them.
+boot_links() {
+  [[ ${STATIC_BOOT:-0} == 1 ]] || return 0
+  check boot-link-newest "vmlinuz-$(kernels | tail -1)" "$(readlink /boot/vmlinuz)"
+  check boot-link-older ok "$([[ -s /boot/vmlinuz.old ]] && echo ok)"
+}
 
 TMP=$(mktemp -d -p /run); trap 'rm -rf "$TMP"' EXIT
 
@@ -121,7 +129,8 @@ upgrade)
   sed 's/^/INFO newly installed: /' "$TMP/new"
   check dpkg-state consistent "$([[ -z $(dpkg --audit 2>&1) ]] && apt-get check >/dev/null 2>&1 && echo consistent)"
   echo "INFO kernels installed: $(kernels | xargs); running $(uname -r)"
-  check running-kernel-kept yes "$([[ -s /boot/vmlinuz-$(uname -r) && -s /boot/initrd.img-$(uname -r) && -d /usr/lib/modules/$(uname -r)/kernel ]] && echo yes)"
+  check running-kernel-kept yes "$([[ -s /boot/vmlinuz-$(uname -r) && ( ${STATIC_BOOT:-0} == 1 || -s /boot/initrd.img-$(uname -r) ) && -d /usr/lib/modules/$(uname -r)/kernel ]] && echo yes)"
+  boot_links
   echo "INFO kernels autoremove would remove: $(apt-get -s autoremove | awk '/^Remv linux-image/ {print $2}' | xargs)"
   echo "RESULT kernels=$(kernels | wc -l)"
   # With three kernels installed, a new one has to push out the oldest that isn't running.
@@ -161,6 +170,7 @@ verify)
 autoremove)
   apt -y autoremove --purge
   echo "INFO kernels left after autoremove: $(kernels | xargs)"
+  boot_links
   left=$(leftover_modules | xargs)
   [[ $(wc -w <<<"$left") -le 1 ]] && ok leftover-modules "${left:-none}" || bad leftover-modules "$left"
   echo "RESULT kernels_autoremove=$(kernels | wc -l)"

@@ -7,8 +7,8 @@ Debian 13 (trixie), amd64 and arm64: `./build.sh debian trixie amd64`. The build
 
 | Image | Root used (MiB) | Packages |
 |---|---|---|
-| trixie amd64 | 296 | 230 |
-| trixie arm64 | 345 | 230 |
+| trixie amd64 | 297 | 231 |
+| trixie arm64 | 345 | 231 |
 
 arm64 is larger mostly because its kernel image is not compressed (30 MB against 12) and its libraries are
 aligned to 64 KiB pages.

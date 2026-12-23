@@ -10,7 +10,10 @@
 #  - Instance type: every current Nitro type of the AMI's architecture that boots UEFI, supports Spot
 #    and has MIN_MEMORY_MIB..MAX_MEMORY_MIB of memory (or INSTANCE_TYPES), ordered by the current
 #    Spot price in the given subnets' AZs. The cheapest that launches wins; after MAX_ATTEMPTS Spot
-#    failures (e.g. no capacity) it falls back to On-Demand, unless ON_DEMAND_FALLBACK=0.
+#    failures (e.g. no capacity) it tries the same offers On-Demand, unless ON_DEMAND_FALLBACK=0.
+#  - Not chosen automatically: burstable types (t3, t4g), whose CPU depends on credits (a new instance may
+#    start without any and run at 5-20% of its CPU, which made this test flaky), and types with instance store
+#    volumes, which are NVMe disks too: the root disk may then not be nvme0n1, which the guest checks expect.
 #  - The root volume is VOLUME_SIZE GiB, larger than the image, so the root fs must grow on first boot.
 #  - ENCRYPTED=1 launches with an encrypted root volume (AWS-managed key aws/ebs), so the blocks a
 #    sparse snapshot omits read as random data: the worst case for publish.sh's sparse upload. For a
@@ -179,6 +182,7 @@ if [[ -z "$INSTANCE_TYPES" ]]; then
   INSTANCE_TYPES=$(aws ec2 describe-instance-types --output text \
     --filters "Name=processor-info.supported-architecture,Values=$EC2_ARCH" "Name=hypervisor,Values=nitro" \
               "Name=supported-usage-class,Values=spot" "Name=bare-metal,Values=false" "Name=current-generation,Values=true" \
+              "Name=burstable-performance-supported,Values=false" "Name=instance-storage-supported,Values=false" \
     --query "InstanceTypes[?contains(SupportedBootModes, 'uefi') && MemoryInfo.SizeInMiB >= \`$MIN_MEMORY_MIB\` && MemoryInfo.SizeInMiB <= \`$MAX_MEMORY_MIB\`].InstanceType")
 fi
 read -ra TYPES <<<"$(tr -s ',\t\n' ' ' <<<"$INSTANCE_TYPES")"   # the CLI prints one line per page
@@ -201,7 +205,8 @@ ssh-keygen -q -t ed25519 -N '' -f "$WORK/key" -C sal-ami-smoke
 # minutes after each boot, and instance-initiated shutdown terminates it. runcmd enables it late in
 # the first boot. Not systemd-run in bootcmd: that runs in cloud-init.service, ordered before
 # sysinit.target, and hung the boot there (even with --no-block).
-cat > "$WORK/user-data" <<EOT
+case "$TEST_INIT" in
+cloud-init) cat > "$WORK/user-data" <<EOT
 #cloud-config
 hostname: $HOSTNAME_WANT
 ssh_authorized_keys:
@@ -221,6 +226,23 @@ write_files:
 runcmd:
   - [systemctl, enable, --now, sal-ami-smoke-deadline.timer]
 EOT
+;;
+sal-init) cat > "$WORK/user-data" <<EOT
+#!/bin/sh -e
+cd /etc/systemd/system
+printf '[Timer]\\nOnBootSec=${LIFETIME_MIN}min\\n[Install]\\nWantedBy=timers.target\\n' > sal-ami-smoke-deadline.timer
+printf '[Service]\\nType=oneshot\\nExecStart=/usr/bin/systemctl poweroff\\n' > sal-ami-smoke-deadline.service
+systemctl enable --now sal-ami-smoke-deadline.timer
+echo $HOSTNAME_WANT > /etc/hostname
+hostname $HOSTNAME_WANT
+install -d -m 700 -o $TEST_USER -g $TEST_USER ~$TEST_USER/.ssh
+echo '$(cat "$WORK/key.pub")' > ~$TEST_USER/.ssh/authorized_keys
+chown $TEST_USER:$TEST_USER ~$TEST_USER/.ssh/authorized_keys
+chmod 600 ~$TEST_USER/.ssh/authorized_keys
+EOT
+;;
+*) die "no user-data for TEST_INIT=$TEST_INIT" ;;
+esac
 
 # Keep the keys in sync with publish/iam/smoke-test-policy.json.
 tags=$(jq -cn --arg name "sal-ami-smoke-$AMI_NAME" --arg ami "$AMI" --arg ref "$GIT_REF" \
@@ -241,8 +263,8 @@ launch() {
       + (if $v6 > 0 then {Ipv6AddressCount: 1} else {} end)]' --args "${SGS[@]}")
   [[ $market == spot ]] && args+=(--instance-market-options \
     '{"MarketType":"spot","SpotOptions":{"SpotInstanceType":"one-time","InstanceInterruptionBehavior":"terminate"}}')
-  # Burstable types: no surplus CPU credit charges.
-  [[ $type == t* ]] && args+=(--credit-specification CpuCredits=standard)
+  # Only from INSTANCE_TYPES. Never throttled; the surplus credits of one test cost about a cent at most.
+  [[ $type =~ ^t[0-9] ]] && args+=(--credit-specification CpuCredits=unlimited)
   aws ec2 run-instances --output text --query 'Instances[0].InstanceId' \
     --image-id "$AMI" --instance-type "$type" --count 1 \
     --network-interfaces "$nic" --block-device-mappings "$bdm" \
@@ -258,29 +280,41 @@ launch() {
   die "instances tagged sal-ami:smoke-run=$RUN_ID are still running; use a new RUN_ID (or tests/ec2-smoke-cleanup.sh $RUN_ID)"
 MARKET='' TYPE='' SUBNET='' PRICE=''
 LAUNCHED=1   # from here on, cleanup also looks for this run's instances by tag
-while read -r price type subnet; do
-  echo "Launching $type (Spot, \$$price/h) in $subnet (${SUBNET_AZ[$subnet]})"
-  if IID=$(launch spot "$type" "$subnet" 2>"$WORK/launch.err"); then
-    MARKET=spot TYPE=$type SUBNET=$subnet PRICE=$price; break
-  fi
-  IID=; UNSURE=1; sed 's/^/  /' "$WORK/launch.err" >&2   # it may have launched anyway
-done < <(head -n "$MAX_ATTEMPTS" "$WORK/offers")
-if [[ -z "$IID" && "$ON_DEMAND_FALLBACK" == 1 ]]; then
-  read -r _ type subnet < "$WORK/offers"
-  echo "No Spot capacity; launching $type On-Demand in $subnet"
-  IID=$(launch on-demand "$type" "$subnet") || die "could not launch an instance"
-  MARKET=on-demand TYPE=$type SUBNET=$subnet PRICE=
-fi
-[[ -n "$IID" ]] || die "could not launch a Spot instance (ON_DEMAND_FALLBACK=0)"
+# On-Demand tries every offer too: the cheapest one's pool has just been found empty, and may be for On-Demand.
+markets=(spot); [[ "$ON_DEMAND_FALLBACK" == 1 ]] && markets+=(on-demand)
+for market in "${markets[@]}"; do
+  while read -r price type subnet; do
+    [[ $market == spot ]] || price=
+    echo "Launching $type ($market${price:+, \$$price/h}) in $subnet (${SUBNET_AZ[$subnet]})"
+    if IID=$(launch "$market" "$type" "$subnet" 2>"$WORK/launch.err"); then
+      MARKET=$market TYPE=$type SUBNET=$subnet PRICE=$price; break 2
+    fi
+    IID=; UNSURE=1; sed 's/^/  /' "$WORK/launch.err" >&2   # it may have launched anyway
+  done < <(head -n "$MAX_ATTEMPTS" "$WORK/offers")
+done
+[[ -n "$IID" ]] || die "could not launch an instance (tried: ${markets[*]})"
 echo "Instance: $IID ($TYPE, $MARKET, ${SUBNET_AZ[$SUBNET]})"
+
+BOOTS='{}'   # boot times for the metrics history: {first: {ssh_s, kernel_s, userspace_s}, second: {...}}
+# add_boot <first|second> <seconds until SSH>, after its guest_checks. Never fails the test: missing times are null.
+add_boot() {
+  local new
+  new=$(jq -c --arg boot "$1" --argjson ssh "$2" --rawfile log "$WORK/guest-$1.log" '
+    def usec(name): [$log | scan("(?m)^METRIC \(name)=([0-9]+)$")[0] | tonumber][0] // null;
+    usec("UserspaceTimestampMonotonic") as $u | usec("FinishTimestampMonotonic") as $f
+    | .[$boot] = {ssh_s: $ssh,
+        kernel_s: (if $u then $u / 1000 | round / 1000 else null end),
+        userspace_s: (if $u and $f then ($f - $u) / 1000 | round / 1000 else null end)}' <<<"$BOOTS") && BOOTS=$new ||
+    echo "could not record the $1 boot's times" >&2
+}
 
 write_result() {  # write_result <passed|failed|error> <detail>
   jq -n --arg image_id "$AMI" --arg instance_id "$IID" --arg instance_type "$TYPE" --arg market "$MARKET" \
     --arg spot_price "$PRICE" --arg subnet "$SUBNET" --arg az "${SUBNET_AZ[$SUBNET]}" \
-    --arg result "$1" --arg detail "$2" --argjson seconds $((SECONDS - T_START)) \
+    --arg result "$1" --arg detail "$2" --argjson seconds $((SECONDS - T_START)) --argjson boots "$BOOTS" \
     '{image_id: $image_id, instance_id: $instance_id, instance_type: $instance_type, market: $market,
       spot_price: (if $spot_price == "" then null else $spot_price end), subnet: $subnet, az: $az,
-      result: $result, detail: $detail, seconds: $seconds}' > "$OUT/smoke-test.json"
+      result: $result, detail: $detail, seconds: $seconds, boots: $boots}' > "$OUT/smoke-test.json"
   cat "$OUT/smoke-test.json" >&2
 }
 
@@ -345,11 +379,13 @@ SSH_OPTS=(-i "$WORK/key" -o BatchMode=yes -o ConnectTimeout=30 -o LogLevel=ERROR
           -o HostKeyAlias="$IID" -o UserKnownHostsFile="$WORK/known_hosts" -o StrictHostKeyChecking=accept-new)
 gssh() { local t=$1; shift; timeout "$t" ssh "${SSH_OPTS[@]}" "$TEST_USER@$IID" "$@"; }  # gssh <secs> <cmd...>
 
-# Fails the test if the instance went away (e.g. a Spot interruption).
+# Ends the test (error) if the instance went away, e.g. a Spot interruption. Returns 1 if that is unknown: the
+# API call failed, for instance because EC2 doesn't know a new instance everywhere yet.
 check_alive() {
-  local state reason
-  read -r state reason < <(aws ec2 describe-instances --instance-ids "$IID" --output text \
-    --query 'Reservations[0].Instances[0].[State.Name,StateReason.Message]')
+  local out state reason
+  out=$(aws ec2 describe-instances --instance-ids "$IID" --output text \
+    --query 'Reservations[0].Instances[0].[State.Name,StateReason.Message]') || return 1
+  read -r state reason <<<"$out"
   [[ "$state" == pending || "$state" == running ]] || error "instance is $state: $reason"
 }
 
@@ -358,11 +394,11 @@ check_alive() {
 wait_boot() {
   local id start=$SECONDS asked=$SECONDS
   while (( SECONDS - start < TIMEOUT )); do
-    check_alive
+    check_alive || echo "cannot read the state of $IID; going on" >&2
     if id=$(gssh 60 cat /proc/sys/kernel/random/boot_id 2>"$WORK/ssh.err" </dev/null) && [[ -n "$id" ]]; then
       if [[ "$id" != "$1" ]]; then BOOT_ID=$id; return 0; fi
-      # Still the previous boot. The reboot command may never have arrived: on a CPU-throttled burstable
-      # instance a login can take longer than that command's timeout. Ask again; harmless if a reboot is under way.
+      # Still the previous boot. The reboot command may never have arrived (a lost connection, or a login
+      # slower than its timeout). Ask again; harmless if a reboot is under way.
       if (( SECONDS - asked >= 60 )); then
         echo "still the previous boot after $((SECONDS - start))s: asking for the reboot again"
         gssh 60 sudo -n systemctl reboot </dev/null || true; asked=$SECONDS
@@ -378,27 +414,32 @@ wait_boot() {
 }
 
 GUEST_ENV=$(printf '%s=%q ' SAL_USER "$TEST_USER" SAL_KERNEL "$TEST_KERNEL" \
-  SAL_APT_HOST "$TEST_APT_HOST" SAL_INIT "$TEST_INIT" SAL_NO_MODULES "${TEST_NO_MODULES:-}")   # quoted for the guest's shell
+  SAL_APT_HOST "$TEST_APT_HOST" SAL_INIT "$TEST_INIT" SAL_NO_MODULES "${TEST_NO_MODULES:-}" SAL_NO_PING "${TEST_NO_PING:-}")   # quoted for the guest's shell
 guest_checks() {  # guest_checks <first|second>
   local rc=0
   gssh 900 "$GUEST_ENV" bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$((VOLUME_SIZE * 1024 * 9 / 10))" "$AWS_REGION" \
-    < "$ROOT_DIR/tests/guest-checks.sh" || rc=$?
+    < "$ROOT_DIR/tests/guest-checks.sh" | tee "$WORK/guest-$1.log" || rc=${PIPESTATUS[0]}   # ssh's status: a tee that can't write is not a failed check
   [[ $rc -eq 0 ]] && return
-  check_alive                                           # interrupted: not the image's fault
+  # Interrupted: not the image's fault. If that can't be ruled out, don't delete the image.
+  check_alive || error "guest checks did not pass on $1 boot (rc=$rc), and the state of $IID is unknown"
   [[ $rc -eq 1 ]] && failed "guest checks failed on $1 boot"
   error "guest checks did not complete on $1 boot (ssh rc=$rc)"   # 124: timeout, 255: ssh
 }
 
 T0=$SECONDS
 wait_boot ""; BOOT1=$BOOT_ID
-echo "=== first boot: SSH up $((SECONDS - T0))s after launch ($TYPE) ==="
+SSH_S=$((SECONDS - T0))
+echo "=== first boot: SSH up ${SSH_S}s after launch ($TYPE) ==="
 guest_checks first
+add_boot first "$SSH_S"
 
 T0=$SECONDS
 gssh 30 sudo -n systemctl reboot </dev/null || true
 wait_boot "$BOOT1"; BOOT2=$BOOT_ID
-echo "=== second boot: SSH up after $((SECONDS - T0))s, host key unchanged ==="
+SSH_S=$((SECONDS - T0))
+echo "=== second boot: SSH up after ${SSH_S}s, host key unchanged ==="
 guest_checks second
+add_boot second "$SSH_S"
 
 save_console
 grep -aq 'Linux version' "$OUT/console.log" || echo "note: no kernel output in the console log yet (it can lag)"

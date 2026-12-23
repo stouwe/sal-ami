@@ -1,6 +1,7 @@
 # Checks of one kernel's modules and initrd, and of the files the image leaves out, on a root directory. Sourced
 # by tests/check-image.sh (the mounted image) and sent to the guest by tests/boot.sh (a running, upgraded system).
-# Uses MNT (the root directory), TMP (a scratch directory), ok and bad. Run as root.
+# Uses MNT (the root directory), TMP (a scratch directory), STATIC_BOOT (1: no initrd, no GRUB packages), ok and bad.
+# Run as root.
 
 # none <name> <description> <find args...>: no file under the root matches
 none() {
@@ -75,6 +76,13 @@ content_checks() {
     echo "  If a server may load it, re-include what it needs in distros/$distro/dpkg-kernel-modules.conf;"
     echo "  if it drives hardware EC2 doesn't have, add a line to $allow."
   fi
+  echo "INFO modules: $(find "$moddir" -name '*.ko*' | wc -l) files, $(du -sm "$moddir" | cut -f1) MiB"
+  if [[ ${STATIC_BOOT:-0} == 1 ]]; then   # bootloader_install_static (lib/bootloader.sh)
+    none grub-packages "GRUB packages or leftovers" boot/grub etc/default/grub etc/grub.d usr/lib/grub usr/sbin/update-grub \
+      var/lib/dpkg/info etc/kernel -path '*grub*'
+    none initrd "initrd" boot -name 'initrd*'
+    return
+  fi
   # initramfs_config's hook (lib/bootloader.sh) ran: every module it lists is in the initrd, or built in. A boot
   # test covers only the disk it boots from.
   lsinitramfs "$MNT/boot/initrd.img-$kver" > "$TMP/initrd" || true   # unreadable: fails below
@@ -88,6 +96,5 @@ content_checks() {
   # MODULES=list took effect: about 10 modules, against 300 or more with initramfs-tools' default (most).
   n=$(grep -cE '\.ko(\.|$)' "$TMP/initrd" || true)
   [[ $n -le 50 ]] && ok initrd-reduced "$n modules <= 50" || bad initrd-reduced "$n modules > 50 (MODULES=list not in effect?)"
-  echo "INFO modules: $(find "$moddir" -name '*.ko*' | wc -l) files, $(du -sm "$moddir" | cut -f1) MiB"
   echo "INFO initrd: $(( $(stat -c %s "$MNT/boot/initrd.img-$kver") / 1048576 )) MiB"
 }

@@ -30,6 +30,39 @@ Saved per item, in MiB (disk blocks, before and after):
 A second kernel, as during an upgrade, takes about 100 MiB on resolute. [upgrade-test.md](upgrade-test.md) has the
 space upgrades need on 1 GiB, and the settings that keep apt, old kernels and the journal within it.
 
+## Packages it doesn't have
+
+The images start from debootstrap's `minbase` and add only what [config.sh](../distros/ubuntu/config.sh) lists, without
+recommended packages. Compared with the package manifests of Canonical's cloud images (24.04 and 26.04, amd64, 2026-12-23),
+this is missing that people may count on. `apt-get install` brings it back, except Secure Boot
+and the man pages.
+
+In Canonical's minimal and server images:
+
+| Missing | What that means |
+|---|---|
+| `apparmor` | No AppArmor profiles are loaded: services that ship one run unconfined |
+| `unattended-upgrades` | Security updates are not installed by themselves |
+| `libpam-systemd`, `dbus-user-session` | SSH logins get no logind session: `systemctl --user` and rootless containers need them |
+| `shim-signed`, signed GRUB, BIOS GRUB | UEFI only, without Secure Boot |
+| `snapd` | No snaps, and so no SSM agent, which Canonical's EC2 images have as a snap: no Session Manager or Run Command |
+| `ubuntu-pro-client` | No `pro` command, for Ubuntu Pro and Livepatch |
+| `ubuntu-release-upgrader-core` | No `do-release-upgrade` |
+| `apport`, `ssh-import-id`, `wget`, `xz-utils`, `parted`, `pciutils`, `usbutils`, `kbd` | Tools (`curl` and `growpart` are there) |
+
+In Canonical's server images only:
+
+| Missing | What that means |
+|---|---|
+| `cron` | Use systemd timers, or install it: files in `/etc/cron.d` do nothing |
+| `logrotate`, `rsyslog` | Logs are in the journal, which limits its own size. Files that other software writes to `/var/log` keep growing |
+| `vim`, `nano` | No editor at all (`less` is there) |
+| `man-db` | No `man`, and dpkg skips the pages themselves (`distros/ubuntu/dpkg-nodoc.conf`) |
+| `polkitd` | `systemctl` can't ask for authorization: use `sudo` |
+| `ufw`, `iptables`, `nftables` | No firewall tools; security groups still apply |
+| `lvm2`, `mdadm`, `cryptsetup`, `xfsprogs`, `btrfs-progs` | Needed before using such volumes |
+| `git`, `rsync`, `tmux`, `jq`, `gnupg`, `strace`, `tcpdump`, `bash-completion`, `needrestart`, ... | Tools |
+
 ## Kernel modules
 
 dpkg's `path-exclude` skips the files when it unpacks a kernel, so an upgrade installs the same reduced set.

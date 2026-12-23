@@ -17,6 +17,7 @@ BUDGETS=distros/$DISTRO/size-budgets
 MIN_FREE_MIB=${MIN_FREE_MIB:-}            # empty: what upgrades need according to $BUDGETS, plus this reserve
 UPGRADE_RESERVE_MIB=50
 [[ -f "$IMG" ]] || { echo "missing $IMG; run build.sh first" >&2; exit 1; }
+DISTRO_DIR=$ROOT_DIR/distros/$DISTRO       # as in build.sh: a config may point it at the distro it builds on
 # Sets TEST_*: what this distro's image is expected to look like.
 # shellcheck source=/dev/null
 source "$ROOT_DIR/distros/$DISTRO/config.sh"
@@ -49,27 +50,59 @@ source "$ROOT_DIR/tests/content-checks.sh"
 # --- disk and boot config ---------------------------------------------------
 check image-size 1073741824 "$(stat -c %s "$IMG")"
 check esp-type C12A7328-F81F-11D2-BA4B-00A0C93EC93B "$(sgdisk -i 1 "$LOOP" | awk '/Partition GUID code/ {print $4}')"
+# lib/disk.sh: on a volume of the image's size, systemd-repart fails if the root partition ends within a 4 KiB block.
+check root-end-aligned 0 "$(( ($(sgdisk -i 2 "$LOOP" | awk '/Last sector/ {print $3}') + 1) % 8 ))"
 ROOT_UUID=$(blkid -s UUID -o value "${LOOP}p2"); EFI_UUID=$(blkid -s UUID -o value "${LOOP}p1")
 check fstab-root "UUID=$ROOT_UUID" "$(awk '$2 == "/" {print $1}' "$MNT/etc/fstab")"
 check fstab-esp "UUID=$EFI_UUID" "$(awk '$2 == "/boot/efi" {print $1}' "$MNT/etc/fstab")"
-check grub-root-uuid ok "$(grep -q "root=UUID=$ROOT_UUID" "$MNT/boot/grub/grub.cfg" && echo ok)"
-check grub-no-devpath ok "$(grep -q 'root=/dev/' "$MNT/boot/grub/grub.cfg" && echo 'root=/dev/ present' || echo ok)"
-check grub-no-other-uuid ok "$(grep -o 'root=UUID=[^ ]*' "$MNT/boot/grub/grub.cfg" | grep -v "$ROOT_UUID" | head -1 || echo ok)"
-check efi-removable present "$([[ -f "$MNT/boot/efi/EFI/BOOT/$EFI_BIN" ]] && echo present)"
-check efi-grub-search ok "$(grep -q "search .*--fs-uuid --set=root $EFI_UUID" "$MNT/boot/efi/EFI/BOOT/grub.cfg" 2>/dev/null && echo ok)"
-# What the GRUB package does by itself when it is upgraded on an instance (see lib/bootloader.sh). Debian installs
-# the fallback loader if force_efi_extra_removable is true, Ubuntu unless no_efi_extra_removable is.
-debconf() { awk -v n="$1" '$1 == "Name:" {k = ($2 == n)} k && $1 == "Value:" {print $2}' "$MNT/var/cache/debconf/config.dat"; }
-check grub-upgrade-nvram false "$(debconf grub2/update_nvram)"
-if grep -q '^Name: grub2/no_efi_extra_removable$' "$MNT/var/cache/debconf/config.dat"; then
-  check grub-upgrade-fallback updated "$([[ "$(debconf grub2/no_efi_extra_removable)" == true ]] && echo skipped || echo updated)"
+# STATIC_BOOT (lib/bootloader.sh): the only GRUB config is on the ESP, and the root is found by partition GUID.
+if [[ ${STATIC_BOOT:-0} == 0 ]]; then
+  GRUB_CFG=$MNT/boot/grub/grub.cfg ROOT_ARG="root=UUID=$ROOT_UUID" ESP_SEARCH=$EFI_UUID
 else
-  check grub-upgrade-fallback updated "$([[ "$(debconf grub2/force_efi_extra_removable)" == true ]] && echo updated || echo skipped)"
+  GRUB_CFG=$MNT/boot/efi/EFI/BOOT/grub.cfg ROOT_ARG="root=PARTUUID=$(blkid -s PARTUUID -o value "${LOOP}p2")" ESP_SEARCH=$ROOT_UUID
 fi
-check console-ttyS0 ok "$(grep -q 'console=ttyS0,115200n8' "$MNT/boot/grub/grub.cfg" && echo ok)"
+check grub-root-uuid ok "$(grep -q "$ROOT_ARG" "$GRUB_CFG" && echo ok)"
+check grub-no-devpath ok "$(grep -q 'root=/dev/' "$GRUB_CFG" && echo 'root=/dev/ present' || echo ok)"
+check grub-no-other-uuid ok "$(grep -oE 'root=(PART)?UUID=[^ ]*' "$GRUB_CFG" | grep -vxF "$ROOT_ARG" | head -1 || echo ok)"
+check efi-removable present "$([[ -f "$MNT/boot/efi/EFI/BOOT/$EFI_BIN" ]] && echo present)"
+check efi-grub-search ok "$(grep -q "search .*--fs-uuid --set=root $ESP_SEARCH" "$MNT/boot/efi/EFI/BOOT/grub.cfg" 2>/dev/null && echo ok)"
+if [[ ${STATIC_BOOT:-0} == 0 ]]; then   # a static-boot image has no GRUB package to upgrade
+  # What the GRUB package does by itself when it is upgraded on an instance (see lib/bootloader.sh). Debian installs
+  # the fallback loader if force_efi_extra_removable is true, Ubuntu unless no_efi_extra_removable is.
+  debconf() { awk -v n="$1" '$1 == "Name:" {k = ($2 == n)} k && $1 == "Value:" {print $2}' "$MNT/var/cache/debconf/config.dat"; }
+  check grub-upgrade-nvram false "$(debconf grub2/update_nvram)"
+  if grep -q '^Name: grub2/no_efi_extra_removable$' "$MNT/var/cache/debconf/config.dat"; then
+    check grub-upgrade-fallback updated "$([[ "$(debconf grub2/no_efi_extra_removable)" == true ]] && echo skipped || echo updated)"
+  else
+    check grub-upgrade-fallback updated "$([[ "$(debconf grub2/force_efi_extra_removable)" == true ]] && echo updated || echo skipped)"
+  fi
+fi
+check console-ttyS0 ok "$(grep -q 'console=ttyS0,115200n8' "$GRUB_CFG" && echo ok)"
 # GRUB's serial terminal (com0) exists only on x86; arm64 GRUB errors on it at boot.
 if [[ $ARCH == arm64 ]]; then
-  check grub-no-serial-terminal ok "$(grep -qE '^[[:space:]]*(serial|terminal_(input|output).*serial)' "$MNT/boot/grub/grub.cfg" && echo 'serial terminal present' || echo ok)"
+  check grub-no-serial-terminal ok "$(grep -qE '^[[:space:]]*(serial|terminal_(input|output).*serial)' "$GRUB_CFG" && echo 'serial terminal present' || echo ok)"
+fi
+
+if [[ ${STATIC_BOOT:-0} == 1 ]]; then
+  for l in vmlinuz vmlinuz.old; do   # what the menu entries boot
+    check "boot-$l" ok "$([[ -f $(readlink -f "$MNT/boot/$l") ]] && grep -q "linux /boot/$l " "$GRUB_CFG" && echo ok)"
+  done
+  # Kernel packages recommend GRUB and initramfs-tools; an upgrade must not pull them in.
+  check apt-no-recommends ok "$(grep -qrx 'APT::Install-Recommends "false";' "$MNT/etc/apt/apt.conf.d" && echo ok)"
+  # Kernels installed later: only the hook makes boot links, and only to kernels that boot here.
+  check boot-links-hook "no ok ok" "$(sed -n 's/^do_symlinks = \([a-z]*\).*/\1/p' "$MNT/etc/kernel-img.conf") $(for d in postinst.d postrm.d; do
+    f=$MNT/etc/kernel/$d/00-sal-ami-boot-links; [[ -x $f ]] && cmp -s "$ROOT_DIR/lib/static-boot-links.sh" "$f" && echo ok; done | xargs)"
+  # What the kernel needs to reach the root filesystem before it can load a module from it. If a new
+  # kernel turns one of these into a module, the image doesn't boot: fail here, not on EC2. The list is the hook's.
+  needed=$(sed -n 's/^NEEDED="\(.*\)"$/\1/p' "$ROOT_DIR/lib/static-boot-links.sh"); [[ -n $needed ]] || exit 1
+  for config in "$MNT"/boot/config-*; do
+    missing=
+    for o in $needed; do
+      grep -qx "CONFIG_$o=y" "$config" 2>/dev/null || missing+=" $o"
+    done
+    [[ -z "$missing" ]] && ok kernel-builtin "${config##*/} has the root disk and filesystem drivers" \
+      || bad kernel-builtin "not =y in ${config##*/}:$missing"
+  done
 fi
 
 check ntp-server FallbackNTP=169.254.169.123 \
@@ -111,7 +144,17 @@ none dbus-machine-id "dbus machine-id" var/lib/dbus -name machine-id
 pw=$(awk -F: '$2 != "*" && $2 !~ /^!/ {print $1}' "$MNT/etc/shadow" | xargs)
 [[ -z "$pw" ]] && ok passwords "all locked" || bad passwords "usable or empty password for: $pw"
 none authorized-keys "authorized_keys" root home -name 'authorized_keys*'
-none home-dirs "home directories" home -mindepth 1 -maxdepth 1
+if [[ $TEST_INIT == sal-init ]]; then
+  # Nothing creates the login user at boot, so it is in the image (and "passwords" above covers it).
+  check login-user "/home/$TEST_USER" "$(awk -F: -v u="$TEST_USER" '$1 == u {print $6}' "$MNT/etc/passwd")"
+  check login-user-locked "!" "$(awk -F: -v u="$TEST_USER" '$1 == u {print substr($2, 1, 1)}' "$MNT/etc/shadow")"
+  none home-dirs "other home directories" home -mindepth 1 -maxdepth 1 ! -name "$TEST_USER"
+  none sal-init-state "sal-init instance state" var/lib/sal-init -mindepth 1
+  none python "Python" usr/bin usr/lib usr/local -name 'python3*' -o -name 'libpython3*'
+  none cloud-init "cloud-init" usr/bin etc -maxdepth 1 -name 'cloud*'
+else
+  none home-dirs "home directories" home -mindepth 1 -maxdepth 1
+fi
 none shell-history "shell history" root home -name '.*_history'
 none cloud-init-state "cloud-init instance state" var/lib/cloud -mindepth 1 -maxdepth 1 -name 'instance*'
 none logs "log files" var/log -type f
@@ -141,7 +184,7 @@ check sshd-password-auth "PasswordAuthentication no" "$(cat "$MNT"/etc/ssh/sshd_
 
 # --- kernel modules, excluded files, initrd ----------------------------------
 KVER=$(find "$MNT/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -1)   # newest
-content_checks "$KVER" "$ROOT_DIR" "$DISTRO" "${TEST_NO_MODULES:-}"
+content_checks "$KVER" "$ROOT_DIR" "${DISTRO_DIR##*/}" "${TEST_NO_MODULES:-}"
 
 # --- size budget ------------------------------------------------------------
 read -r used avail < <(df -m --output=used,avail "$MNT" | tail -1)
