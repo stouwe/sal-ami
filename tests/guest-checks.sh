@@ -39,6 +39,16 @@ check datasource aws "$(cloud-init query v1.cloud_name 2>&1)"
 iid=$(cloud-init query v1.instance_id 2>&1)
 region=$(cloud-init query v1.region 2>&1)
 ;;
+sal-init)
+check sal-init "active success" "$(systemctl is-active sal-init) $(systemctl show -P Result sal-init)"
+# The user-data script runs on the first boot only.
+want=inactive; [[ $BOOT == first ]] && want=active
+check sal-init-user-data "$want success" "$(systemctl is-active sal-init-user-data) $(systemctl show -P Result sal-init-user-data)"
+check no-cloud-init ok "$(command -v cloud-init || echo ok)"
+check no-python ok "$(command -v python3 || echo ok)"
+iid=$(sed -n 's/^INSTANCE_ID=//p' /run/sal-init/state)
+region=$(sed -n 's/^REGION=//p' /run/sal-init/state)
+;;
 *) bad init "no checks for SAL_INIT=$SAL_INIT" ;;
 esac
 check instance-id "$WANT_IID" "$iid"
@@ -46,6 +56,10 @@ check region "$WANT_REGION" "$region"
 check hostname "$WANT_HOST" "$(hostname)"
 [[ $(uname -r) =~ $SAL_KERNEL ]] && ok kernel-flavour "$(uname -r)" || bad kernel-flavour "$(uname -r) does not match $SAL_KERNEL"
 check console-ttyS0 yes "$(grep -qw 'console=ttyS0,115200n8' /proc/cmdline && echo yes || echo no)"
+
+# udev loads the drivers that are modules. EC2's network driver (ena) is one; QEMU's virtio-net is not,
+# so without udev only the EC2 test would fail.
+check udev active "$(systemctl is-active systemd-udevd)"
 
 # Access and credentials.
 check sudo ok "$(sudo -n true 2>&1 && echo ok)"
@@ -57,12 +71,12 @@ n_keys=$(ls /etc/ssh/ssh_host_*_key.pub 2>/dev/null | wc -l)
 [[ $n_keys -ge 1 ]] && ok ssh-host-keys "$n_keys generated" || bad ssh-host-keys "none in /etc/ssh"
 check machine-id ok "$(grep -qE '^[0-9a-f]{32}$' /etc/machine-id && echo ok || cat /etc/machine-id)"
 
-# Root filesystem: by expected device, ext4, grown to the volume size by growpart.
+# Root filesystem: by expected device, ext4, grown to the volume size.
 read -r src fstype size < <(findmnt -bno SOURCE,FSTYPE,SIZE /)
 check root-device "$WANT_ROOT" "$src"
 check root-fstype ext4 "$fstype"
 [[ $((size / 1048576)) -ge $MIN_ROOT_MIB ]] && ok root-grown "$((size / 1048576)) MiB" \
-  || bad root-grown "$((size / 1048576)) MiB < $MIN_ROOT_MIB MiB (growpart/resize2fs did not run?)"
+  || bad root-grown "$((size / 1048576)) MiB < $MIN_ROOT_MIB MiB (partition or filesystem not grown?)"
 
 # Networking: network config from IMDS (written by the first-boot system), default route, DNS via resolved stub.
 if [[ $SAL_INIT == cloud-init ]]; then

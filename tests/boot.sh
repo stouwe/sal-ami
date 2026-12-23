@@ -2,9 +2,9 @@
 # Boot an image under QEMU/OVMF as a fake EC2 instance and smoke-test it over SSH.
 #
 #  - The image is never modified: the guest writes to a qcow2 overlay that is
-#    larger than the image, so growpart/resize2fs on first boot is exercised.
+#    larger than the image, so growing the root fs on first boot is exercised.
 #  - SMBIOS says "Amazon EC2" and tests/imds.py serves IMDSv2 at 169.254.169.254.
-#  - First boot: tests/guest-checks.sh runs over SSH (cloud-init, systemd, DNS,
+#  - First boot: tests/guest-checks.sh runs over SSH (first-boot system, systemd, DNS,
 #    time sync, apt, credentials, root growth, ...).
 #  - Then the guest reboots; the second boot must come up with the same SSH host
 #    keys and pass the checks again. Finally it is powered off.
@@ -67,16 +67,17 @@ fail() {
 
 cp "$FW_VARS" "$WORK/vars.fd"
 qemu-img create -q -f qcow2 -F raw -b "$IMG" "$WORK/disk.qcow2" "$DISK_SIZE"
-# Root must end up >90% of the overlay (the image itself is 1 GiB): proves growpart + resize2fs ran.
+# Root must end up >90% of the overlay (the image itself is 1 GiB): proves that partition and fs were grown.
 # shellcheck disable=SC2017  # whole MiB first, then 90%
 MIN_ROOT_MIB=$(( $(qemu-img info --output=json "$WORK/disk.qcow2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["virtual-size"])') / 1048576 * 9 / 10 ))
 
-# EC2 IMDSv2 shim: guest reaches 169.254.169.254:80 via slirp guestfwd -> local python server.
+# EC2 IMDSv2 shim: guest reaches 169.254.169.254:80 via slirp guestfwd -> relay -> local python server.
 ssh-keygen -q -t ed25519 -N '' -f "$WORK/key" -C smoke
 # Amazon Time Sync (169.254.169.123) doesn't exist here, and slirp can't forward UDP to the host, so
 # the guest replaces it with ntp.ubuntu.com (the host needs outbound UDP 123). The EC2 smoke test
 # covers the image's own server.
-cat > "$WORK/user-data" <<EOT
+case "$TEST_INIT" in
+cloud-init) cat > "$WORK/user-data" <<EOT
 #cloud-config
 hostname: $HOSTNAME_WANT
 write_files:
@@ -87,6 +88,17 @@ write_files:
 runcmd:
   - [systemctl, restart, systemd-timesyncd]
 EOT
+;;
+sal-init) cat > "$WORK/user-data" <<EOT
+#!/bin/sh -e
+echo $HOSTNAME_WANT > /etc/hostname
+hostname $HOSTNAME_WANT
+printf '[Time]\\nNTP=ntp.ubuntu.com\\n' > /etc/systemd/timesyncd.conf.d/90-qemu-test.conf
+systemctl restart systemd-timesyncd
+EOT
+;;
+*) fail "no user-data for TEST_INIT=$TEST_INIT" ;;
+esac
 python3 "$ROOT_DIR/tests/imds.py" "$WORK/port" "$WORK/user-data" "$WORK/key.pub" "$WORK/imds.log" "$ARCH" "$MAC" &
 IPID=$!
 for ((i=0; i<100; i++)); do
@@ -96,6 +108,15 @@ for ((i=0; i<100; i++)); do
 done
 [[ -s "$WORK/port" ]] || fail "IMDS shim did not start"
 IMDS_PORT=$(cat "$WORK/port")
+# One relay process per guest connection. (guestfwd's tcp: form shares a single host connection between
+# all of them, which is gone after the first response to a client that asks for "Connection: close".)
+cat > "$WORK/imds-relay" <<EOT
+#!/bin/bash
+exec 3<>/dev/tcp/127.0.0.1/$IMDS_PORT
+cat >&3 <&0 & cat <&3
+kill %1
+EOT
+chmod +x "$WORK/imds-relay"
 SSH_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 
 # The kernel console must be ttyS0 (a 16550), as on EC2 (Nitro and Graviton). QEMU's arm64
@@ -111,7 +132,7 @@ esac
   -drive if=pflash,format=raw,file="$WORK/vars.fd" \
   -drive if=none,id=root,format=qcow2,file="$WORK/disk.qcow2" "${DISK_DEV[@]}" \
   -smbios "type=1,manufacturer=Amazon EC2,product=t3.micro,uuid=ec2e1916-9099-7caf-fd21-012345abcdef,serial=ec2e1916-9099-7caf-fd21-012345abcdef" \
-  -netdev "user,id=n0,net=169.254.169.0/24,guestfwd=tcp:169.254.169.254:80-tcp:127.0.0.1:$IMDS_PORT,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
+  -netdev "user,id=n0,net=169.254.169.0/24,guestfwd=tcp:169.254.169.254:80-cmd:$WORK/imds-relay,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
   -device virtio-net-pci,netdev=n0,mac=$MAC,romfile= &
 QPID=$!
 

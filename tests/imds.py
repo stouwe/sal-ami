@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Minimal EC2 IMDSv2 shim for testing cloud-init's Ec2 datasource.
+"""Minimal EC2 IMDSv2 shim for testing cloud-init's Ec2 datasource and sal-init.
 
 Usage: imds.py <port-file> <user-data-file> <pubkey-file> <request-log> <arch> <mac>
 Binds 127.0.0.1 on a free port (written to <port-file>). Token-gated like
 IMDSv2 with http_tokens=required: any non-token request without a valid
 X-aws-ec2-metadata-token gets 401. Each request is logged as
 "<METHOD> <path> <status>" so the test can assert no client fell back to IMDSv1.
+An empty user-data or pubkey file means the instance has none: 404, as on EC2.
 <mac> must match the guest NIC so cloud-init's network config applies to it.
 """
 import json, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 port_file, ud_file, key_file, log_file, arch, mac = sys.argv[1:7]
-USER_DATA = open(ud_file).read()
+USER_DATA = open(ud_file, "rb").read()
 PUBKEY = open(key_file).read().strip()
 TOKEN = "AQAEAFAKE-TOKEN-FOR-TESTS=="
 IID, AZ, REGION = "i-0123456789abcdef0", "us-east-1a", "us-east-1"
@@ -52,6 +53,9 @@ META = {
     NIC + "vpc-ipv4-cidr-block": CIDR,
     NIC + "vpc-ipv4-cidr-blocks": CIDR,
 }
+if not PUBKEY:
+    del META["public-keys/0/openssh-key"]
+
 # directory listings derived from META (IMDS format: one entry per line, dirs end in "/")
 def listing(prefix):
     names = set()
@@ -75,7 +79,7 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, fmt, *a):
         pass
     def send(self, code, body="", ctype="text/plain"):
-        b = body.encode()
+        b = body if isinstance(body, bytes) else body.encode()
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(b)))
@@ -93,13 +97,13 @@ class H(BaseHTTPRequestHandler):
         for ver in ("/latest", "/2009-04-04", "/2016-09-02", "/2018-09-24", "/2021-03-23"):
             if p.startswith(ver + "/") or p == ver:
                 p = p[len(ver):]; break
-        if p == "/user-data":
+        if p == "/user-data" and USER_DATA:
             return self.send(200, USER_DATA)
         if p in ("/dynamic/instance-identity", "/dynamic/instance-identity/"):
             return self.send(200, "document")
         if p == "/dynamic/instance-identity/document":
             return self.send(200, DOC, "application/json")
-        if p == "/meta-data/public-keys/":
+        if p == "/meta-data/public-keys/" and PUBKEY:
             return self.send(200, "0=smoke")   # IMDS format: <index>=<key name>
         if p in ("/meta-data", "/meta-data/"):
             return self.send(200, listing(""))
@@ -107,7 +111,7 @@ class H(BaseHTTPRequestHandler):
             k = p[len("/meta-data/"):]
             if k in META:
                 return self.send(200, META[k])
-            if k.endswith("/") or any(m.startswith(k + "/") for m in META):
+            if any(m.startswith(k + "/") for m in META):
                 return self.send(200, listing(k.rstrip("/") + "/"))
         self.send(404)
 
