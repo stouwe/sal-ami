@@ -1,8 +1,10 @@
 #!/bin/bash
 # Boot an image under QEMU/OVMF as a fake EC2 instance and smoke-test it over SSH.
 #
-#  - The image is never modified: the guest writes to a qcow2 overlay. By default that is
-#    larger than the image with nvme, so growing the root fs on first boot is exercised.
+#  - The image is never modified: the guest writes to a qcow2 overlay. With virtio that is 4 GiB by
+#    default, so the root fs must grow on first boot. With nvme it has the image's own size, 1 GiB, the
+#    smallest volume people use: nothing to grow, and that must not fail either. The EC2 smoke test
+#    (tests/ec2-smoke.sh, 4 GiB) covers growth on NVMe.
 #  - SMBIOS says "Amazon EC2" and has the instance id, as on Nitro, and tests/imds.py serves IMDSv2 at 169.254.169.254.
 #  - First boot: tests/guest-checks.sh runs over SSH (first-boot system, systemd, DNS,
 #    time sync, apt, credentials, root growth, ...).
@@ -11,7 +13,7 @@
 #
 # Usage: tests/boot.sh <distro> <release> <arch>
 # Env:   DISK=nvme|virtio (root disk bus, default nvme),
-#        DISK_SIZE (overlay size, default 4G with nvme, and with virtio 1G: the image's own size, nothing to grow),
+#        DISK_SIZE (overlay size, default 1G with nvme and 4G with virtio),
 #        TIMEOUT (seconds per boot, default 300), KEEP_LOG (copy serial log here)
 set -euo pipefail
 
@@ -19,7 +21,7 @@ DISTRO=${1:?usage: $0 <distro> <release> <arch>}; RELEASE=${2:?}; ARCH=${3:?}
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMG="$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH/image.raw"
 DISK=${DISK:-nvme}
-case "$DISK" in virtio) DISK_SIZE=${DISK_SIZE:-1G} ;; *) DISK_SIZE=${DISK_SIZE:-4G} ;; esac
+case "$DISK" in virtio) DISK_SIZE=${DISK_SIZE:-4G} ;; *) DISK_SIZE=${DISK_SIZE:-1G} ;; esac
 TIMEOUT=${TIMEOUT:-300}
 IID="i-0123456789abcdef0"
 MAC=02:00:00:00:00:01

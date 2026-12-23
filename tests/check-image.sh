@@ -49,6 +49,8 @@ none() {
 # --- disk and boot config ---------------------------------------------------
 check image-size 1073741824 "$(stat -c %s "$IMG")"
 check esp-type C12A7328-F81F-11D2-BA4B-00A0C93EC93B "$(sgdisk -i 1 "$LOOP" | awk '/Partition GUID code/ {print $4}')"
+# lib/disk.sh: on a volume of the image's size, systemd-repart fails if the root partition ends within a 4 KiB block.
+check root-end-aligned 0 "$(( ($(sgdisk -i 2 "$LOOP" | awk '/Last sector/ {print $3}') + 1) % 8 ))"
 ROOT_UUID=$(blkid -s UUID -o value "${LOOP}p2"); EFI_UUID=$(blkid -s UUID -o value "${LOOP}p1")
 check fstab-root "UUID=$ROOT_UUID" "$(awk '$2 == "/" {print $1}' "$MNT/etc/fstab")"
 check fstab-esp "UUID=$EFI_UUID" "$(awk '$2 == "/boot/efi" {print $1}' "$MNT/etc/fstab")"
