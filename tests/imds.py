@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Minimal EC2 IMDSv2 shim for testing cloud-init's Ec2 datasource and sal-init.
 
-Usage: imds.py <port-file> <user-data-file> <pubkey-file> <request-log> <arch> <mac>
+Usage: imds.py <port-file> <user-data-file> <pubkey-file> <request-log> <arch> <mac> [<faults-file>]
 Binds 127.0.0.1 on a free port (written to <port-file>). With "-" as <port-file> it serves
 one connection, on the socket that is its stdin (tests/boot.sh). Token-gated like
 IMDSv2 with http_tokens=required: any non-token request without a valid
@@ -9,11 +9,15 @@ X-aws-ec2-metadata-token gets 401. Each request is logged as
 "<METHOD> <path> <status>" so the test can assert no client fell back to IMDSv1.
 An empty user-data or pubkey file means the instance has none: 404, as on EC2.
 <mac> must match the guest NIC so cloud-init's network config applies to it.
+<faults-file> (JSON, read on every request) replaces answers: {"<path after /latest>": {"status": 200,
+"body": "...", "framing": "none|short|chunked"}}. none: no Content-Length; short: the connection
+closes halfway through the body.
 """
-import json, socket, sys
+import json, os, socket, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 port_file, ud_file, key_file, log_file, arch, mac = sys.argv[1:7]
+FAULTS = sys.argv[7] if len(sys.argv) > 7 else None
 USER_DATA = open(ud_file, "rb").read()
 PUBKEY = open(key_file).read().strip()
 TOKEN = "AQAEAFAKE-TOKEN-FOR-TESTS=="
@@ -87,7 +91,32 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")   # as EC2 does, also to a client that asks for keep-alive
         self.end_headers()
         self.wfile.write(b)
+    def fault(self):
+        """Sends the answer <faults-file> has for this path, if any."""
+        if not FAULTS or not os.path.exists(FAULTS):
+            return False
+        with open(FAULTS) as f:
+            fault = json.load(f).get(self.path.removeprefix("/latest"))
+        if fault is None:
+            return False
+        body, framing = fault.get("body", "").encode(), fault.get("framing")
+        if not framing:
+            self.send(fault.get("status", 200), body)
+            return True
+        self.send_response(fault.get("status", 200))
+        if framing == "short":
+            self.send_header("Content-Length", str(len(body)))
+            body = body[:len(body) // 2]
+        if framing == "chunked":
+            self.send_header("Transfer-Encoding", "chunked")
+            body = b"%x\r\n%s\r\n0\r\n\r\n" % (len(body), body)
+        self.end_headers()
+        self.wfile.write(body)
+        self.close_connection = True
+        return True
     def do_PUT(self):
+        if self.fault():
+            return
         if self.path == "/latest/api/token":
             self.send(200, TOKEN)
         else:
@@ -95,6 +124,8 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get("X-aws-ec2-metadata-token") != TOKEN:
             return self.send(401)
+        if self.fault():
+            return
         p = self.path.split("?")[0]
         for ver in ("/latest", "/2009-04-04", "/2016-09-02", "/2018-09-24", "/2021-03-23"):
             if p.startswith(ver + "/") or p == ver:

@@ -3,7 +3,7 @@
 #
 #  - The image is never modified: the guest writes to a qcow2 overlay that is
 #    larger than the image, so growing the root fs on first boot is exercised.
-#  - SMBIOS says "Amazon EC2" and tests/imds.py serves IMDSv2 at 169.254.169.254.
+#  - SMBIOS says "Amazon EC2" and has the instance id, as on Nitro, and tests/imds.py serves IMDSv2 at 169.254.169.254.
 #  - First boot: tests/guest-checks.sh runs over SSH (first-boot system, systemd, DNS,
 #    time sync, apt, credentials, root growth, ...).
 #  - Then the guest reboots; the second boot must come up with the same SSH host
@@ -20,7 +20,6 @@ IMG="$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH/image.raw"
 DISK=${DISK:-nvme}
 DISK_SIZE=${DISK_SIZE:-4G}
 TIMEOUT=${TIMEOUT:-300}
-HOSTNAME_WANT=smoke-host
 IID="i-0123456789abcdef0"
 MAC=02:00:00:00:00:01
 [[ -f "$IMG" ]] || { echo "missing $IMG; run build.sh first" >&2; exit 1; }
@@ -70,12 +69,14 @@ qemu-img create -q -f qcow2 -F raw -b "$IMG" "$WORK/disk.qcow2" "$DISK_SIZE"
 # shellcheck disable=SC2017  # whole MiB first, then 90%
 MIN_ROOT_MIB=$(( $(qemu-img info --output=json "$WORK/disk.qcow2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["virtual-size"])') / 1048576 * 9 / 10 ))
 
+# The only way in: the image has to install it from the metadata service's public-keys, user-data doesn't have it.
 ssh-keygen -q -t ed25519 -N '' -f "$WORK/key" -C smoke
 # Amazon Time Sync (169.254.169.123) doesn't exist here, and slirp can't forward UDP to the host, so
 # the guest replaces it with ntp.ubuntu.com (the host needs outbound UDP 123). The EC2 smoke test
 # covers the image's own server.
 case "$TEST_INIT" in
-cloud-init) cat > "$WORK/user-data" <<EOT
+cloud-init) HOSTNAME_WANT=smoke-host   # from user-data
+cat > "$WORK/user-data" <<EOT
 #cloud-config
 hostname: $HOSTNAME_WANT
 write_files:
@@ -87,10 +88,9 @@ runcmd:
   - [systemctl, restart, systemd-timesyncd]
 EOT
 ;;
-sal-init) cat > "$WORK/user-data" <<EOT
+sal-init) HOSTNAME_WANT=ip-10-0-0-1    # from tests/imds.py's local-hostname
+cat > "$WORK/user-data" <<EOT
 #!/bin/sh -e
-echo $HOSTNAME_WANT > /etc/hostname
-hostname $HOSTNAME_WANT
 printf '[Time]\\nNTP=ntp.ubuntu.com\\n' > /etc/systemd/timesyncd.conf.d/90-qemu-test.conf
 systemctl restart systemd-timesyncd
 EOT
@@ -121,6 +121,7 @@ esac
   -drive if=pflash,format=raw,file="$WORK/vars.fd" \
   -drive if=none,id=root,format=qcow2,file="$WORK/disk.qcow2" "${DISK_DEV[@]}" \
   -smbios "type=1,manufacturer=Amazon EC2,product=t3.micro,uuid=ec2e1916-9099-7caf-fd21-012345abcdef,serial=ec2e1916-9099-7caf-fd21-012345abcdef" \
+  -smbios "type=2,manufacturer=Amazon EC2,asset=$IID" \
   -netdev "user,id=n0,net=169.254.169.0/24,guestfwd=tcp:169.254.169.254:80-cmd:$WORK/imds,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
   -device virtio-net-pci,netdev=n0,mac=$MAC,romfile= &
 QPID=$!
@@ -148,7 +149,7 @@ wait_boot() {
 }
 
 GUEST_ENV=$(printf '%s=%q ' SAL_USER "$TEST_USER" SAL_KERNEL "$TEST_KERNEL" \
-  SAL_APT_HOST "$TEST_APT_HOST" SAL_INIT "$TEST_INIT" SAL_NO_MODULES "${TEST_NO_MODULES:-}")   # quoted for the guest's shell
+  SAL_APT_HOST "$TEST_APT_HOST" SAL_INIT "$TEST_INIT" SAL_NO_MODULES "${TEST_NO_MODULES:-}" SAL_NO_PING "${TEST_NO_PING:-}")   # quoted for the guest's shell
 guest_checks() {  # guest_checks <first|second>
   gssh 900 "$GUEST_ENV" bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$MIN_ROOT_MIB" us-east-1 ntp.ubuntu.com \
     < "$ROOT_DIR/tests/guest-checks.sh" || fail "guest checks failed on $1 boot"
@@ -159,9 +160,11 @@ BOOT1=$(wait_boot "")
 echo "=== first boot: SSH up after $((SECONDS - T0))s ($DISK root disk) ==="
 guest_checks first
 
+REQUESTS1=$(wc -l < "$WORK/imds.log")
 T0=$SECONDS
 gssh 30 sudo -n systemctl reboot || true
 BOOT2=$(wait_boot "$BOOT1")
+REQUESTS2=$(( $(wc -l < "$WORK/imds.log") - REQUESTS1 ))
 echo "=== second boot: SSH up after $((SECONDS - T0))s, host key unchanged ==="
 guest_checks second
 pgrep -f "imds.py - $WORK/" >/dev/null && fail "IMDS connections of the guest were left open"
@@ -174,5 +177,11 @@ wait "$QPID" || true; QPID=
 # Host-side checks.
 echo "--- IMDS requests ---"; sort "$WORK/imds.log" | uniq -c
 grep -q ' 401$' "$WORK/imds.log" && fail "a client queried IMDS without a token (IMDSv1 fallback)"
+# sal-init knows the instance by its SMBIOS id, so an instance that is set up needs nothing from IMDS.
+[[ $TEST_INIT != sal-init || $REQUESTS2 -eq 0 ]] || fail "sal-init made $REQUESTS2 IMDS request(s) on the second boot"
+# The user can check the host key we connected to against the console output.
+FP=$(ssh-keygen -lf "$WORK/known_hosts" | awk 'NR == 1 {print $2}')
+sed -n '/BEGIN SSH HOST KEY FINGERPRINTS/,/END SSH HOST KEY FINGERPRINTS/p' "$WORK/serial.log" | grep -aqF "$FP" ||
+  fail "the host key's fingerprint ($FP) is not on the serial console"
 grep -aq 'Linux version' "$WORK/serial.log" || fail "no kernel output on the serial console"
 echo "BOOT TEST PASSED ($ARCH, $DISK, boots $BOOT1 -> $BOOT2)"
