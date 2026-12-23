@@ -9,7 +9,7 @@ sal-ami builds minimal-size AMIs for popular OS images: Ubuntu and Debian so far
 3. **Build to a raw image, not on an EC2 instance.** The build is a root shell script that creates a loop-mounted raw disk and runs debootstrap in it. It needs no AWS credentials and no Packer. Anyone can run it locally and inspect `image.raw`. arm64 builds run on native arm64 runners, not under emulation.
 
 4. **Build, publish and test are separate stages with separate privileges.**
-   - Only the publish stage has AWS credentials (OIDC, least-privilege role).
+   - The build stage has no AWS credentials. Every later stage gets its own least-privilege role (OIDC).
    - The raw image is the artifact handed between stages.
    - Publishing uploads the image as an EBS snapshot with `coldsnap` and registers the AMI. It does not launch an instance.
    - Main and pull-request builds both publish, but only as candidates: the publish role can create nothing but `sal-ami:status=candidate` resources.
@@ -29,7 +29,7 @@ sal-ami builds minimal-size AMIs for popular OS images: Ubuntu and Debian so far
    - Nothing probed from the build host may leak into `grub.cfg`: normalize a generated one, or write a fixed one (`STATIC_BOOT`).
    - The same image must boot on every current Nitro instance type that supports UEFI (x86 and Graviton), from NVMe or virtio disks. The image is UEFI-only: Xen-based types (t2, m4, ...) would need a second, BIOS boot path, which costs size and test effort for legacy hardware.
 
-8. **No AMI is published until it has booted.** Every candidate AMI is launched on a real instance and must pass smoke tests: SSH or SSM access, the first-boot system finished without errors (`cloud-init status`, or `sal-init.service` on nano), DNS, time sync, size report. A failed AMI is deregistered. A test that couldn't run (no capacity, unreachable, interrupted) is not a failure: it deletes nothing and leaves the AMI untested. The test instance has no public IPv4 address and must always be terminated. QEMU/OVMF boots are a fast local pre-check and never replace the EC2 test.
+8. **No AMI is promoted until it has booted.** Every candidate AMI is launched on a real instance and must pass smoke tests: SSH access, the first-boot system finished without errors (`cloud-init status`, or `sal-init.service` on nano), DNS, time sync, size report. A failed AMI is deregistered. A test that couldn't run (no capacity, unreachable, interrupted) is not a failure: it deletes nothing and leaves the AMI untested. The test instance has no public IPv4 address and must always be terminated. QEMU/OVMF boots are a fast local pre-check and never replace the EC2 test.
 
 9. **Builds are reproducible and traceable.** Package sources can be pinned to a dated snapshot mirror. The manifest records the snapshot timestamp, package versions, source commit and image sha256. A weekly scheduled rebuild of `main` (build, test, promote) picks up security updates. Each image goes through the pipeline on its own: one image's failure never holds back another image's update.
 
