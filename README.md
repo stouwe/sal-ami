@@ -10,6 +10,8 @@ Images are built to a raw disk image with a plain root shell script (no Packer, 
 
 See [doc/project_principles.md](doc/project_principles.md) for the design rules.
 
+`ubuntu-nano` is a smaller flavour of Ubuntu without cloud-init and Python: [doc/nano.md](doc/nano.md).
+
 CI records the size and boot time of every image built from `main` and charts them on a page: [doc/metrics.md](doc/metrics.md).
 
 
@@ -29,7 +31,7 @@ Read/write access to `/dev/kvm` makes the boot test fast; without it QEMU falls 
 Set `SNAPSHOT=<YYYYMMDDTHHMMSSZ>` (e.g. `SNAPSHOT=20261201T000000Z ./build.sh ubuntu noble amd64`) to build
 from the distro's snapshot service (snapshot.ubuntu.com or snapshot.debian.org) for reproducible package versions. The image's own
 `sources.list` still points at the live mirror, so instances keep getting updates. `manifest.json` records
-the snapshot (or `null`) and every installed package version.
+the snapshot (or `null`), every installed package version and the version of the GRUB binary on the ESP.
 
 `tests/check-image.sh` attaches the image read-only and checks:
 - boot config: GPT/ESP, fstab and grub.cfg by UUID, removable EFI loader, `console=ttyS0`;
@@ -43,14 +45,15 @@ It is informational and never fails the build. To compare two build directories 
 `tests/size-diff.py <baseline-dir> <new-dir>`.
 
 `tests/boot.sh` fakes EC2: SMBIOS identifies the VM as Amazon EC2 and `tests/imds.py` serves an
-IMDSv2 (token-required) metadata service on 169.254.169.254. The guest boots from a 4 GiB qcow2 overlay
-(the image itself is never modified), so the first boot must grow the root filesystem. Over SSH,
+IMDSv2 (token-required) metadata service on 169.254.169.254. The guest boots from a qcow2 overlay
+(the image itself is never modified): 1 GiB on NVMe (the default), as large as the image, or 4 GiB with
+`DISK=virtio`, where the first boot must grow the root filesystem. Over SSH,
 `tests/guest-checks.sh` then checks:
 - systemd reports `running` (no failed units);
 - `cloud-init status` is done with no errors or warnings;
 - the `aws` datasource, instance id, region and hostname from IMDS and user-data;
 - `sudo`, locked passwords, key-only sshd, generated host keys and machine-id;
-- the root device and filesystem, and that the root fs was grown;
+- the root device and filesystem, and that the root fs fills the volume;
 - networking from IMDS metadata, a default route, DNS via systemd-resolved, NTP sync from the expected server, `apt-get update`.
   The image syncs from Amazon Time Sync (169.254.169.123), which QEMU can't provide, so this test's user-data
   switches the guest to ntp.ubuntu.com; the EC2 smoke test checks the real server.
@@ -61,8 +64,8 @@ was no kernel output on `ttyS0`.
 
 `tests/lint.sh` runs CI's `lint` job: shellcheck on every `*.sh` (settings in `.shellcheckrc`), actionlint on
 the workflow (a pinned container image), syntax checks of `publish/iam/*.json` and every `*.py`, the
-`images.json` check and the script tests (size diff, upstream leg, publish retries, smoke-test skip, metrics). It needs
-`jq`, `python3` and `docker` (shellcheck runs from a pinned container image too).
+`images.json` check and the script tests (size diff, upstream leg, publish retries, smoke-test skip and launch, nano's boot links, metrics). It needs
+`jq`, `python3` and `docker` (shellcheck runs from a pinned container image too). The job also runs `tests/sal-init-test.sh`.
 
 ## Publish (CI)
 
@@ -160,9 +163,12 @@ After `publish`, the `smoke-test` job launches each candidate AMI on a real inst
 and Graviton without emulation.
 
 - **Cheapest Spot instance.** Candidates are every current Nitro instance type of the AMI's architecture
-  that boots UEFI, supports Spot and has 512 MiB to 4 GiB of memory, sorted by the current Spot price in the
-  AZs of the given subnets (typically `t4g.nano`/`t3.nano`, well under $0.001/hour). The cheapest offer that
-  launches wins; if none does, it falls back to On-Demand. Burstable types run with standard CPU credits.
+  that boots UEFI, supports Spot and has 512 MiB to 4 GiB of memory, except burstable types (`t3`, `t4g`: a new
+  one may have no CPU credits and be throttled, which made the test flaky) and types with instance store
+  volumes. They are sorted by the current Spot price in the AZs of the given subnets (typically `c7a.medium` and
+  `c8gb.medium`/`c8gn.medium`, under $0.01/hour). The cheapest offer that launches wins; if none of the first
+  five does, it tries the same ones On-Demand. `INSTANCE_TYPES` overrides the choice; burstable types then
+  run with unlimited CPU credits.
 - **Private address only.** The instance gets no public IPv4 address, so there is no public IPv4 charge.
   SSH goes through an [EC2 Instance Connect Endpoint](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/connect-with-ec2-instance-connect-endpoint.html)
   (`aws ec2-instance-connect open-tunnel`, free), with a throwaway key passed in user-data.

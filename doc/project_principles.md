@@ -2,7 +2,7 @@
 
 sal-ami builds minimal-size AMIs for popular OS images, starting with Ubuntu.
 
-1. **Smallest image that is still a normal server.** Target is a 1 GiB volume (the EBS minimum). Keep a few hundred MB free on the root partition so `apt upgrade` works on a running instance. Never bake in spare space: users grow the volume at launch and cloud-init expands the root partition on first boot.
+1. **Smallest image that is still a normal server.** Target is a 1 GiB volume (the EBS minimum). Keep a few hundred MB free on the root partition so `apt upgrade` works on a running instance. Never bake in spare space: users grow the volume at launch and the root partition expands on first boot. A smaller flavour may leave out more: what makes the first boot generic, conveniences, and drivers few instances need. It is its own distro next to the standard image and never instead of it, still boots, takes logins and updates by itself, and documents every difference: `ubuntu-nano` ([nano.md](nano.md)).
 
 2. **Size is measured, budgeted and enforced.** Every build emits a manifest (package list, installed sizes, used bytes). CI fails on size regressions. Every size reduction is justified in a comment (e.g. why a kernel module subtree or package is excluded).
 
@@ -24,18 +24,18 @@ sal-ami builds minimal-size AMIs for popular OS images, starting with Ubuntu.
 6. **One parameterized build, not a copy per release and arch.** Inputs are distro, release and arch. Shared logic lives in `lib/`. Per-distro and per-release differences (package lists, excludes, mirrors) are small config files or hooks. Adding a release or distro means adding config, not forking scripts.
 
 7. **Boot must not depend on device naming or the build host.**
-   - Locate the root filesystem and ESP by UUID.
-   - Install GRUB with `--removable`, no NVRAM entries.
-   - Normalize the generated `grub.cfg` so nothing probed from the build host leaks in.
+   - Locate the root filesystem and ESP by UUID. An image without an initramfs (`STATIC_BOOT`) locates its root by partition GUID, the only stable identifier the kernel itself understands.
+   - Put GRUB at the removable-media path (`EFI/BOOT/BOOT*.EFI`), no NVRAM entries. The standard images use `grub-install --removable`; `STATIC_BOOT` images have a single GRUB binary made from the release's own packages.
+   - Nothing probed from the build host may leak into `grub.cfg`: normalize a generated one, or write a fixed one (`STATIC_BOOT`).
    - The same image must boot on every current Nitro instance type that supports UEFI (x86 and Graviton), from NVMe or virtio disks. The image is UEFI-only: Xen-based types (t2, m4, ...) would need a second, BIOS boot path, which costs size and test effort for legacy hardware.
 
-8. **No AMI is published until it has booted.** Every candidate AMI is launched on a real instance and must pass smoke tests: SSH or SSM access, `cloud-init status`, DNS, time sync, size report. A failed AMI is deregistered. A test that couldn't run (no capacity, unreachable, interrupted) is not a failure: it deletes nothing and leaves the AMI untested. The test instance has no public IPv4 address and must always be terminated. QEMU/OVMF boots are a fast local pre-check and never replace the EC2 test.
+8. **No AMI is published until it has booted.** Every candidate AMI is launched on a real instance and must pass smoke tests: SSH or SSM access, the first-boot system finished without errors (`cloud-init status`, or `sal-init.service` on nano), DNS, time sync, size report. A failed AMI is deregistered. A test that couldn't run (no capacity, unreachable, interrupted) is not a failure: it deletes nothing and leaves the AMI untested. The test instance has no public IPv4 address and must always be terminated. QEMU/OVMF boots are a fast local pre-check and never replace the EC2 test.
 
 9. **Builds are reproducible and traceable.** Package sources can be pinned to a dated snapshot mirror. The manifest records the snapshot timestamp, package versions, source commit and image sha256. A weekly scheduled rebuild of `main` (build, test, promote) picks up security updates. Each image goes through the pipeline on its own: one image's failure never holds back another image's update.
 
 10. **Security defaults are part of the image.** No SSH host keys in the image (generated on first boot). IMDSv2 expected. No baked-in credentials or default passwords. No leftover build logs or caches.
 
-11. **Minimal does not mean broken.** Packages that are only "important" priority upstream but needed for a working server (init, DNS resolution, time sync, `sudo`, journal pager, ...) are listed explicitly, each with a comment explaining why and what breaks without it. Every exclusion is justified the same way.
+11. **Minimal does not mean broken.** Packages that are only "important" priority upstream but needed for a working server (init, DNS resolution, time sync, `sudo`, ...) are listed explicitly, each with a comment explaining why and what breaks without it. The standard images also have what an administrator expects to find (a pager, `ping`, time zones); a smaller flavour may leave that to `apt install`. Every exclusion is justified the same way.
 
 12. **Distro-agnostic structure, Ubuntu first.** Pipeline stages (build raw image, publish, test) are generic. Only the bootstrap step is distro-specific, so Debian and others can be added without restructuring.
 
