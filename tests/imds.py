@@ -15,11 +15,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 def connect(port):
     with socket.create_connection(("127.0.0.1", port)) as c:
         to = {0: c.fileno(), c.fileno(): 1}
-        while True:
+        while c.fileno() in to:   # until the server closes, which it does after each response
             for fd in select.select(list(to), [], [])[0]:
                 data = os.read(fd, 65536)
-                if not data:   # either side closed: done
-                    return
+                if not data:
+                    del to[fd]
+                    if fd == 0:   # the guest closed, or won't send more
+                        c.shutdown(socket.SHUT_WR)
                 while data:
                     data = data[os.write(to[fd], data):]
 
@@ -94,6 +96,7 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(b)))
+        self.send_header("Connection", "close")   # also ends --connect, and so the guest's connection
         self.end_headers()
         self.wfile.write(b)
     def do_PUT(self):
