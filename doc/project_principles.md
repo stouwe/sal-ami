@@ -1,6 +1,6 @@
 # Project principles
 
-sal-ami builds minimal-size AMIs for popular OS images, starting with Ubuntu.
+sal-ami builds minimal-size AMIs for popular OS images: Ubuntu and Debian so far.
 
 1. **Smallest image that is still a normal server.** Target is a 1 GiB volume (the EBS minimum). Keep a few hundred MB free on the root partition so `apt upgrade` works on a running instance. Never bake in spare space: users grow the volume at launch and the root partition expands on first boot. A smaller flavour may leave out more: what makes the first boot generic, conveniences, and drivers few instances need. It is its own distro next to the standard image and never instead of it, still boots, takes logins and updates by itself, and documents every difference: `ubuntu-nano` ([nano.md](nano.md)).
 
@@ -9,7 +9,7 @@ sal-ami builds minimal-size AMIs for popular OS images, starting with Ubuntu.
 3. **Build to a raw image, not on an EC2 instance.** The build is a root shell script that creates a loop-mounted raw disk and runs debootstrap in it. It needs no AWS credentials and no Packer. Anyone can run it locally and inspect `image.raw`. arm64 builds run on native arm64 runners, not under emulation.
 
 4. **Build, publish and test are separate stages with separate privileges.**
-   - Only the publish stage has AWS credentials (OIDC, least-privilege role).
+   - The build stage has no AWS credentials. Every later stage gets its own least-privilege role (OIDC).
    - The raw image is the artifact handed between stages.
    - Publishing uploads the image as an EBS snapshot with `coldsnap` and registers the AMI. It does not launch an instance.
    - Main and pull-request builds both publish, but only as candidates: the publish role can create nothing but `sal-ami:status=candidate` resources.
@@ -29,7 +29,7 @@ sal-ami builds minimal-size AMIs for popular OS images, starting with Ubuntu.
    - Nothing probed from the build host may leak into `grub.cfg`: normalize a generated one, or write a fixed one (`STATIC_BOOT`).
    - The same image must boot on every current Nitro instance type that supports UEFI (x86 and Graviton), from NVMe or virtio disks. The image is UEFI-only: Xen-based types (t2, m4, ...) would need a second, BIOS boot path, which costs size and test effort for legacy hardware.
 
-8. **No AMI is published until it has booted.** Every candidate AMI is launched on a real instance and must pass smoke tests: SSH or SSM access, the first-boot system finished without errors (`cloud-init status`, or `sal-init.service` on nano), DNS, time sync, size report. A failed AMI is deregistered. A test that couldn't run (no capacity, unreachable, interrupted) is not a failure: it deletes nothing and leaves the AMI untested. The test instance has no public IPv4 address and must always be terminated. QEMU/OVMF boots are a fast local pre-check and never replace the EC2 test.
+8. **No AMI is promoted until it has booted.** Every candidate AMI is launched on a real instance and must pass smoke tests: SSH access, the first-boot system finished without errors (`cloud-init status`, or `sal-init.service` on nano), DNS, time sync, size report. A failed AMI is deregistered. A test that couldn't run (no capacity, unreachable, interrupted) is not a failure: it deletes nothing and leaves the AMI untested. The test instance has no public IPv4 address and must always be terminated. QEMU/OVMF boots are a fast local pre-check and never replace the EC2 test.
 
 9. **Builds are reproducible and traceable.** Package sources can be pinned to a dated snapshot mirror. The manifest records the snapshot timestamp, package versions, source commit and image sha256. A weekly scheduled rebuild of `main` (build, test, promote) picks up security updates. Each image goes through the pipeline on its own: one image's failure never holds back another image's update.
 
@@ -37,18 +37,20 @@ sal-ami builds minimal-size AMIs for popular OS images, starting with Ubuntu.
 
 11. **Minimal does not mean broken.** Packages that are only "important" priority upstream but needed for a working server (init, DNS resolution, time sync, `sudo`, ...) are listed explicitly, each with a comment explaining why and what breaks without it. The standard images also have what an administrator expects to find (a pager, `ping`, time zones); a smaller flavour may leave that to `apt install`. Every exclusion is justified the same way.
 
-12. **Distro-agnostic structure, Ubuntu first.** Pipeline stages (build raw image, publish, test) are generic. Only the bootstrap step is distro-specific, so Debian and others can be added without restructuring.
+12. **Distro-agnostic structure, Ubuntu first.** Pipeline stages (build raw image, publish, test) are generic. Only the bootstrap step is distro-specific, so others can be added without restructuring, as Debian was ([how](building.md#add-a-release-or-distro)).
 
 13. **Public AMIs come later, but we design for them.** No private data in images, deterministic naming, regional copies, an SSM parameter for "latest". Nothing is made public until the pipeline, tests and security posture are solid.
 
-## Planned layout
+## Layout
 
 ```
-distros/ubuntu/<release>/   per-release config (packages, excludes)
+images.json                 the images CI builds
+build.sh                    <distro> <release> <arch> -> out/<image>/{image.raw,manifest.json,packages.tsv}
 lib/                        shared build steps (disk, bootstrap, bootloader, finalize)
-build.sh <distro> <release> <arch>   -> image.raw + manifest.json
-publish/                    raw image -> snapshot -> AMI, multi-region
-tests/                      QEMU pre-check, EC2 smoke tests, size budget, benchmark
-bench/                      benchmark results, and the docs made from them
-.github/workflows/
+distros/<distro>/           config.sh (packages, mirrors, what tests expect), excluded files, size budgets
+publish/                    raw image -> snapshot -> AMI, promotion, retention; the IAM policies are in iam/
+tests/                      image checks, QEMU boot test, EC2 smoke test and benchmark, lint, script tests
+bench/                      benchmark results, and the script that makes the docs from them
+metrics/, site/             size and boot time of every main build, and the page that charts them
+.github/workflows/build.yml the pipeline (pipeline.md)
 ```

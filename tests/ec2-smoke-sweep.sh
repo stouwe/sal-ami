@@ -6,7 +6,7 @@
 # requires the tag on every volume it launches. IAM can't forbid termination protection at launch
 # either, so the sweep clears it first (the role may change only that attribute, only to false).
 # The smoke job, its exit trap and its workflow cleanup step need the runner; the guest's deadline
-# timer needs cloud-init to get to runcmd. This needs neither: CI runs it on a schedule from main.
+# timer needs the guest to get to its user-data. This needs neither: CI runs it on a schedule from main.
 # Usage: tests/ec2-smoke-sweep.sh      Env: AWS_REGION, MAX_AGE_MIN (default 90: above the smoke job's
 # 40-minute timeout, so it never races a CI test). It also applies to local runs in the same account
 # and region: a smoke-test instance older than 90 minutes is terminated, whoever launched it.
