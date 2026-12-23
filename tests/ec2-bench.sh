@@ -379,14 +379,14 @@ worker() {  # worker <image index> <run> <order>
     ($t0 | num) as $t0
     | {label: $img[0].label, image_index: $index, image_id: $img[0].image_id, instance_type: $img[0].instance_type,
        run: $run, order: $order, instance_id: (if $iid == "" then null else $iid end), launched_at: ($t0 | floor | todate),
-       error: (if $error == "" then null else $error end),
+       error: (if $error == "" then null else ($error | ltrimstr("\n")) end),
        running_s: ($running | num | if . then . - $t0 | round3 else null end)}
       + boot($t0; $attempts; $guest)
       + {memory: ($memory | if . == "" then null else
            [split("\n")[] | select(. != "") | split(" ") | {key: .[0], value: (.[1] | tonumber)}] | from_entries
            | {total_bytes: .MemTotal, available_bytes: .MemAvailable, used_bytes: (.MemTotal - .MemAvailable), meminfo: .} end)}
       + {reboot: (if $rt0 == "" then null else
-           {error: (if $rerror == "" then null else $rerror end)} + boot($rt0 | tonumber; $rattempts; $rguest) end),
+           {error: (if $rerror == "" then null else ($rerror | ltrimstr("\n")) end)} + boot($rt0 | tonumber; $rattempts; $rguest) end),
          diagnostics: {first_boot: $diag, second_boot: $rdiag}}' > "$d/result.json" || return 1
   jq -r '"[\(.order)] \(.label) run \(.run) \(.instance_id): " + if .error then "FAILED: \(.error)" else
     "running \(.running_s)s, kernel \(.kernel_start_s)s, SSH \(.ssh_ready_s)s, boot finished \(.boot_finished_s)s, \(.guest.system_state), steal \(.guest.cpu_steal_s)s"
