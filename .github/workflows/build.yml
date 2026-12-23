@@ -159,7 +159,7 @@ jobs:
     needs: plan
     if: github.event.action != 'closed' && (github.event_name != 'schedule' || github.event.schedule == '17 5 * * 1')
     runs-on: ${{ matrix.image.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
@@ -178,10 +178,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk dosfstools mtools e2fsprogs qemu-utils openssh-client ${{ matrix.image.qemu }}
 
-      - name: Build raw image from packages of 28 days ago
+      # Two upgrades, because the second has one more kernel on the disk than the first.
+      - name: Build raw image from packages of 56 days ago
         run: |
           echo "OUT_DIR=$PWD/out/upgrade-test" >> "$GITHUB_ENV"
-          SNAPSHOT=$(date -u -d '28 days ago' +%Y%m%dT000000Z) OUT_DIR=$PWD/out/upgrade-test \
+          echo "UPGRADE_VIA=$(date -u -d '28 days ago' +%Y%m%dT000000Z)" >> "$GITHUB_ENV"
+          SNAPSHOT=$(date -u -d '56 days ago' +%Y%m%dT000000Z) OUT_DIR=$PWD/out/upgrade-test \
             ./build.sh ${{ matrix.image.distro }} ${{ matrix.image.release }} ${{ matrix.image.arch }}
 
       - name: Image checks (static, size budget)
