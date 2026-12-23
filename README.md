@@ -2,7 +2,7 @@
 
 **Thinly sliced Linux images.**
 
-**sal** stands for **S**ize-**A**ware **L**inux. sal-ami builds minimal-size AMIs for popular Linux distros, starting with Ubuntu.
+**sal** stands for **S**ize-**A**ware **L**inux. sal-ami builds minimal-size AMIs for popular Linux distros, starting with Ubuntu and Debian ([doc/debian.md](doc/debian.md)).
 
 The goal is the smallest image that is still a normal server: a 1 GiB root volume (the EBS minimum) with enough free space left for `apt upgrade` to work on a running instance. Image size is measured, budgeted and enforced in CI, so it cannot creep up unnoticed.
 
@@ -15,7 +15,8 @@ See [doc/project_principles.md](doc/project_principles.md) for the design rules.
 
 [images.json](images.json) lists the images CI builds: one distro, release and arch per entry.
 
-Host needs: `debootstrap qemu-system-x86 qemu-utils ovmf gdisk dosfstools e2fsprogs python3 openssh-client kmod initramfs-tools-core` and sudo.
+Host needs: `debootstrap ubuntu-keyring debian-archive-keyring qemu-system-x86 qemu-utils ovmf gdisk dosfstools e2fsprogs python3 openssh-client kmod initramfs-tools-core` and sudo.
+Each keyring is needed only for that distro's images; without it, the build refuses to start.
 Read/write access to `/dev/kvm` makes the boot test fast; without it QEMU falls back to TCG.
 
     ./build.sh ubuntu noble amd64              # -> out/ubuntu-noble-amd64/{image.raw,manifest.json,packages.tsv}
@@ -24,14 +25,14 @@ Read/write access to `/dev/kvm` makes the boot test fast; without it QEMU falls 
     DISK=virtio tests/boot.sh ubuntu noble amd64
 
 Set `SNAPSHOT=<YYYYMMDDTHHMMSSZ>` (e.g. `SNAPSHOT=20261201T000000Z ./build.sh ubuntu noble amd64`) to build
-from Ubuntu's snapshot service (snapshot.ubuntu.com) for reproducible package versions. The image's own
+from the distro's snapshot service (snapshot.ubuntu.com or snapshot.debian.org) for reproducible package versions. The image's own
 `sources.list` still points at the live mirror, so instances keep getting updates. `manifest.json` records
 the snapshot (or `null`), every installed package version and the version of the GRUB binary on the ESP.
 
 `tests/check-image.sh` attaches the image read-only and checks:
 - boot config: GPT/ESP, fstab and grub.cfg by UUID, removable EFI loader, `console=ttyS0`;
 - build leftovers: no SSH host keys, machine-id, passwords, authorized_keys, logs, apt caches or cloud-init state;
-- size budget: root used <= the image's line in [distros/ubuntu/size-budgets](distros/ubuntu/size-budgets)
+- size budget: root used <= the image's line in `distros/<distro>/size-budgets`
   (`MAX_USED_MIB` overrides it) and free >= `MIN_FREE_MIB` (300).
 
 In CI the job summary also shows what changed in size since the last `main` build of the same image: root MiB,

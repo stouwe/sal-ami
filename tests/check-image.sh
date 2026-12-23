@@ -63,6 +63,17 @@ check grub-no-devpath ok "$(grep -q 'root=/dev/' "$GRUB_CFG" && echo 'root=/dev/
 check grub-no-other-uuid ok "$(grep -oE 'root=(PART)?UUID=[^ ]*' "$GRUB_CFG" | grep -vxF "$ROOT_ARG" | head -1 || echo ok)"
 check efi-removable present "$([[ -f "$MNT/boot/efi/EFI/BOOT/$EFI_BIN" ]] && echo present)"
 check efi-grub-search ok "$(grep -q "search .*--fs-uuid --set=root $ESP_SEARCH" "$MNT/boot/efi/EFI/BOOT/grub.cfg" 2>/dev/null && echo ok)"
+if [[ ${STATIC_BOOT:-0} == 0 ]]; then   # a static-boot image has no GRUB package to upgrade
+  # What the GRUB package does by itself when it is upgraded on an instance (see lib/bootloader.sh). Debian installs
+  # the fallback loader if force_efi_extra_removable is true, Ubuntu unless no_efi_extra_removable is.
+  debconf() { awk -v n="$1" '$1 == "Name:" {k = ($2 == n)} k && $1 == "Value:" {print $2}' "$MNT/var/cache/debconf/config.dat"; }
+  check grub-upgrade-nvram false "$(debconf grub2/update_nvram)"
+  if grep -q '^Name: grub2/no_efi_extra_removable$' "$MNT/var/cache/debconf/config.dat"; then
+    check grub-upgrade-fallback updated "$([[ "$(debconf grub2/no_efi_extra_removable)" == true ]] && echo skipped || echo updated)"
+  else
+    check grub-upgrade-fallback updated "$([[ "$(debconf grub2/force_efi_extra_removable)" == true ]] && echo updated || echo skipped)"
+  fi
+fi
 check console-ttyS0 ok "$(grep -q 'console=ttyS0,115200n8' "$GRUB_CFG" && echo ok)"
 # GRUB's serial terminal (com0) exists only on x86; arm64 GRUB errors on it at boot.
 if [[ $ARCH == arm64 ]]; then
@@ -120,6 +131,7 @@ none apt-lists "apt lists" var/lib/apt/lists -type f ! -name lock
 none policy-rc "policy-rc.d" usr/sbin -name policy-rc.d
 none tmpfiles-mask "build-time tmpfiles.d mask" etc/tmpfiles.d -name static-nodes-permissions.conf
 none resolv-conf-backup "resolv.conf of the build host" etc -maxdepth 1 -name '.resolv.conf*'
+none config-leftovers "ucf or dpkg copies of config files" etc \( -name '*.ucf-*' -o -name '*.dpkg-*' \)
 # Nothing from the build host: /etc/hostname is neutral and neither file names this machine.
 check hostname-file localhost "$(cat "$MNT/etc/hostname" 2>/dev/null)"
 bh=$(hostname -s 2>/dev/null || true)
@@ -190,9 +202,10 @@ done < <(cd "$MNT" && find usr/share/{doc,man,locale} usr/lib/modules -type l)
 [[ -z "$dangling" ]] && ok symlinks "none dangling in usr/share/{doc,man,locale} and usr/lib/modules" || bad symlinks "dangling:$dangling"
 # No kept module may need an excluded one. A distro without an exceptions file has no exceptions.
 ALLOW=${DISTRO_DIR#"$ROOT_DIR/"}/kernel-modules-dangling
-allow_file=$ROOT_DIR/$ALLOW; [[ -f "$allow_file" ]] || allow_file=/dev/null
+allow_file=$ROOT_DIR/$ALLOW; excepted=", or listed in $ALLOW"
+[[ -f "$allow_file" ]] || { allow_file=/dev/null; excepted=; }
 if out=$("$ROOT_DIR/tests/module-deps.sh" "$MODDIR" "$allow_file" 2>&1); then
-  ok module-deps "all dependencies present, or listed in $ALLOW"
+  ok module-deps "all dependencies present$excepted"
 else
   bad module-deps "$(wc -l <<<"$out") kept module(s) need one that isn't installed:"
   # shellcheck disable=SC2001  # indents every line
@@ -202,11 +215,16 @@ else
 fi
 echo "INFO modules: $(find "$MODDIR" -name '*.ko*' | wc -l) files, $(du -sm "$MODDIR" | cut -f1) MiB"
 if [[ ${STATIC_BOOT:-0} == 0 ]]; then   # otherwise there is no initrd (bootloader_install_static)
-  # initramfs_config's hook (lib/bootloader.sh) ran. Its disk drivers are built in, so a boot test can't tell.
+  # initramfs_config's hook (lib/bootloader.sh) ran: every module it lists is in the initrd, or built in. A boot
+  # test covers only the disk it boots from.
   lsinitramfs "$MNT/boot/initrd.img-$KVER" > "$TMP/initrd" || true   # unreadable: fails below
   missing=
-  for m in ena xfs btrfs; do grep -qE "/$m\.ko(\.|$)" "$TMP/initrd" || missing+=" $m"; done
-  [[ -z "$missing" ]] && ok initrd-modules "ena xfs btrfs" || bad initrd-modules "not in the initrd:$missing"
+  present=
+  for m in nvme virtio_pci virtio_blk virtio_scsi ena ext4 xfs btrfs; do
+    if grep -q "/$m\.ko$" "$MODDIR/modules.builtin"; then continue; fi
+    if grep -qE "/$m\.ko(\.|$)" "$TMP/initrd"; then present+=" $m"; else missing+=" $m"; fi
+  done
+  [[ -z "$missing" ]] && ok initrd-modules "$(xargs <<<"$present") (others built in)" || bad initrd-modules "not in the initrd:$missing"
   # MODULES=list took effect: about 10 modules, against 300 or more with initramfs-tools' default (most).
   n=$(grep -cE '\.ko(\.|$)' "$TMP/initrd" || true)
   [[ $n -le 50 ]] && ok initrd-reduced "$n modules <= 50" || bad initrd-reduced "$n modules > 50 (MODULES=list not in effect?)"

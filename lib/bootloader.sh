@@ -1,4 +1,4 @@
-# Bootloader steps. Sourced by build.sh; uses DISTRO, GRUB_TARGET, MNT, ROOT_UUID, EFI_UUID,
+# Bootloader steps. Sourced by build.sh; uses DISTRO, GRUB_PKG, GRUB_TARGET, MNT, ROOT_UUID, EFI_UUID,
 # ROOT_PARTUUID and the distro config's STATIC_BOOT (1: no GRUB packages and no initramfs in the image).
 # bootloader_install sets GRUB_VERSION, the version of the GRUB binary on the ESP, for the manifest.
 
@@ -26,14 +26,20 @@ GRUB_DISABLE_OS_PROBER=true
 GRUB_DISABLE_RECOVERY=true
 $grub_terminal
 EOT
+  # A GRUB package upgrade on an instance runs grub-install by itself. It must not write NVRAM boot entries
+  # either (principle 7). It does have to update the fallback loader, the one bootloader_install puts in
+  # EFI/BOOT: a loader older than the modules in /boot/grub may not boot. Ubuntu's package does that by
+  # default, Debian's needs a setting (distros/debian/config.sh). Both also write an unused copy to EFI/<distro>.
+  echo "$GRUB_PKG grub2/update_nvram boolean false" | chroot "$MNT" debconf-set-selections
   initramfs_config
 }
 
 # Replace initramfs-tools' default MODULES=most, which copies every storage, network, HID and filesystem
 # driver, with a short list: that is ~9 MB off every initrd, and a kernel upgrade writes a new one while
-# the old one is still there. The drivers the root disk needs are built into the aws kernel today; they
-# are listed in case that changes. MODULES=dep is not an option: it would copy what the build host has.
-# The config is in /etc, so kernel upgrades use it too. Packages for a root on LVM, RAID or LUKS
+# the old one is still there. The drivers the root disk needs are listed even where they are built in
+# (all of them in Ubuntu's aws kernel): in Debian's cloud kernel virtio_blk and virtio_scsi are modules, so
+# without them in the initrd it can't boot from a virtio disk. MODULES=dep is not an option: it would copy
+# what the build host has. The config is in /etc, so kernel upgrades use it too. Packages for a root on LVM, RAID or LUKS
 # add their modules with hooks of their own.
 initramfs_config() {
   mkdir -p "$MNT/etc/initramfs-tools/conf.d" "$MNT/etc/initramfs-tools/hooks"

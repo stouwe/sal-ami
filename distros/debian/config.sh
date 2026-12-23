@@ -34,6 +34,9 @@ fi
 #                         ping_group_range, without which ping works only as root
 #  zstd                   initramfs-tools COMPRESS=zstd (its default) needs the binary; without it
 #                         mkinitramfs falls back to gzip
+#  curl                   the Ubuntu images (through ec2-instance-connect) and Debian's own cloud image have it;
+#                         without it, user-data that does "curl ... | sh" or queries IMDS fails (7 MB with
+#                         its libraries)
 #  dbus, sudo, iproute2, iputils-ping, less: basic admin usability
 # Not here: ec2-instance-connect (not in Debian), lsb-release and ca-certificates (cloud-init depends
 # on them), a microcode stand-in as on Ubuntu (Debian's kernel doesn't depend on microcode).
@@ -41,7 +44,7 @@ PACKAGES=(
   "$GRUB_PKG" initramfs-tools "linux-image-cloud-$ARCH"
   cloud-init cloud-guest-utils openssh-server
   systemd-sysv systemd-resolved systemd-timesyncd netplan.io dbus sudo
-  iproute2 iputils-ping less linux-sysctl-defaults zstd
+  iproute2 iputils-ping less curl linux-sysctl-defaults zstd
 )
 SERVICES=(systemd-networkd systemd-networkd.socket systemd-resolved systemd-timesyncd)
 
@@ -75,4 +78,6 @@ EOS
 distro_pre_install() {
   # cloud-init settings that differ from the Debian package's.
   install -D -m 644 "$DISTRO_DIR/cloud-init.cfg" "$MNT/etc/cloud/cloud.cfg.d/10_sal-ami.cfg"
+  # Let upgrades of the GRUB package update the fallback loader too; see bootloader_defaults in lib/bootloader.sh.
+  echo "$GRUB_PKG grub2/force_efi_extra_removable boolean true" | chroot "$MNT" debconf-set-selections
 }
