@@ -2,14 +2,15 @@
 """Minimal EC2 IMDSv2 shim for testing cloud-init's Ec2 datasource and sal-init.
 
 Usage: imds.py <port-file> <user-data-file> <pubkey-file> <request-log> <arch> <mac>
-Binds 127.0.0.1 on a free port (written to <port-file>). Token-gated like
+Binds 127.0.0.1 on a free port (written to <port-file>). With "-" as <port-file> it serves
+one connection, on the socket that is its stdin (tests/boot.sh). Token-gated like
 IMDSv2 with http_tokens=required: any non-token request without a valid
 X-aws-ec2-metadata-token gets 401. Each request is logged as
 "<METHOD> <path> <status>" so the test can assert no client fell back to IMDSv1.
 An empty user-data or pubkey file means the instance has none: 404, as on EC2.
 <mac> must match the guest NIC so cloud-init's network config applies to it.
 """
-import json, sys
+import json, socket, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 port_file, ud_file, key_file, log_file, arch, mac = sys.argv[1:7]
@@ -83,6 +84,7 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(b)))
+        self.send_header("Connection", "close")   # as EC2 does, also to a client that asks for keep-alive
         self.end_headers()
         self.wfile.write(b)
     def do_PUT(self):
@@ -115,6 +117,9 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, listing(k.rstrip("/") + "/"))
         self.send(404)
 
+if port_file == "-":
+    H(socket.socket(fileno=0), ("guest", 0), None)
+    sys.exit()
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
 open(port_file, "w").write(str(srv.server_address[1]))
 srv.serve_forever()
