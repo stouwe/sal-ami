@@ -5,6 +5,6 @@
 # can explain (the CI job summary lists the packages that changed against main).
 # release  arch   max-used-MiB
 noble      amd64  340   # measured 322
-noble      arm64  390   # estimated 355; set from the first CI build
-resolute   amd64  375   # measured 358
-resolute   arm64  425   # estimated 390; set from the first CI build
+noble      arm64  375   # measured 357
+resolute   amd64  375   # measured 357
+resolute   arm64  410   # measured 389
