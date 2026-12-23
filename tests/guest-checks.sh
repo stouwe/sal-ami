@@ -57,6 +57,9 @@ check default-route present "$(ip -4 route show default | grep -q . && echo pres
 check resolv-conf /run/systemd/resolve/stub-resolv.conf "$(readlink -f /etc/resolv.conf)"
 check dns ok "$(getent ahosts archive.ubuntu.com >/dev/null && echo ok)"
 
+# Unprivileged ping: needs the file capability on ping (kept by the build) or net.ipv4.ping_group_range.
+check ping ok "$(ping -c1 -W5 127.0.0.1 >/dev/null 2>&1 && echo ok)"
+
 # Time sync (systemd-timesyncd) within 90 s, from the expected server (on EC2: Amazon Time Sync).
 for _ in $(seq 90); do
   [[ $(timedatectl show -p NTPSynchronized --value) == yes ]] && break; sleep 1
@@ -68,6 +71,14 @@ check ntp-server "$WANT_NTP" "$(timedatectl show-timesync -p ServerName --value 
 # have, see doc/size.md). -a tries all of them; built-in ones succeed too.
 check modules ok "$(sudo -n modprobe -a ena nvme virtio_blk efa xfs btrfs overlay nf_tables ip_vs wireguard \
   vxlan bridge bonding nfs nfsd cifs dm_crypt raid1 iscsi_tcp zram openvswitch sctp tls kvm vhost_net 2>&1 && echo ok)"
+
+# Packages with man pages outside /usr/share/man (Java, PostgreSQL) link them there with update-alternatives,
+# which fails, and the package install with it, when the section directory is missing.
+alt=sal-ami-check; page=$(mktemp); slaves=()
+for s in {1..8}; do slaves+=(--slave "/usr/share/man/man$s/$alt.$s" "$alt.$s" "$page"); done
+out=$(sudo -n update-alternatives --install "/usr/local/bin/$alt" "$alt" /bin/true 1 "${slaves[@]}" 2>&1) && out=ok
+check man-alternatives ok "$out"
+sudo -n update-alternatives --quiet --remove "$alt" /bin/true; rm -f "$page"
 
 if [[ $BOOT == first ]]; then
   # A normal server can update its package index (sources, keyring, DNS, HTTP all work).
