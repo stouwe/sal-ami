@@ -2,7 +2,7 @@
 
 sal-ami builds minimal-size AMIs for popular OS images, starting with Ubuntu.
 
-1. **Smallest image that is still a normal server.** Target is a 1 GiB volume (the EBS minimum). Keep a few hundred MB free on the root partition so `apt upgrade` works on a running instance. Never bake in spare space: users grow the volume at launch and cloud-init expands the root partition on first boot.
+1. **Smallest image that is still a normal server.** Target is a 1 GiB volume (the EBS minimum). `apt-get update && apt-get dist-upgrade` must keep working on it, kernel after kernel, for a user who never runs `clean` or `autoremove`. The upgrade test proves it on amd64 in QEMU, with 512 MiB of memory, for two upgrades in a row on each build, and `tests/check-image.sh` fails an image without the measured room for it. For arm64 that room is an estimate. It holds for the image as shipped: what users install on 1 GiB comes out of a margin of tens of MiB on resolute ([upgrade-test.md](upgrade-test.md)). Never bake in spare space: users grow the volume at launch and cloud-init expands the root partition on first boot.
 
 2. **Size is measured, budgeted and enforced.** Every build emits a manifest (package list, installed sizes, used bytes). CI fails on size regressions. Every size reduction is justified in a comment (e.g. why a kernel module subtree or package is excluded).
 
