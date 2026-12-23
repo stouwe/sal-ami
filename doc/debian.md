@@ -29,7 +29,7 @@ There is no kernel module exclude list as on Ubuntu: all modules of the cloud ke
 The reasons per package are comments in [config.sh](../distros/debian/config.sh). Everything in `lib/` is shared,
 so boot setup, SSH and time sync defaults are the same.
 
-- **Kernel**: `linux-image-cloud-*`. ENA is a module; NVMe, virtio-pci and ext4 are built in, on both
+- **Kernel**: `linux-image-cloud-*`. NVMe, virtio-pci and ext4 are built in; ENA and virtio-blk are modules, on both
   architectures. It is built without some drivers the Ubuntu kernel has:
   - `efa` (and IPoIB, iSER): **no Elastic Fabric Adapter RDMA**. This matters for HPC and multi-node ML; install AWS's EFA
     driver or `linux-image-amd64`/`linux-image-arm64` there. Normal networking on EFA-capable instances uses ENA.
@@ -56,7 +56,7 @@ Compared with the package manifest of `debian-13-ec2-amd64` version 20261217-269
 Both use the cloud kernel, cloud-init, netplan, systemd-networkd and the user `admin`. The official image also has:
 
 - `unattended-upgrades`: **this image does not install security updates by itself**, like our Ubuntu images;
-- the signed shim and GRUB (UEFI Secure Boot) and BIOS GRUB (Xen instance types): ours is UEFI without Secure Boot;
+- the signed shim and GRUB (UEFI Secure Boot) and BIOS GRUB (Xen and x86 `.metal` types): ours is UEFI only, without Secure Boot;
 - `apparmor`, `polkitd` and `libpam-systemd`: without the last, SSH logins get no logind session, so
   `systemctl --user` and rootless containers need it installed;
 - `awscli`, `amazon-ec2-utils` (`/dev/xvd*` and `/dev/sd*` names for NVMe volumes), editors (`vim`, `nano`),
