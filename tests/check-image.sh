@@ -80,6 +80,8 @@ none tmp "files in /tmp or /var/tmp" tmp var/tmp -mindepth 1
 none apt-cache "apt cache files" var/cache/apt -type f
 none apt-lists "apt lists" var/lib/apt/lists -type f ! -name lock
 none policy-rc "policy-rc.d" usr/sbin -name policy-rc.d
+none tmpfiles-mask "build-time tmpfiles.d mask" etc/tmpfiles.d -name static-nodes-permissions.conf
+none resolv-conf-backup "resolv.conf of the build host" etc -maxdepth 1 -name '.resolv.conf*'
 # Nothing from the build host: /etc/hostname is neutral and neither file names this machine.
 check hostname-file localhost "$(cat "$MNT/etc/hostname" 2>/dev/null)"
 bh=$(hostname -s 2>/dev/null || true)

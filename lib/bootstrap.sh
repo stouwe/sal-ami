@@ -32,6 +32,9 @@ EOT
 
   # Don't let packages start services inside the chroot.
   printf '#!/bin/sh\nexit 101\n' > "$MNT/usr/sbin/policy-rc.d"; chmod +x "$MNT/usr/sbin/policy-rc.d"
+  # udev's postinst sets the group of /dev/kvm and others to the image's gids, and /dev is the build
+  # host's: that can lock the host's own users out of KVM. Masked until finalize_cleanup.
+  mkdir -p "$MNT/etc/tmpfiles.d"; ln -s /dev/null "$MNT/etc/tmpfiles.d/static-nodes-permissions.conf"
 }
 
 # Bind/tmpfs mounts the chroot needs. build.sh's cleanup trap unmounts them (umount -R).
