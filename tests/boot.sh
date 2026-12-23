@@ -17,8 +17,9 @@
 #        OUT_DIR (build directory, default out/<distro>-<release>-<arch>),
 #        MEM (MiB, default 1024), SMP (vCPUs, default up to 4),
 #        UPGRADE=1 (default DISK_SIZE is then 1G and MEM 512), UPGRADE_VIA (snapshots to upgrade to, in
-#        order, before the live mirror), UPGRADE_REBOOT=last (no reboot between upgrades), UPGRADE_MIN_FREE_MIB (fail when free space drops
-#        below this during the upgrade, default 50), UPGRADE_SUMMARY (append a Markdown result table here)
+#        order, before the live mirror), UPGRADE_REBOOT=last (no reboot between upgrades), UPGRADE_MIN_FREE_MIB
+#        (fail when free space drops below this during an upgrade, default 50), UPGRADE_SUMMARY (append a
+#        Markdown result table here)
 set -euo pipefail
 
 DISTRO=${1:?usage: $0 <distro> <release> <arch>}; RELEASE=${2:?}; ARCH=${3:?}
@@ -224,7 +225,8 @@ else
     [[ $to == live || "${UPGRADE_REBOOT:-each}" != last ]] || continue
     reboot_and_check
     # content_checks reads these; /run, so gone at the next boot.
-    tar -C "$ROOT_DIR" -c tests/module-deps.sh "distros/$DISTRO" | gssh 60 "sudo -n mkdir -p /run/sal-ami-repo && sudo -n tar -C /run/sal-ami-repo -x"
+    tar -C "$ROOT_DIR" -c tests/module-deps.sh "distros/$DISTRO" \
+      | gssh 60 "sudo -n mkdir -p /run/sal-ami-repo && sudo -n tar -C /run/sal-ami-repo -x"
     guest_upgrade verify /run/sal-ami-repo "$DISTRO" "${TEST_NO_MODULES:-}"
   done
   guest_upgrade autoremove
