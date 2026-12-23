@@ -2,14 +2,29 @@
 """Minimal EC2 IMDSv2 shim for testing cloud-init's Ec2 datasource.
 
 Usage: imds.py <port-file> <user-data-file> <pubkey-file> <request-log> <arch> <mac>
+       imds.py --connect <port>   pipes stdin and stdout to that port, for one guest connection
 Binds 127.0.0.1 on a free port (written to <port-file>). Token-gated like
 IMDSv2 with http_tokens=required: any non-token request without a valid
 X-aws-ec2-metadata-token gets 401. Each request is logged as
 "<METHOD> <path> <status>" so the test can assert no client fell back to IMDSv1.
 <mac> must match the guest NIC so cloud-init's network config applies to it.
 """
-import json, sys
+import json, os, select, socket, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+def connect(port):
+    with socket.create_connection(("127.0.0.1", port)) as c:
+        to = {0: c.fileno(), c.fileno(): 1}
+        while True:
+            for fd in select.select(list(to), [], [])[0]:
+                data = os.read(fd, 65536)
+                if not data:   # either side closed: done
+                    return
+                while data:
+                    data = data[os.write(to[fd], data):]
+
+if sys.argv[1] == "--connect":
+    sys.exit(connect(int(sys.argv[2])))
 
 port_file, ud_file, key_file, log_file, arch, mac = sys.argv[1:7]
 USER_DATA = open(ud_file).read()

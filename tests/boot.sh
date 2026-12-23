@@ -123,7 +123,9 @@ qemu-img create -q -f qcow2 -F raw -b "$IMG" "$WORK/disk.qcow2" "$DISK_SIZE"
 # shellcheck disable=SC2017  # whole MiB first, then 90%
 MIN_ROOT_MIB=$(( $(qemu-img info --output=json "$WORK/disk.qcow2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["virtual-size"])') / 1048576 * 9 / 10 ))
 
-# EC2 IMDSv2 shim: guest reaches 169.254.169.254:80 via slirp guestfwd -> local python server.
+# EC2 IMDSv2 shim: guest reaches 169.254.169.254:80 via slirp guestfwd -> local python server. With -cmd, a
+# process per connection: with a plain "tcp:" target QEMU never closes one, about 45 per boot, and a later boot
+# that picks the same source port gets no answer. cloud-init then waits over two minutes.
 ssh-keygen -q -t ed25519 -N '' -f "$WORK/key" -C smoke
 # Amazon Time Sync (169.254.169.123) doesn't exist here, and slirp can't forward UDP to the host, so
 # the guest replaces it with ntp.ubuntu.com (the host needs outbound UDP 123). The EC2 smoke test
@@ -163,7 +165,7 @@ esac
   -drive if=pflash,format=raw,file="$WORK/vars.fd" \
   -drive if=none,id=root,format=qcow2,file="$WORK/disk.qcow2" "${DISK_DEV[@]}" \
   -smbios "type=1,manufacturer=Amazon EC2,product=t3.micro,uuid=ec2e1916-9099-7caf-fd21-012345abcdef,serial=ec2e1916-9099-7caf-fd21-012345abcdef" \
-  -netdev "user,id=n0,net=169.254.169.0/24,guestfwd=tcp:169.254.169.254:80-tcp:127.0.0.1:$IMDS_PORT,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
+  -netdev "user,id=n0,net=169.254.169.0/24,guestfwd=tcp:169.254.169.254:80-cmd:python3 '${ROOT_DIR//,/,,}/tests/imds.py' --connect $IMDS_PORT,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
   -device virtio-net-pci,netdev=n0,mac=$MAC,romfile= &
 QPID=$!
 
