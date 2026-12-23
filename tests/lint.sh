@@ -21,7 +21,10 @@ echo "Python"
 cache=$(mktemp -d); trap 'rm -rf "$cache"' EXIT
 git ls-files -z --cached --others --exclude-standard '*.py' | PYTHONPYCACHEPREFIX="$cache" xargs -0 python3 -m py_compile
 
-echo "Size diff tests"
+echo "Script tests"
 tests/size-diff-test.sh
+tests/upstream-leg-test.sh
+tests/publish-test.sh
+tests/ec2-smoke-skip-test.sh
 
 echo "LINT PASSED"
