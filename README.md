@@ -85,6 +85,7 @@ arm64 hosts, reproducible builds and what is tested: [doc/building.md](doc/build
 
 - [Benchmarks](doc/benchmarks.md): all measurements, the method and its limits ([raw data](bench/README.md))
 - [ubuntu-nano](doc/nano.md): how it differs from the standard image
+- [Metrics](doc/metrics.md): size and boot time of every image built from `main`, [charted over time](https://stouwe.github.io/sal-ami/)
 - [Image size](doc/size.md): what the Ubuntu images leave out, what that affects, and how to get it back
 - [Debian](doc/debian.md): how the Debian images differ from the Ubuntu ones and from Debian's own
 - [Building and testing locally](doc/building.md)

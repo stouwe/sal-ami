@@ -1,0 +1,73 @@
+# Metrics: size and boot time over time
+
+Every image that `main` builds and that passes its EC2 smoke test leaves one line in `data/metrics.jsonl` on the
+`gh-pages` branch. GitHub Pages serves that branch as a page with charts.
+
+## What is recorded
+
+One JSON object per line, one line per AMI:
+
+| Field | Meaning | From |
+|---|---|---|
+| `time` | when the image was built (UTC) | `manifest.json` |
+| `commit`, `run` | source commit, GitHub Actions run id | the run |
+| `distro`, `release`, `arch` | the image, as in `images.json` | `images.json` |
+| `image_id` | the AMI id; also what keeps a re-run from recording an image twice | `ami.json` |
+| `used_bytes`, `packages` | used space on the root filesystem, number of packages | `manifest.json` |
+| `snapshot_bytes` | size of the blocks stored in the EBS snapshot; null if the lookup failed | `ami.json` |
+| `instance_type`, `market` | what the smoke test ran on: `spot` or `on-demand` | `smoke-test.json` |
+| `boot.ssh_s` | seconds from the launch to the first SSH login | `smoke-test.json` |
+| `boot.kernel_s`, `boot.userspace_s` | systemd's boot times (kernel includes the initrd) | `smoke-test.json` |
+| `reboot.*` | the same for the reboot; `ssh_s` counts from the reboot command | `smoke-test.json` |
+
+Times that were not measured are null. Not recorded: account, subnet, instance ids, or anything else about the AWS setup.
+
+**Boot times are noisy.** It is one boot per image, on the Spot type that is cheapest at that moment, and the smoke test
+only tries to log in about every 5 seconds. Burstable types can also run out of CPU credits. Compare points of the
+same instance type, and look at the trend. For a real comparison, use a benchmark with several launches.
+
+The records of 2026-12-11 to 2026-12-23 were made afterwards from artifacts and logs of old runs. `kernel_s` and
+`userspace_s` start on 2026-12-23.
+
+## How it works
+
+The `metrics` job in `build.yml` runs after the smoke tests of all images, on `main` only (push, manual, weekly):
+
+1. `metrics/record.sh` reads the artifacts of the publish and smoke-test jobs. It checks each field's type, range or
+   pattern and drops everything else. An image that failed is left out; so is one with unexpected content, with a warning.
+2. `metrics/update.sh` adds the new lines, copies `site/index.html` and commits to `gh-pages`. If another run pushed
+   first, it starts again from the new tip. It never force-pushes.
+
+It is the only job with `contents: write`, and it has no AWS credentials.
+
+If `bench/results/` has benchmark sessions (JSON), the page also compares with the official images. It shows the
+newest session that includes official images and has at least 3 launches per image, reduced to `data/bench.json`.
+
+## The page
+
+`site/index.html` on `main` is the source: one file, no build step, no dependencies. Every run of the job for `main`'s newest commit publishes
+the current one. To try it, put data next to it and serve the directory:
+
+    git fetch origin gh-pages
+    mkdir -p out/site/data && cp site/index.html out/site/
+    git show origin/gh-pages:data/metrics.jsonl > out/site/data/metrics.jsonl
+    python3 -m http.server --directory out/site
+
+## Adding a metric
+
+1. Put the value in `manifest.json`, `ami.json` or `smoke-test.json`.
+2. Add it, with a check, to `metrics/record.sh`, and to the expected record in `tests/metrics-test.sh`.
+3. Add it to `SIZE` or `SPEED` (a chart) or `COLUMNS` (the tables) in `site/index.html`. Older records don't have
+   it, so the page must accept a missing value.
+
+## Enabling it in a fork
+
+Without a `gh-pages` branch the job does nothing, and without the EC2 smoke test's setup it is skipped. To enable it,
+create an empty branch and turn on Pages:
+
+    commit=$(git commit-tree -m "Start of the metrics history" "$(git hash-object -t tree -w /dev/null)")
+    git push origin "$commit:refs/heads/gh-pages"
+    gh api -X POST 'repos/{owner}/{repo}/pages' -f 'source[branch]=gh-pages' -f 'source[path]=/'
+
+The page then appears after the next run on `main`. A fork that copied all branches also has the original's data:
+delete its `gh-pages` first.

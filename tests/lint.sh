@@ -40,5 +40,6 @@ tests/publish-test.sh
 tests/ec2-smoke-skip-test.sh
 tests/ec2-smoke-launch-test.sh
 tests/boot-links-test.sh
+tests/metrics-test.sh
 
 echo "LINT PASSED"

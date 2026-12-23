@@ -61,7 +61,7 @@ was no kernel output on `ttyS0`.
 
 `tests/lint.sh` runs CI's `lint` job: shellcheck on every `*.sh` (settings in `.shellcheckrc`), actionlint on
 the workflow (a pinned container image), syntax checks of `publish/iam/*.json` and every `*.py`, the
-`images.json` check, whether the benchmark docs match [bench/results](../bench/README.md), and the script tests (size diff, upstream leg, publish retries, smoke-test skip and launch, nano's boot links). It needs
+`images.json` check, whether the benchmark docs match [bench/results](../bench/README.md), and the script tests (size diff, upstream leg, publish retries, smoke-test skip and launch, nano's boot links, metrics). It needs
 `jq`, `python3` and `docker` (shellcheck runs from a pinned container image too). The job also runs `tests/sal-init-test.sh`.
 
 ## Layout
