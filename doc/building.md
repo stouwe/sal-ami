@@ -2,8 +2,10 @@
 
 [images.json](../images.json) lists the images CI builds: one distro, release and arch per entry.
 
-Host needs, as packages on Ubuntu or Debian: `debootstrap ubuntu-keyring debian-archive-keyring qemu-system-x86
-qemu-utils ovmf gdisk parted dosfstools e2fsprogs python3 openssh-client kmod initramfs-tools-core`, and sudo.
+Host needs, as packages on Ubuntu or Debian: `debootstrap ubuntu-keyring debian-archive-keyring distro-info-data
+qemu-system-x86 qemu-utils ovmf gdisk parted dosfstools e2fsprogs uuid-runtime zstd python3 openssh-client kmod
+initramfs-tools-core`, and sudo. An up-to-date `distro-info-data` tells an older host's debootstrap about new releases
+(26.04 on a 24.04 host). With `git`, the manifest records the source commit.
 arm64 images are built on an arm64 host, with `qemu-system-arm qemu-efi-aarch64` instead of `qemu-system-x86 ovmf`.
 Each keyring is needed only for that distro's images; without it, the build refuses to start.
 Read/write access to `/dev/kvm` makes the boot test fast; without it QEMU falls back to TCG.

@@ -5,9 +5,9 @@ these stages. Each one needs only its own privileges (principle 4 in [project_pr
 
 | Stage | Runs on | AWS role variable | Result |
 |---|---|---|---|
-| Build and boot test ([building.md](building.md)) | pushes to `main`, PRs, manual and weekly runs | none | raw image and manifest |
-| [Publish](#publish-ci) | the same, except PRs from forks | `PUBLISH_ROLE_ARN` | private candidate AMI |
-| [EC2 smoke test](#ec2-smoke-test-ci) | the same | `SMOKE_TEST_ROLE_ARN` | AMI tagged `passed`, or deleted |
+| Build and boot test ([building.md](building.md)) | pushes to `main`, PRs, the weekly run, manual runs on any branch | none | raw image and manifest |
+| [Publish](#publish-ci) | the same on `main`, and PRs from branches in this repository | `PUBLISH_ROLE_ARN` | private candidate AMI |
+| [EC2 smoke test](#ec2-smoke-test-ci) | wherever an image was published | `SMOKE_TEST_ROLE_ARN` | AMI tagged `passed`, or deleted |
 | [Promotion](#promotion-ci) | `main` only | `PROMOTE_ROLE_ARN` | `/sal-ami/<distro>/<release>/<arch>/latest` |
 | [Retention](#scheduled-rebuilds-and-retention-ci) | weekly and manual runs on `main` | `RETENTION_ROLE_ARN`, `RETIRE_ROLE_ARN` | old AMIs and snapshots removed |
 
