@@ -117,7 +117,7 @@ and Graviton without emulation.
   `c8gb.medium`/`c8gn.medium`, under $0.01/hour). The cheapest offer that launches wins; if none of the first
   five does, it tries the same ones On-Demand. `INSTANCE_TYPES` overrides the choice; burstable types then
   run with unlimited CPU credits.
-- **Slow runs.** With standard credits a T3 or T4g instance starts without any, and AWS throttles some of them. A
+- **Slow runs.** A burstable instance (`INSTANCE_TYPES=t3.nano`) without CPU credits is throttled, and a
   boot or an SSH login can then take minutes instead of seconds ([why](benchmarks.md#cpu-credits)), which
   says nothing about the image. A login can even take longer than the time the test allows the reboot command, so
   the command may never arrive. So while the instance still answers from its first boot, the test repeats the

@@ -187,9 +187,10 @@ Launches that failed:
 ### CPU credits
 
 With `unlimited` credits no boot had more than 0.9 s of CPU steal. AWS gives T3 and T4g instances `unlimited` credits by
-default. The EC2 smoke test uses `standard` credits, with which they
+default. With `standard` credits they
 [start without any](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-standard-mode-concepts.html):
-some boots are then throttled and take much longer. That says nothing about the image.
+some boots are then throttled and take much longer, which says nothing about the image. That is why the EC2
+smoke test avoids burstable types.
 
 ### What the numbers don't show
 
