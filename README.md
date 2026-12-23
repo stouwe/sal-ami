@@ -115,6 +115,11 @@ So `tests/check-image.sh` proves per image that nothing in use is in an all-zero
 ([tests/check-sparse.py](tests/check-sparse.py)); without that proof in `manifest.json`, or with
 `FULL_UPLOAD=1`, every block is uploaded. `ami.json` records the snapshot's stored size.
 
+It is also tested by execution: `check-image.sh` runs `e2fsck` and `fsck.vfat` on a copy of the image with
+random data in those blocks, and for a proven image `tests/boot.sh` boots such a copy instead of the plain
+one (the EC2 smoke test still boots what was uploaded). Both print the seed; `SCRAMBLE_SEED=<n>`
+reproduces a failure.
+
 Locally, with AWS credentials and `coldsnap` on the PATH, after `build.sh`:
 
     AWS_REGION=eu-north-1 publish/publish.sh ubuntu noble amd64   # -> out/ubuntu-noble-amd64/ami.json

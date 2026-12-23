@@ -13,7 +13,8 @@ disk_create() {
   ROOT_UUID=$(uuidgen)
   mkfs.vfat -F16 -n ESP "${LOOP}p1" >/dev/null
   # The published snapshot omits all-zero blocks, which read as random data if the volume is
-  # encrypted (publish/publish.sh; tests/check-sparse.py proves none is in use). So don't mark the inode tables as zeroed (nodiscard,
+  # encrypted (publish/publish.sh; tests/check-sparse.py proves none is in use). So don't mark the
+  # inode tables as zeroed (nodiscard,
   # lazy_itable_init, and noinit_itable below): the first boot then zeroes the unused ones itself.
   mkfs.ext4 -q -m 1 -E nodiscard,lazy_itable_init=1 -L root -U "$ROOT_UUID" "${LOOP}p2"
   EFI_UUID=$(blkid -s UUID -o value "${LOOP}p1")

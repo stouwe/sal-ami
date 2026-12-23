@@ -7,10 +7,15 @@ of the exemptions below. Run by tests/check-image.sh.
 
 Usage: check-sparse.py <image.raw> <root filesystem device> [manifest.json]
 With a manifest that passes, records "sparse_proof": <image sha256> in it, which publish.sh requires.
+
+Usage: check-sparse.py --scramble <image.raw> <copy.raw> [seed]
+Writes a copy with random data in every block the upload omits: what an encrypted volume reads there.
+tests/check-image.sh runs fsck on such a copy and tests/boot.sh boots one.
 """
 import bisect
 import hashlib
 import json
+import random
 import re
 import struct
 import subprocess
@@ -40,6 +45,18 @@ def scan(image):
                 zero.append(size // BLOCK)
             size += len(data)
     return zero, sha.hexdigest(), size
+
+
+def scramble(image, copy, seed=None):
+    seed = random.SystemRandom().randrange(2**32) if seed is None else int(seed)
+    rng, count = random.Random(seed), 0
+    with open(image, "rb") as src, open(copy, "wb") as dst:
+        while data := src.read(BLOCK):
+            if data.count(0) == len(data):
+                data, count = rng.randbytes(len(data)), count + 1
+            dst.write(data)
+    print(f"random data in {count} omitted blocks of {copy} (reproduce with SCRAMBLE_SEED={seed})")
+    return 0
 
 
 def read(f, offset, length):
@@ -256,5 +273,7 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "--scramble":
+        sys.exit(scramble(*sys.argv[2:]))
     ROOT_DEV = sys.argv[2]
     sys.exit(main())

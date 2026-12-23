@@ -2,11 +2,11 @@
 # Static checks on a built image, no boot: boot config, build leftovers, kernel modules, size budget.
 # The image is attached read-only. Every check runs; exits non-zero if any failed.
 # Usage: tests/check-image.sh <distro> <release> <arch>
-# Env:   MAX_USED_MIB (root fs used, default from distros/<distro>/size-budgets), MIN_FREE_MIB (root fs free, default 300)
+# Env:   SCRAMBLE_SEED (random data of the scrambled copy, default random), MAX_USED_MIB (root fs used, default from distros/<distro>/size-budgets), MIN_FREE_MIB (root fs free, default 300)
 set -euo pipefail
 
 DISTRO=${1:?usage: $0 <distro> <release> <arch>}; RELEASE=${2:?}; ARCH=${3:?}
-[[ $EUID -eq 0 ]] || exec sudo MAX_USED_MIB="${MAX_USED_MIB:-}" MIN_FREE_MIB="${MIN_FREE_MIB:-}" "$0" "$@"
+[[ $EUID -eq 0 ]] || exec sudo SCRAMBLE_SEED="${SCRAMBLE_SEED:-}" MAX_USED_MIB="${MAX_USED_MIB:-}" MIN_FREE_MIB="${MIN_FREE_MIB:-}" "$0" "$@"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMG="$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH/image.raw"
 MAX_USED_MIB=${MAX_USED_MIB:-}            # empty: the image's line in $BUDGETS
@@ -15,14 +15,16 @@ MIN_FREE_MIB=${MIN_FREE_MIB:-300}
 [[ -f "$IMG" ]] || { echo "missing $IMG; run build.sh first" >&2; exit 1; }
 case "$ARCH" in amd64) EFI_BIN=BOOTX64.EFI ;; arm64) EFI_BIN=BOOTAA64.EFI ;; *) exit 1 ;; esac
 
-MNT=$(mktemp -d); TMP=$(mktemp -d); LOOP=
+MNT=$(mktemp -d); TMP=$(mktemp -d); LOOP=; SLOOP=
+SCRAMBLED=${IMG%/*}/scrambled-check.raw   # 1 GiB: next to the image, not on /tmp
 # shellcheck disable=SC2317  # invoked by the EXIT trap
 cleanup() {
   set +e
   mountpoint -q "$MNT/boot/efi" && umount "$MNT/boot/efi"
   mountpoint -q "$MNT" && umount "$MNT"
   [[ -n "$LOOP" ]] && losetup -d "$LOOP"
-  rmdir "$MNT"; rm -rf "$TMP"
+  [[ -n "$SLOOP" ]] && losetup -d "$SLOOP"
+  rmdir "$MNT"; rm -rf "$TMP" "$SCRAMBLED"
 }
 trap cleanup EXIT
 LOOP=$(losetup --find --show --read-only --partscan "$IMG")
@@ -73,6 +75,15 @@ if proof=$(python3 -I "$ROOT_DIR/tests/check-sparse.py" "$IMG" "${LOOP}p2" "${IM
 else
   bad sparse-upload "blocks the upload would omit are in use"; echo "$proof"
 fi
+# The same by execution: check the filesystems of a copy with random data in the omitted blocks.
+python3 -I "$ROOT_DIR/tests/check-sparse.py" --scramble "$IMG" "$SCRAMBLED" ${SCRAMBLE_SEED:+"$SCRAMBLE_SEED"}
+SLOOP=$(losetup --find --show --read-only --partscan "$SCRAMBLED")
+udevadm settle
+for c in "scrambled-ext4 e2fsck -fn ${SLOOP}p2" "scrambled-esp fsck.vfat -n ${SLOOP}p1"; do
+  read -r name cmd <<<"$c"
+  # shellcheck disable=SC2086  # the command and its arguments
+  if out=$($cmd 2>&1); then ok "$name" clean; else bad "$name" "$cmd failed"; echo "$out" | head -30; fi
+done
 
 # --- security defaults and build leftovers ----------------------------------
 none ssh-host-keys "SSH host keys" etc/ssh -name 'ssh_host_*'
