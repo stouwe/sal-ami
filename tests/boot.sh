@@ -25,6 +25,8 @@
 #        order, before the live mirror), UPGRADE_REBOOT=last (no reboot between upgrades), UPGRADE_MIN_FREE_MIB
 #        (fail when free space drops below this during an upgrade, default 50), UPGRADE_SUMMARY (append a
 #        Markdown result table here)
+# Exit:  0 passed, 1 failed, 2 the test could not run (principle 8): a mirror that can't be reached, or a guest
+#        that shut down for a reboot and then nothing started, not even the boot loader, or no disk space on the host
 set -euo pipefail
 
 DISTRO=${1:?usage: $0 <distro> <release> <arch>}; RELEASE=${2:?}; ARCH=${3:?}
@@ -75,6 +77,7 @@ echo "boot.sh: ${ACCEL[*]} -smp $SMP"
 
 SCRAMBLE=${SCRAMBLE:-$(jq -r 'if .sparse_proof then 1 else 0 end' "${IMG%/*}/manifest.json" 2>/dev/null || echo 0)}
 SCRAMBLED=${IMG%/*}/scrambled-boot-$$.raw   # 1 GiB: next to the image, not on /tmp
+OVERLAY=${IMG%/*}/boot-$$.qcow2             # an upgrade writes up to 1 GiB
 
 WORK=$(mktemp -d); QPID=; IPID=
 cleanup() {
@@ -84,12 +87,13 @@ cleanup() {
   if [[ -n "${KEEP_LOG:-}" ]]; then cat "$WORK"/firmware.log "$WORK"/serial.log > "$KEEP_LOG" 2>/dev/null; fi
   if [[ -n "$QPID" ]]; then kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null; fi
   if [[ -n "$IPID" ]]; then kill "$IPID" 2>/dev/null; fi
-  rm -rf "$WORK" "$SCRAMBLED"
+  rm -rf "$WORK" "$SCRAMBLED" "$OVERLAY"
 }
 trap cleanup EXIT
 # upgrade_summary <exit status>: the RESULT lines, one line per upgrade, and as a table in $UPGRADE_SUMMARY.
 upgrade_summary() {
-  local result; result=$([[ $1 -eq 0 ]] && echo passed || echo FAILED)
+  local result=FAILED
+  case $1 in 0) result=passed ;; 2) result='COULD NOT RUN' ;; esac
   python3 - "$OUT/manifest.json" "$WORK/upgrade.log" "$DISTRO $RELEASE $ARCH" "$result" "${UPGRADE_SUMMARY:-}" "${#UPGRADE_TO[@]}" <<'EOPY'
 import collections, json, os, sys
 manifest, log, image, result, summary, planned = sys.argv[1:]
@@ -130,10 +134,23 @@ if summary:
 EOPY
 }
 fail() {
+  local d
+  # Without space for the disk overlay or the serial log, the guest gets I/O errors or seems to hang.
+  for d in "$WORK" "${OVERLAY%/*}"; do
+    head -c 1048576 /dev/zero 2>/dev/null > "$d/probe-$$" || { rm -f "$d/probe-$$"; cannot_run "no space left in $d on the host (seen as: $*)"; }
+    rm -f "$d/probe-$$"
+  done
   echo "BOOT TEST FAILED: $*" >&2
   [[ -s "$WORK/serial.log" ]] || { echo "--- firmware log tail ---" >&2; tail -n 30 "$WORK/firmware.log" >&2 2>/dev/null; }
   echo "--- serial log tail ---" >&2; tail -n 60 "$WORK/serial.log" >&2 2>/dev/null || true
   exit 1
+}
+
+# cannot_run <reason>: the test says nothing about the image
+cannot_run() {
+  echo "BOOT TEST COULD NOT RUN: $*" >&2
+  echo "--- serial log tail ---" >&2; tail -n 10 "$WORK/serial.log" >&2 2>/dev/null || true
+  exit 2
 }
 
 cp "$FW_VARS" "$WORK/vars.fd"
@@ -143,11 +160,11 @@ if [[ $SCRAMBLE == 1 ]]; then
 else
   echo "booting the image as built, not scrambled (SCRAMBLE=0, or no sparse proof: no blocks are omitted)"
 fi
-qemu-img create -q -f qcow2 -F raw -b "$IMG" "$WORK/disk.qcow2" "$DISK_SIZE"
+qemu-img create -q -f qcow2 -F raw -b "$IMG" "$OVERLAY" "$DISK_SIZE"
 # Root must end up >90% of the overlay: with one larger than the image, proves growpart + resize2fs ran.
 # At the image's own size there is nothing to grow; the guest checks that the filesystem fills its partition.
 # shellcheck disable=SC2017  # whole MiB first, then 90%
-MIN_ROOT_MIB=$(( $(qemu-img info --output=json "$WORK/disk.qcow2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["virtual-size"])') / 1048576 * 9 / 10 ))
+MIN_ROOT_MIB=$(( $(qemu-img info --output=json "$OVERLAY" | python3 -c 'import json,sys; print(json.load(sys.stdin)["virtual-size"])') / 1048576 * 9 / 10 ))
 
 # EC2 IMDSv2 shim: guest reaches 169.254.169.254:80 via slirp (QEMU's user networking) -> local python server.
 # With guestfwd's "cmd:" form: a process per connection, which ends when the server closes, after each response.
@@ -191,7 +208,7 @@ esac
 "${QEMU[@]}" "${ACCEL[@]}" -m "$MEM" -smp "$SMP" -nographic "${SERIAL[@]}" -monitor none \
   -drive if=pflash,format=raw,readonly=on,file="$FW_CODE" \
   -drive if=pflash,format=raw,file="$WORK/vars.fd" \
-  -drive if=none,id=root,format=qcow2,file="$WORK/disk.qcow2" "${DISK_DEV[@]}" \
+  -drive if=none,id=root,format=qcow2,file="$OVERLAY" "${DISK_DEV[@]}" \
   -smbios "type=1,manufacturer=Amazon EC2,product=t3.micro,uuid=ec2e1916-9099-7caf-fd21-012345abcdef,serial=ec2e1916-9099-7caf-fd21-012345abcdef" \
   -netdev "user,id=n0,net=169.254.169.0/24,guestfwd=tcp:169.254.169.254:80-cmd:python3 '${ROOT_DIR//,/,,}/tests/imds.py' --connect $IMDS_PORT,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
   -device virtio-net-pci,netdev=n0,mac=$MAC,romfile= &
@@ -217,7 +234,7 @@ wait_boot() {
     sleep 2
   done
   if [[ -n $1 && $(grep -a . "$WORK/serial.log" | tail -n 1) == *"reboot: "* ]]; then
-    fail "the guest shut down for a reboot, but nothing started after it within ${TIMEOUT}s: the kernel and the image's boot loader print to the serial log and didn't. Look at the host and QEMU, not the image (doc/upgrade-test.md, Limits)"
+    cannot_run "the guest shut down for a reboot, but nothing started after it within ${TIMEOUT}s: the kernel and the image's boot loader print to the serial log and didn't. Look at the host and QEMU, not the image (doc/upgrade-test.md, Limits)"
   fi
   fail "no SSH login within ${TIMEOUT}s (last error: $(tail -1 "$WORK/ssh.err"))"
 }
@@ -230,8 +247,14 @@ guest_checks() {  # guest_checks <first|second>
 }
 
 guest_upgrade() {  # guest_upgrade <step> <args...>
+  local rc=0
   cat "$ROOT_DIR/tests/content-checks.sh" "$ROOT_DIR/tests/guest-upgrade.sh" \
-    | gssh 1800 "sudo -n bash -s -- $(printf '%q ' "$@")" | tee -a "$WORK/upgrade.log" || fail "upgrade step '$1' failed"
+    | gssh 1800 "sudo -n bash -s -- $(printf '%q ' "$@")" | tee -a "$WORK/upgrade.log" || rc=${PIPESTATUS[1]}
+  case $rc in
+    0) ;;
+    2) cannot_run "upgrade step '$1': $(grep '^COULD NOT RUN: ' "$WORK/upgrade.log" | tail -n 1)" ;;
+    *) fail "upgrade step '$1' failed (exit $rc)" ;;
+  esac
 }
 
 # check_upgrade_budget: compare what the upgrades took at their peak with the "upgrade" column of size-budgets, on

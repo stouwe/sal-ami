@@ -25,12 +25,17 @@ space() {
   echo "INFO space, $1: $(free_mib) MiB free;${out%,}"
 }
 
-# apt <args...>: run apt-get with its default options, show the output, fail on anything that went wrong.
+# apt <args...>: run apt-get with its default options, show the output, fail on anything that went wrong. A mirror
+# that can't be reached ends the test with exit status 2: it says nothing about the image.
 # stdin is this script, so apt must not read it.
 apt() {
   local rc problems name=$1; [[ $1 != -y ]] || name=$2
   echo "\$ apt-get $*"
   apt-get "$@" </dev/null 2>&1 | tee "$TMP/apt.log" | tr '\r' '\n' | grep -vE '^(\(Reading database.*)?$' | sed 's/^/  /'; rc=${PIPESTATUS[0]}
+  if grep -qE '^[EW]: (Failed to fetch|Unable to fetch some|Some index files failed)' "$TMP/apt.log" \
+    && ! grep -q 'No space left' "$TMP/apt.log"; then
+    echo "COULD NOT RUN: apt-get $name could not download everything"; exit 2
+  fi
   # Hook failures (initramfs, depmod, grub) don't always reach apt's exit status.
   problems=$(grep -E '^E: |^dpkg: error|No space left|FATAL|update-initramfs: failed|grub-install: error|/usr/sbin/grub-(mkconfig|probe): error' "$TMP/apt.log")
   [[ $rc -eq 0 && -z "$problems" ]] && ok "apt-$name" "no errors" || bad "apt-$name" "rc=$rc $problems"
@@ -62,15 +67,23 @@ downloads() { find /var/cache/apt/archives -type f -name '*.deb' | wc -l; }
 case "$STEP" in
 flood)
   # An instance that has run for weeks: the journal is as large as it gets. Random, so it doesn't compress, and more
-  # than the 10% of the volume (97 MiB) that journald allows itself. Before the first apt-get update, because the
-  # limit depends on the free space.
-  systemd-run -q --wait -p LogRateLimitIntervalSec=0 bash -c 'head -c 110M /dev/urandom | base64 -w 2000' \
-    && ok flood "wrote 110 MiB to the journal" || bad flood "could not write to the journal"
-  journalctl --sync
+  # than the 10% of the volume (97 MiB) that journald allows itself by default. Without its rate limit, which
+  # drops most of a flood: the setting for a unit (LogRateLimitIntervalSec=0) does not turn that off.
+  # Before the first apt-get update, because the limit depends on the free space.
+  conf=/run/systemd/journald.conf.d/sal-upgrade-test.conf
+  mkdir -p "${conf%/*}"; printf '[Journal]\nRateLimitIntervalSec=0\n' > "$conf"
+  systemctl restart systemd-journald
+  seqnum() { journalctl --sync; journalctl -q -n 1 -o json --no-pager | python3 -c 'import json, sys; print(json.load(sys.stdin)["__SEQNUM"])'; }
+  from=$(seqnum)
+  # 76897 lines of 2000 bytes
+  systemd-run -q --wait bash -c 'head -c 110M /dev/urandom | base64 -w 2000'
+  n=$(( $(seqnum) - from ))
+  [[ $n -ge 76000 ]] && ok flood "$n lines, 146 MiB, reached the journal" || bad flood "$n of 76897 lines reached the journal"
+  rm "$conf"; systemctl restart systemd-journald
   n=$(du -sm /var/log/journal | cut -f1)
   echo "RESULT journal_flood=$n"
   # A larger volume (DISK_SIZE) has room for more, and gets it.
-  [[ $n -le 24 || $(df -m --output=size / | tail -1) -gt 1100 ]] && ok journal-size "$n MiB after writing 110 MiB" || bad journal-size "$n MiB on a 1 GiB volume, want 24 at most (journald's minimum is 16)"
+  [[ $n -le 24 || $(df -m --output=size / | tail -1) -gt 1100 ]] && ok journal-size "$n MiB" || bad journal-size "$n MiB on a 1 GiB volume, want 24 at most (journald's minimum is 16)"
   ;;
 upgrade)
   TO=$2 MIN_FREE=$3
