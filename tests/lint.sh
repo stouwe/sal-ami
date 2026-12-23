@@ -23,5 +23,6 @@ git ls-files -z --cached --others --exclude-standard '*.py' | PYTHONPYCACHEPREFI
 echo "Script tests"
 tests/size-diff-test.sh
 tests/upstream-leg-test.sh
+tests/publish-test.sh
 
 echo "LINT PASSED"

@@ -16,6 +16,8 @@ OUT="$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH"
 IMG="$OUT/image.raw"
 MANIFEST="$OUT/manifest.json"
 : "${AWS_REGION:?set AWS_REGION}"
+RETRY_DELAY=${RETRY_DELAY:-30}   # seconds between upload attempts, times the attempt number
+POLL_DELAY=${POLL_DELAY:-15}     # seconds between looks for a failed upload's snapshot
 
 die() { echo "$*" >&2; exit 1; }
 [[ -f "$IMG" && -f "$MANIFEST" ]] || die "missing $IMG or $MANIFEST; run build.sh first"
@@ -75,18 +77,43 @@ if [[ "$EXISTING" != None* ]]; then
   aws ec2 deregister-image --image-id "$AMI"
 fi
 
-# Snapshots of this image (tag Name=$NAME, which includes the image hash) without an AMI are
-# leftovers from an earlier attempt whose cleanup didn't finish. Remove them before uploading again.
+# Snapshots of this image (tag Name=$NAME, which includes the image hash). Filtered by the CLI, not with
+# an EC2 tag filter: both lag behind a new snapshot, the tag filter by more (over a minute has been seen).
 own_snapshots() {
   aws ec2 describe-snapshots --owner-ids self --output text \
-    --filters "Name=tag:Name,Values=$NAME" --query 'Snapshots[].SnapshotId'
+    --query "Snapshots[?Tags[?Key=='Name' && Value=='$NAME']].SnapshotId"
 }
+# A pending snapshot can be deleted. Retried, in case EC2 doesn't know a new one everywhere yet.
+delete_snapshot() {
+  local try
+  for try in 1 2 3; do
+    aws ec2 delete-snapshot --snapshot-id "$1" >&2 && return
+    (( try == 3 )) || sleep "$POLL_DELAY"
+  done
+  echo "could not delete snapshot $1" >&2
+}
+# The snapshot of a failed upload. coldsnap's messages name it if it got as far as writing blocks, and
+# that is the only source without a lag; without an id, keep looking in the listing for 3 minutes.
+delete_partial_snapshot() {
+  local ids look
+  ids=$(grep -ohE 'snap-[0-9a-f]+' "$WORK/coldsnap.log" 2>/dev/null | sort -u || true)   # no match is fine
+  for look in $(seq 1 12); do
+    [[ -n "$ids" ]] || ids=$(own_snapshots)
+    [[ -z "$ids" ]] || break
+    (( look == 12 )) || sleep "$POLL_DELAY"
+  done
+  [[ -n "$ids" ]] || echo "found no snapshot of the failed upload" >&2
+  for s in $ids; do delete_snapshot "$s"; done
+}
+
+# Leftovers from an earlier attempt whose cleanup didn't finish. Remove them before uploading again.
 for s in $(own_snapshots); do
   echo "Removing leftover snapshot $s from an earlier attempt"
-  aws ec2 delete-snapshot --snapshot-id "$s" || echo "could not delete $s; continuing" >&2
+  delete_snapshot "$s"
 done
 
-SNAP="" AMI="" DONE=""
+SNAP="" AMI="" DONE="" UPLOADING=""
+WORK=$(mktemp -d)
 cleanup() {
   local rc=$?
   [[ -n "$DONE" ]] && return
@@ -94,9 +121,8 @@ cleanup() {
   set +e
   echo "publish failed or was interrupted (rc=$rc); removing what was created" >&2
   [[ -n "$AMI" ]] && aws ec2 deregister-image --image-id "$AMI" >&2
-  # Interrupted before coldsnap printed the id: find the snapshot by its Name tag.
-  [[ -n "$SNAP" ]] || SNAP=$(own_snapshots)
-  for s in $SNAP; do aws ec2 delete-snapshot --snapshot-id "$s" >&2; done
+  if [[ -n "$SNAP" ]]; then delete_snapshot "$SNAP"; elif [[ -n "$UPLOADING" ]]; then delete_partial_snapshot; fi
+  rm -rf "$WORK"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -109,8 +135,23 @@ echo "Uploading $IMG as an EBS snapshot ($AWS_REGION)"
 # The volume size defaults to the image size (1 GiB); users grow it at launch.
 # All blocks are uploaded, zeros included: with EBS encryption by default, blocks that were
 # never written don't read back as zeros.
-SNAP=$(coldsnap upload --no-progress \
-         --description "$DESC" "${coldsnap_tags[@]}" "$IMG")
+# coldsnap gives up on a block after a few quick retries, so a burst of EBS errors (several runs
+# uploading at once) fails the whole upload: try again after a pause, with a new snapshot.
+for attempt in 1 2 3; do
+  UPLOADING=1
+  if coldsnap upload --no-progress --description "$DESC" "${coldsnap_tags[@]}" "$IMG" \
+       2>&1 >"$WORK/snapshot-id" | tee "$WORK/coldsnap.log" >&2; then
+    break
+  fi
+  (( attempt < 3 )) || die "upload failed $attempt times"
+  echo "Upload attempt $attempt failed; removing its snapshot before trying again" >&2
+  delete_partial_snapshot
+  UPLOADING=""
+  # Jitter, so that legs throttled together don't come back together.
+  sleep $(( attempt * RETRY_DELAY + RANDOM % (RETRY_DELAY + 1) ))
+done
+SNAP=$(<"$WORK/snapshot-id")
+UPLOADING=""
 echo "Snapshot: $SNAP"
 # aws's waiter allows ~10 min; coldsnap's own --wait gives up after ~3.
 aws ec2 wait snapshot-completed --snapshot-ids "$SNAP"
@@ -134,3 +175,4 @@ aws ec2 wait image-available --image-ids "$AMI"
 
 write_ami_json
 DONE=1
+rm -rf "$WORK"
