@@ -12,6 +12,7 @@ docker run --rm -v "$PWD:/mnt:ro" -w /mnt \
 
 echo "JSON"
 for f in publish/iam/*.json; do jq empty "$f"; done
+tests/check-images.sh >/dev/null
 
 echo "Python"
 cache=$(mktemp -d); trap 'rm -rf "$cache"' EXIT
