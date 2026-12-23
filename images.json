@@ -1,0 +1,6 @@
+[
+  { "distro": "ubuntu", "release": "noble",    "arch": "amd64" },
+  { "distro": "ubuntu", "release": "resolute", "arch": "amd64" },
+  { "distro": "ubuntu", "release": "noble",    "arch": "arm64" },
+  { "distro": "ubuntu", "release": "resolute", "arch": "arm64" }
+]
