@@ -1,0 +1,17 @@
+# Every physical Ethernet interface (Kind=!* leaves out bridges, veth pairs and other virtual ones):
+# DHCPv4, and IPv6 by router advertisement and DHCPv6.
+[Match]
+Type=ether
+Kind=!*
+
+[Network]
+DHCP=yes
+IPv6AcceptRA=yes
+
+# The VPC's MTU (jumbo frames). UseHostname=no: sal-init sets the hostname from instance metadata.
+[DHCPv4]
+UseMTU=yes
+UseHostname=no
+
+[DHCPv6]
+UseHostname=no

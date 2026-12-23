@@ -8,7 +8,7 @@
 #    image again, ...) and at most PARALLEL are in progress at a time.
 #    The first few launches of an AMI nobody launched recently are slower still, and get faster with
 #    every launch: compare images with a similar launch history, or repeat the session.
-#  - Burstable types run with unlimited CPU credits (AWS's default for T3 and T4g), unlike the smoke test.
+#  - Burstable types run with unlimited CPU credits (AWS's default for T3 and T4g).
 #    With standard credits they start without any, and some boots (not all) get throttled to the baseline,
 #    which can make them several times slower. "CPU steal" shows it. The surplus costs a fraction of a cent.
 #  - Same subnet for all runs, one instance type per architecture, gp3 root volume at the AMI's own size

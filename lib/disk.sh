@@ -1,13 +1,18 @@
 # Disk steps. Sourced by build.sh; uses IMG, IMG_SIZE, ESP_SIZE, MNT, LOOP.
-# Sets LOOP, ROOT_UUID, EFI_UUID.
+# Sets LOOP, ROOT_UUID, ROOT_PARTUUID, EFI_UUID.
 
 # Create the sparse image, partition it (ESP + root), format and mount under $MNT.
 disk_create() {
+  local end
   truncate -s "$IMG_SIZE" "$IMG"
   LOOP=$(losetup --find --show --partscan "$IMG")
   sgdisk --zap-all "$LOOP" >/dev/null
   sgdisk -n "1:0:+$ESP_SIZE" -t 1:ef00 -c 1:ESP  "$LOOP" >/dev/null
-  sgdisk -n "2:0:0"          -t 2:8300 -c 2:root "$LOOP" >/dev/null
+  # Up to the last whole 4 KiB block (sgdisk's own default is the last sector before the backup GPT, 33 sectors).
+  # On a volume of the image's size, resolute's systemd-repart fails if the partition ends within a block: it
+  # rounds the size up, and that doesn't fit.
+  end=$(( ($(blockdev --getsz "$LOOP") - 33) / 8 * 8 - 1 ))
+  sgdisk -n "2:0:$end"       -t 2:8300 -c 2:root "$LOOP" >/dev/null
   partprobe "$LOOP"; udevadm settle
 
   ROOT_UUID=$(uuidgen)
@@ -20,6 +25,7 @@ disk_create() {
   # inodes would stay random, and e.g. a stale NFS file handle into one would log "EXT4-fs error
   # ... iget: bad extra_isize" every time. Unmarked, the first boot's lazy init zeroes them.
   mkfs.ext4 -q -m 1 -E nodiscard,lazy_itable_init=1 -L root -U "$ROOT_UUID" "${LOOP}p2"
+  ROOT_PARTUUID=$(blkid -s PARTUUID -o value "${LOOP}p2")
   EFI_UUID=$(blkid -s UUID -o value "${LOOP}p1")
 
   mount -o noinit_itable "${LOOP}p2" "$MNT"

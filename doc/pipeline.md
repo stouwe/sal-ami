@@ -111,9 +111,12 @@ After `publish`, the `smoke-test` job launches each candidate AMI on a real inst
 and Graviton without emulation.
 
 - **Cheapest Spot instance.** Candidates are every current Nitro instance type of the AMI's architecture
-  that boots UEFI, supports Spot and has 512 MiB to 4 GiB of memory, sorted by the current Spot price in the
-  AZs of the given subnets (typically `t4g.nano`/`t3.nano`, well under $0.001/hour). The cheapest offer that
-  launches wins; if none does, it falls back to On-Demand. Burstable types run with standard CPU credits.
+  that boots UEFI, supports Spot and has 512 MiB to 4 GiB of memory, except burstable types (`t3`, `t4g`: a new
+  one may have no CPU credits and be throttled, which made the test flaky) and types with instance store
+  volumes. They are sorted by the current Spot price in the AZs of the given subnets (typically `c7a.medium` and
+  `c8gb.medium`/`c8gn.medium`, under $0.01/hour). The cheapest offer that launches wins; if none of the first
+  five does, it tries the same ones On-Demand. `INSTANCE_TYPES` overrides the choice; burstable types then
+  run with unlimited CPU credits.
 - **Slow runs.** With standard credits a T3 or T4g instance starts without any, and AWS throttles some of them. A
   boot or an SSH login can then take minutes instead of seconds ([why](benchmarks.md#cpu-credits)), which
   says nothing about the image. A login can even take longer than the time the test allows the reboot command, so
