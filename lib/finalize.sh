@@ -16,6 +16,7 @@ finalize_cleanup() {
   rm -rf "$MNT"/tmp/* "$MNT"/var/tmp/* \
          "$MNT"/etc/ssh/ssh_host_* "$MNT/usr/sbin/policy-rc.d"
   find "$MNT/var/log" -type f -delete
+  rm -f "$MNT"/var/cache/debconf/*-old "$MNT"/var/lib/dpkg/*-old   # backups from the last package run
   : > "$MNT/etc/machine-id"          # regenerated on first boot
   rm -f "$MNT/var/lib/dbus/machine-id"
 
