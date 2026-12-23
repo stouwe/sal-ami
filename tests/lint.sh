@@ -16,6 +16,9 @@ echo "JSON"
 for f in publish/iam/*.json; do jq empty "$f"; done
 tests/check-images.sh >/dev/null
 
+echo "Benchmark docs"   # doc/benchmarks.md and the README's table match bench/results
+bench/report.py --check
+
 echo "Python"
 cache=$(mktemp -d); trap 'rm -rf "$cache"' EXIT
 git ls-files -z --cached --others --exclude-standard '*.py' | PYTHONPYCACHEPREFIX="$cache" xargs -0 python3 -m py_compile

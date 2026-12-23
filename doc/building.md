@@ -25,6 +25,8 @@ the snapshot (or `null`) and every installed package version.
 `tests/check-image.sh` attaches the image read-only and checks:
 - boot config: GPT/ESP, fstab and grub.cfg by UUID, removable EFI loader, `console=ttyS0`;
 - build leftovers: no SSH host keys, machine-id, passwords, authorized_keys, logs, apt caches or cloud-init state;
+- all-zero blocks: that none is in use, so that the upload can leave them out. If it can't prove that, it warns and
+  every block is uploaded ([more](pipeline.md#publish-ci));
 - size budget: root used <= the image's line in `distros/<distro>/size-budgets`
   (`MAX_USED_MIB` overrides it) and free >= `MIN_FREE_MIB` (300).
 
@@ -37,13 +39,15 @@ It is informational and never fails the build. To compare two build directories 
 
 `tests/boot.sh` fakes EC2: SMBIOS identifies the VM as Amazon EC2 and `tests/imds.py` serves an
 IMDSv2 (token-required) metadata service on 169.254.169.254. The guest boots from a 4 GiB qcow2 overlay
-(the image itself is never modified), so the first boot must grow the root filesystem. Over SSH,
+(the image itself is never modified), so the first boot must grow the root filesystem. If `check-image.sh` ran before and
+proved that the all-zero blocks are unused, the overlay is on a copy with random data in them. Over SSH,
 `tests/guest-checks.sh` then checks:
 - systemd reports `running` (no failed units);
 - `cloud-init status` is done with no errors or warnings;
 - the `aws` datasource, instance id, region and hostname from IMDS and user-data;
 - `sudo`, locked passwords, key-only sshd, generated host keys and machine-id;
 - the root device and filesystem, and that the root fs was grown;
+- no filesystem errors after reading every file, and packaged files unchanged;
 - networking from IMDS metadata, a default route, DNS via systemd-resolved, NTP sync from the expected server, `apt-get update`.
   The image syncs from Amazon Time Sync (169.254.169.123), which QEMU can't provide, so this test's user-data
   switches the guest to ntp.ubuntu.com; the EC2 smoke test checks the real server.
@@ -56,9 +60,10 @@ was no kernel output on `ttyS0`.
 
 `tests/lint.sh` runs CI's `lint` job: shellcheck on every `*.sh` (settings in `.shellcheckrc`), actionlint on
 the workflow (a pinned container image), syntax checks of `publish/iam/*.json` and every `*.py`, the
-`images.json` check and the script tests (size diff, upstream leg, publish retries, smoke-test skip). It needs
+`images.json` check, whether the benchmark docs match [bench/results](../bench/README.md), and the script tests (size diff, upstream leg, publish retries, smoke-test skip). It needs
 `jq`, `python3` and `docker` (shellcheck runs from a pinned container image too).
 
 ## Layout
 
-`build.sh` (generic entry point), `lib/` (shared build steps), `distros/<distro>/` (packages, mirrors, excluded files, size budgets), `publish/` (snapshot, AMI, promotion, retention, IAM policies), `tests/`.
+`build.sh` (generic entry point), `lib/` (shared build steps), `distros/<distro>/` (packages, mirrors, excluded files, size budgets), `publish/` (snapshot, AMI, promotion, retention, IAM policies), `tests/`,
+`bench/` (benchmark results and the script that makes the docs from them).

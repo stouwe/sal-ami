@@ -66,7 +66,8 @@
 #         optional: RUNS (3), REBOOT (1), MEMORY_AFTER (60; 0: skip), PARALLEL
 #         (3, at most 4), TIMEOUT (seconds until SSH, 300), BANNER_WAIT (2),
 #         INSTANCE_TYPE_AMD64 (t3.micro), INSTANCE_TYPE_ARM64 (t4g.micro), CPU_CREDITS (unlimited, or
-#         standard; burstable types only), BENCH_OUT (out/bench).
+#         standard; burstable types only), BENCH_OUT (out/bench), SAVE (1: also copy the JSON to
+#         bench/results/, which doc/benchmarks.md and the README's table are made from; see bench/README.md).
 set -euo pipefail
 export LC_ALL=C AWS_PAGER=""      # LC_ALL: $EPOCHREALTIME with a decimal point
 
@@ -559,7 +560,7 @@ worker() {  # worker <image index> <run> <order>
           second_login_s: (first(.[] | select(.k == "ready") | .t | tonumber) // null
             | if . and ($mbanner | num) then . - ($mbanner | num) | round3 else null end),
           memory: (map(select(.k | test("^[A-Z]")) | {key: .k, value: (.v | tonumber)}) | from_entries
-            | if .MemAvailable then {total_bytes: .MemTotal, available_bytes: .MemAvailable, used_bytes: (.MemTotal - .MemAvailable), meminfo: .} else null end)})
+            | if .MemAvailable then {total_bytes: .MemTotal, available_bytes: .MemAvailable, used_bytes: (.MemTotal - .MemAvailable)} else null end)})
       + {reboot: (if $rt0 == "" and $rerror == "" then null else
           {error: ($rerror | text), requests: ($requests | split("\n") | length - 1)} + boot($rt0 | num // 0; $rattempts; $rguest) end)}
     ' > "$d/result.tmp" || return 1
@@ -596,14 +597,19 @@ COMPLETE=1
 compgen -G "$WORK/run-*/result.json" >/dev/null || die "no run produced a result"
 # Compact, and without ids and addresses of the account, so that it can be committed.
 jq -n --slurpfile images <(cat $(seq -f "$WORK/image-%g.json" 0 $((N - 1)))) --slurpfile raw <(cat "$WORK"/run-*/result.json) \
-  --arg id "$RUN_ID" --arg region "$AWS_REGION" --arg az "$AZ" --arg credits "$CPU_CREDITS" --argjson n "$RUNS" \
+  --arg id "$RUN_ID" --arg region "$AWS_REGION" --arg credits "$CPU_CREDITS" --argjson n "$RUNS" \
   --argjson mem "$MEMORY_AFTER" --argjson par "$PARALLEL" --argjson wait "$BANNER_WAIT" --argjson reboot "$REBOOT" '
-  {run_id: $id, region: $region, az: $az, cpu_credits: $credits, runs_per_image: $n, parallel: $par, banner_wait_s: $wait,
+  {run_id: $id, region: $region, cpu_credits: $credits, runs_per_image: $n, parallel: $par, banner_wait_s: $wait,
    memory_after_s: $mem, reboot: ($reboot == 1), images: ($images | map(del(.image_id))), raw: ($raw | sort_by(.order))}
   | walk(if type == "string" then gsub("\\b(?<k>ami|i|snap|vol|eni|subnet|sg|eice|vpc)-[0-9a-f]{8,17}\\b"; "\(.k)-…")
       | gsub("\\b[0-9]{1,3}(\\.[0-9]{1,3}){3}\\b"; "<address>") else . end)' | jq -c "$SUMMARY" > "$BENCH_OUT/$RUN_ID.json"
 cat "$WORK"/run-*/diagnostics.json | jq -s . > "$BENCH_OUT/$RUN_ID.diagnostics.json"
 jq -r "$TABLES" "$BENCH_OUT/$RUN_ID.json" | tee "$BENCH_OUT/$RUN_ID.md"
 echo "Raw data: $BENCH_OUT/$RUN_ID.json"
+if [[ "${SAVE:-}" == 1 ]]; then
+  mkdir -p "$ROOT_DIR/bench/results"
+  cp "$BENCH_OUT/$RUN_ID.json" "$ROOT_DIR/bench/results/"
+  echo "Saved in bench/results/; now run bench/report.py"
+fi
 failed=$(jq '.failures | length' "$BENCH_OUT/$RUN_ID.json")
 if [[ "$failed" -gt 0 ]]; then echo "$failed failure(s), listed above" >&2; exit 1; fi

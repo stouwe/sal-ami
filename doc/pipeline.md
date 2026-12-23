@@ -115,7 +115,7 @@ and Graviton without emulation.
   AZs of the given subnets (typically `t4g.nano`/`t3.nano`, well under $0.001/hour). The cheapest offer that
   launches wins; if none does, it falls back to On-Demand. Burstable types run with standard CPU credits.
 - **Slow runs.** With standard credits a T3 or T4g instance starts without any, and AWS throttles some of them. A
-  boot or an SSH login can then take minutes instead of seconds ([measurements](benchmarks.md#cpu-credits)), which
+  boot or an SSH login can then take minutes instead of seconds ([why](benchmarks.md#cpu-credits)), which
   says nothing about the image. A login can even take longer than the time the test allows the reboot command, so
   the command may never arrive. So while the instance still answers from its first boot, the test repeats the
   command about every minute, until the timeout of 600 seconds per boot (`TIMEOUT`).

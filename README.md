@@ -4,6 +4,7 @@
 smallest EBS offers. The official images need 8 GiB. For amd64 and arm64 (Graviton).
 
 They are still servers you know: the distro's own kernel and packages, `apt`, cloud-init, systemd and SSH.
+The smaller [ubuntu-nano](doc/nano.md) also leaves out cloud-init and Python.
 
 **Fewer packages is the trade-off.** You don't get AppArmor, automatic security updates, `cron`, `logrotate`, an editor,
 man pages, snaps and the SSM agent, logind sessions for SSH logins (`libpam-systemd`) or Secure Boot. Most are an
@@ -16,22 +17,33 @@ real EC2 instance. The build is a plain shell script: no Packer, no AWS credenti
 
 ## How they compare
 
-| Image | Minimum volume | Root used | Packages | Launch to SSH, x86_64 | Launch to SSH, arm64 |
-|---|---|---|---|---|---|
-| **sal-ami Ubuntu 24.04** | **1 GiB** | **335 MiB** | **224** | **14.2 s** | **17.0 s** |
-| Canonical minimal 24.04 | 8 GiB | 1372 MiB | 361 | 20.2 s | 18.1 s |
-| Canonical server 24.04 | 8 GiB | 2023 MiB | 651 | 21.3 s | 21.8 s |
-| **sal-ami Ubuntu 26.04** | **1 GiB** | **369 MiB** | **238** | **13.4 s** | **14.9 s** |
-| Canonical minimal 26.04 | 8 GiB | 1305 MiB | 361 | 17.5 s | 16.4 s |
-| Canonical server 26.04 | 8 GiB | 2035 MiB | 673 | 20.5 s | 18.6 s |
-| **sal-ami Debian 13** | **1 GiB** | **306 MiB** | **218** | **19.6 s** | **19.9 s** |
-| Debian official 13 | 8 GiB | 763 MiB | 337 | 23.5 s | 23.6 s |
+<!-- bench/report.py writes this part -->
+| Image | Minimum volume | Disk used | Packages | Launch to SSH, x86_64 | Launch to SSH, arm64 |
+| --- | --- | --- | --- | --- | --- |
+| **sal-ami Ubuntu 24.04** | **1 GiB** | **327 MiB** | **224** | **14.9 s** | **18.7 s** |
+| **sal-ami nano 24.04** | **1 GiB** | **205 MiB** | **143** | **10.6 s** | **13.1 s** |
+| Canonical minimal 24.04 | 8 GiB | 1482 MiB | 361 | 21.7 s | 17.2 s |
+| Canonical server 24.04 | 8 GiB | 2142 MiB | 651 | 20.4 s | 21.6 s |
+| **sal-ami Ubuntu 26.04** | **1 GiB** | **362 MiB** | **238** | **12.8 s** | **14.7 s** |
+| **sal-ami nano 26.04** | **1 GiB** | **222 MiB** | **143** | **11.6 s** | **12.1 s** |
+| Canonical minimal 26.04 | 8 GiB | 1423 MiB | 361 | 17.6 s | 16.0 s (4 of 5) |
+| Canonical server 26.04 | 8 GiB | 2139 MiB | 673 | 20.4 s | 18.5 s |
+| **sal-ami Debian 13** | **1 GiB** | **305 MiB** | **231** | **20.5 s** | **22.9 s** |
+| Debian official 13 | 8 GiB | 772 MiB | 337 | 24.6 s | 24.3 s |
 
-Size and packages are for x86_64, on t3.micro; arm64 is t4g.micro. Medians of 5 launches (sal-ami Debian: 4 and 3) on
-2026-12-23; differences of 1-2 s are noise. The Debian image has since gained `curl`: about 7 MiB and 13 packages.
+Medians of 5 launches on 2026-12-23, t3.micro and t4g.micro. Disk used and packages are for x86_64.
+[All results, method and limits](doc/benchmarks.md).
+Where a number of launches is given, the others got no SSH login.
 
-**Where there is no lead:** on arm64, Canonical minimal is level with sal-ami on time to SSH, and in the first launches of
-a new AMI so are several official images ([all results](doc/benchmarks.md)).
+**Where sal-ami has no clear lead** on time to SSH:
+- arm64, sal-ami Ubuntu 24.04: 1.5 s slower than Canonical minimal 24.04, within the noise
+- arm64, sal-ami Ubuntu 24.04: 2.9 s faster than Canonical server 24.04, within the noise
+- arm64, sal-ami Ubuntu 26.04: 1.3 s faster than Canonical minimal 26.04, within the noise
+- arm64, sal-ami Debian 13: 1.4 s faster than Debian official 13, within the noise
+
+So sal-ami is clearly faster in 14 of 18 comparisons with an official image, and in 10 of 18 during the [first launches
+of an AMI](doc/benchmarks.md#first-launches-of-an-ami), which are usually slower.
+<!-- end of that part -->
 
 ## Get an AMI
 
@@ -40,7 +52,7 @@ yours, fork this repository and [set up the pipeline](doc/pipeline.md), or build
 it with [publish/publish.sh](publish/publish.sh), which needs AWS credentials and `coldsnap` ([how](doc/pipeline.md#publish-ci)).
 
 The newest tested image is in the SSM parameter `/sal-ami/<distro>/<release>/<arch>/latest`, with `ubuntu/noble` (24.04),
-`ubuntu/resolute` (26.04) or `debian/trixie` (13), and `amd64` or `arm64`:
+`ubuntu/resolute` (26.04), the same two under `ubuntu-nano`, or `debian/trixie` (13), and `amd64` or `arm64`:
 
     aws ssm get-parameter --name /sal-ami/ubuntu/noble/arm64/latest --query Parameter.Value --output text
 
@@ -71,7 +83,8 @@ arm64 hosts, reproducible builds and what is tested: [doc/building.md](doc/build
 
 ## Documentation
 
-- [Benchmarks](doc/benchmarks.md): all measurements, the method and its limits
+- [Benchmarks](doc/benchmarks.md): all measurements, the method and its limits ([raw data](bench/README.md))
+- [ubuntu-nano](doc/nano.md): how it differs from the standard image
 - [Image size](doc/size.md): what the Ubuntu images leave out, what that affects, and how to get it back
 - [Debian](doc/debian.md): how the Debian images differ from the Ubuntu ones and from Debian's own
 - [Building and testing locally](doc/building.md)
