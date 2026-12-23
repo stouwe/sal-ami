@@ -2,7 +2,7 @@
 
 sal-ami builds minimal-size AMIs for popular OS images, starting with Ubuntu.
 
-1. **Smallest image that is still a normal server.** Target is a 1 GiB volume (the EBS minimum). Keep a few hundred MB free on the root partition so `apt upgrade` works on a running instance. Never bake in spare space: users grow the volume at launch and cloud-init expands the root partition on first boot.
+1. **Smallest image that is still a normal server.** Target is a 1 GiB volume (the EBS minimum). Keep a few hundred MB free on the root partition so `apt upgrade` works on a running instance. Never bake in spare space: users grow the volume at launch and the root partition expands on first boot. A smaller flavour may drop what makes the first boot generic, as its own distro next to the standard image and never instead of it: `ubuntu-nano` has no cloud-init and no Python ([nano.md](nano.md)).
 
 2. **Size is measured, budgeted and enforced.** Every build emits a manifest (package list, installed sizes, used bytes). CI fails on size regressions. Every size reduction is justified in a comment (e.g. why a kernel module subtree or package is excluded).
 
