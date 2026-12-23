@@ -1,0 +1,16 @@
+[Unit]
+Description=Run the EC2 user-data script (once per instance)
+ConditionPathExists=/var/lib/sal-init/user-data.pending
+# Late: the script gets a working network, and it never delays SSH access.
+Wants=network-online.target
+After=sal-init.service ssh.service network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/sal-init/sal-init user-data
+Environment=HOME=/root
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=multi-user.target

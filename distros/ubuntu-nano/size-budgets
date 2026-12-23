@@ -1,0 +1,4 @@
+# Size budget per image, in MiB; see distros/ubuntu/size-budgets for how these are set.
+# release  arch   max-used-MiB
+noble      amd64  999
+resolute   amd64  999

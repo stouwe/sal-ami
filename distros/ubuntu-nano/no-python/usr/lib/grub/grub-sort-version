@@ -1,0 +1,4 @@
+#!/bin/sh
+# Sorts kernel versions, one per line; -r reverses. In place of GRUB's Python script of the same name
+# (package sal-ami-no-python). Not supported: GRUB_FLAVOUR_ORDER, which the image doesn't set.
+exec sort -V "$@"

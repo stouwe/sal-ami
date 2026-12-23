@@ -1,0 +1,232 @@
+#!/bin/bash
+# sal-init: first-boot agent of the nano image. Takes the place of cloud-init; see doc/nano.md.
+#
+#   sal-init boot        (sal-init.service, before sshd accepts logins) On a new instance: host keys,
+#                        login keys, hostname, and store the user-data script. Every boot: state file.
+#   sal-init user-data   (sal-init-user-data.service, after sshd) Run the stored script, once.
+#   sal-init http <GET|PUT> <path> <body-file>    One metadata request; used internally.
+#
+# Needs only bash, coreutils and what the image has anyway: no curl, no Python.
+#
+# "New instance" means that the instance id differs from the one in $STATE/instance-id. That file is
+# written last, and only if every step worked. After a failure sshd still starts, the unit is left
+# failed, and the next boot does all of it again.
+set -uo pipefail
+umask 022
+
+# Overridable for tests/sal-init-test.sh.
+ROOT=${SAL_INIT_ROOT:-}
+LOGIN_USER=${SAL_INIT_USER:-ubuntu}
+IMDS_HOST=${SAL_INIT_IMDS_HOST:-169.254.169.254}
+IMDS_PORT=${SAL_INIT_IMDS_PORT:-80}
+IMDS_BUDGET=${SAL_INIT_IMDS_BUDGET:-60}   # seconds one boot may spend on metadata, all requests together
+REQUEST_TIMEOUT=5                         # seconds for one request, connecting included
+
+STATE=$ROOT/var/lib/sal-init              # survives reboots; root only, user-data may hold secrets
+RUN=$ROOT/run/sal-init                    # this boot; world-readable
+TOKEN=${SAL_INIT_TOKEN:-}                 # set only for the `http` child
+DEADLINE=0
+
+# systemd reads the <n> prefix as the log level.
+log()  { echo "<6>sal-init: $*"; }
+warn() { echo "<4>sal-init: $*"; }
+
+# --- Metadata service (IMDSv2 only: no request is ever sent without a token) ---------------------
+
+# http <method> <path> <body-file>: one request. Prints the status code; fails on anything that is
+# not a complete response. Runs as a child process, because `timeout` is the only way to bound
+# connect() on bash's /dev/tcp.
+http() {
+  local method=$1 path=$2 out=$3 header status line length=
+  if [[ $method == PUT ]]; then
+    header=$'X-aws-ec2-metadata-token-ttl-seconds: 300\r\nContent-Length: 0'
+  else
+    header="X-aws-ec2-metadata-token: $TOKEN"
+  fi
+  exec 3<>"/dev/tcp/$IMDS_HOST/$IMDS_PORT" || return 1
+  printf '%s /latest/%s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n%s\r\n\r\n' \
+    "$method" "$path" "$IMDS_HOST" "$header" >&3 || return 1
+
+  IFS=' ' read -r line status _ <&3 || return 1
+  status=${status%$'\r'}
+  [[ $line == HTTP/1.* && $status =~ ^[0-9]{3}$ ]] || return 1
+  while IFS= read -r line <&3 || return 1; do     # end of input inside the headers: truncated
+    line=${line%$'\r'}
+    [[ -n $line ]] || break
+    case ${line,,} in
+      content-length:*) length=${line#*:}; length=${length//[[:space:]]/} ;;
+      transfer-encoding:*) return 1 ;;            # IMDS doesn't chunk; don't mistake framing for data
+    esac
+  done
+  # `read` takes one byte at a time from a socket, so the body starts exactly here. It goes straight
+  # to the file: bash variables can't hold NUL bytes.
+  cat <&3 > "$out" || return 1
+  [[ -z $length || $(stat -c %s "$out") == "$length" ]] || return 1
+  echo "$status"
+}
+
+# Monotonic seconds: $SECONDS follows the wall clock, which time sync may step during boot.
+now() { local up; read -r up _ < /proc/uptime; echo "${up%%.*}"; }
+
+# request <method> <path> <body-file>: `http` with retries, until DEADLINE.
+# Returns 0 for 200, 2 for 404 (absent), 1 for failure.
+request() {
+  local delays=(0.1 0.2 0.4 0.8 1.6) try=0 left status
+  while left=$((DEADLINE - $(now))); (( left > 0 )); do
+    status=$(SAL_INIT_TOKEN=$TOKEN timeout -k 1 $((left < REQUEST_TIMEOUT ? left : REQUEST_TIMEOUT)) \
+      "$BASH" "${BASH_SOURCE[0]}" http "$@" 2>/dev/null) || status=none
+    case $status in
+      200) return 0 ;;
+      404) return 2 ;;
+      403) warn "metadata service refused $2 (403): it is disabled for this instance"; return 1 ;;
+    esac
+    # No connection (the network is still coming up), throttling or a server error.
+    sleep "${delays[try]:-2}"; try=$((try + 1))
+  done
+  warn "no usable answer from the metadata service for $2 within ${IMDS_BUDGET}s (last status: ${status:-none})"
+  return 1
+}
+
+# metadata <path>: prints a one-line value. Same return codes as request.
+metadata() {
+  local rc value
+  request GET "meta-data/$1" "$WORK/value" >&2; rc=$?
+  [[ $rc -eq 0 ]] || return $rc
+  IFS= read -r value < "$WORK/value" || [[ -n $value ]] || return 1
+  # Values end up in file names, the state file and the hostname.
+  [[ $value =~ ^[A-Za-z0-9._:-]+$ ]] || { warn "unexpected value for $1" >&2; return 1; }
+  echo "$value"
+}
+
+# --- Steps for a new instance --------------------------------------------------------------------
+
+set_hostname() {
+  local name
+  name=$(metadata local-hostname) || return 1
+  name=${name%%.*}
+  echo "$name" > "$ROOT/etc/hostname" || return 1
+  [[ -n $ROOT ]] || hostname "$name" || return 1
+  log "hostname: $name"
+}
+
+missing_host_keys() { ssh-keygen -A -f "$ROOT/" >/dev/null; }   # creates only the types not there yet
+
+new_host_keys() {
+  rm -f "$ROOT"/etc/ssh/ssh_host_*
+  missing_host_keys || return 1
+  log "SSH host keys generated"
+}
+
+# Adds the instance's key pair(s) to the login user's authorized_keys. Like cloud-init, it keeps keys
+# that are already there (an AMI made from a running instance).
+install_login_keys() {
+  local rc entry index uid gid home name ssh added=0
+  request GET meta-data/public-keys/ "$WORK/key-list"; rc=$?
+  if [[ $rc -eq 2 ]]; then log "no EC2 key pair for this instance"; return 0; fi
+  [[ $rc -eq 0 ]] || return 1
+
+  while IFS=: read -r name _ uid gid _ home _; do [[ $name == "$LOGIN_USER" ]] && break; done < "$ROOT/etc/passwd"
+  [[ $name == "$LOGIN_USER" ]] || { warn "no user $LOGIN_USER"; return 1; }
+  ssh=$ROOT$home/.ssh
+  install -d -m 700 -o "$uid" -g "$gid" "$ssh" || return 1
+  # `sed` ends the last line with a newline if it had none.
+  # shellcheck disable=SC1003  # not an escaped quote
+  if [[ -f $ssh/authorized_keys ]]; then sed '$a\' "$ssh/authorized_keys"; fi > "$WORK/authorized_keys" || return 1
+
+  while IFS= read -r entry || [[ -n $entry ]]; do           # one line per key: <index>=<key pair name>
+    index=${entry%%=*}
+    [[ $index =~ ^[0-9]+$ ]] || continue
+    request GET "meta-data/public-keys/$index/openssh-key" "$WORK/key" || return 1
+    while IFS= read -r entry || [[ -n $entry ]]; do
+      [[ -n $entry ]] || continue
+      grep -qxF -- "$entry" "$WORK/authorized_keys" || echo "$entry" >> "$WORK/authorized_keys"
+      added=$((added + 1))
+    done < "$WORK/key"
+  done < "$WORK/key-list"
+
+  install -m 600 -o "$uid" -g "$gid" "$WORK/authorized_keys" "$ssh/authorized_keys" || return 1
+  log "$added SSH key(s) from the instance's key pair installed for $LOGIN_USER"
+}
+
+# Stores user-data as user-data.new if it is a script. Anything else is reported and never executed.
+fetch_user_data() {
+  local rc first
+  rm -f "$STATE"/user-data*
+  request GET user-data "$WORK/user-data"; rc=$?
+  [[ $rc -eq 2 ]] && return 0
+  [[ $rc -eq 0 ]] || return 1
+  [[ -s $WORK/user-data ]] || return 0
+  if cmp -s -n 2 "$WORK/user-data" <(printf '#!'); then
+    install -m 700 "$WORK/user-data" "$STATE/user-data.new"
+    return
+  fi
+  first=$(head -c 80 "$WORK/user-data" | head -n 1 | tr -cd '[:print:]')
+  case $first in
+    '#cloud-config'*|'#include'*|'#cloud-'*|'#part-'*|'## template:'*) ;;
+    'Content-Type: multipart'*|'MIME-Version:'*) first='a MIME multipart document' ;;
+    *) first='not a script' ;;   # don't log unknown content, it may be secret
+  esac
+  cmp -s -n 2 "$WORK/user-data" <(printf '\x1f\x8b') && first='gzip data'
+  warn "USER-DATA IGNORED ($first): this image has no cloud-init and only runs user-data that starts with #!"
+}
+
+# --- Commands ------------------------------------------------------------------------------------
+
+boot() {
+  local iid region az failed=0
+  mkdir -p "$RUN"; install -d -m 700 "$STATE" || return 1
+  WORK=$(mktemp -d -p "$RUN") || return 1
+  trap 'rm -rf "$WORK"' EXIT
+  DEADLINE=$(($(now) + IMDS_BUDGET))
+
+  # Without an instance id there is no telling whether this is a new instance. Keep what is there, and
+  # let sshd start.
+  if ! request PUT api/token "$WORK/token" || ! TOKEN=$(<"$WORK/token") || ! iid=$(metadata instance-id); then
+    warn "continuing without instance metadata; a new instance will be set up on the next boot"
+    missing_host_keys
+    return 1
+  fi
+  region=$(metadata placement/region) || failed=1
+  az=$(metadata placement/availability-zone) || failed=1
+  printf '%s=%s\n' INSTANCE_ID "$iid" REGION "$region" AVAILABILITY_ZONE "$az" > "$WORK/state"
+  chmod 644 "$WORK/state"; mv "$WORK/state" "$RUN/state"
+
+  if [[ -f $STATE/instance-id && $(<"$STATE/instance-id") == "$iid" ]]; then
+    log "instance $iid, already set up"
+    missing_host_keys || failed=1
+    return $failed
+  fi
+
+  log "new instance $iid"
+  set_hostname       || { warn "could not set the hostname"; failed=1; }
+  new_host_keys      || { warn "could not generate SSH host keys"; failed=1; }
+  install_login_keys || { warn "could not install the SSH login key"; failed=1; }
+  fetch_user_data    || { warn "could not fetch or store user-data"; failed=1; }
+  if [[ $failed -ne 0 ]]; then
+    warn "setup of $iid is incomplete: user-data not run, trying again on the next boot"
+    return 1
+  fi
+  # First hand over the script, then record the id: if the machine dies in between, the next boot
+  # stores the script again. `sync` so that the record never outlives the files it vouches for.
+  [[ ! -f $STATE/user-data.new ]] || mv "$STATE/user-data.new" "$STATE/user-data.pending" || return 1
+  sync
+  echo "$iid" > "$STATE/instance-id.new" && mv "$STATE/instance-id.new" "$STATE/instance-id"
+}
+
+# At most once: the script stops being pending before it starts, also if it then fails or reboots.
+user_data() {
+  mv "$STATE/user-data.pending" "$STATE/user-data" || return 1
+  sync
+  log "running user-data"
+  "$STATE/user-data"
+  local rc=$?
+  if [[ $rc -eq 0 ]]; then log "user-data finished"; else warn "user-data failed with exit code $rc"; fi
+  return $rc
+}
+
+case ${1:-} in
+  boot) boot ;;
+  user-data) user_data ;;
+  http) shift; http "$@" ;;
+  *) echo "usage: sal-init boot | user-data" >&2; exit 2 ;;
+esac

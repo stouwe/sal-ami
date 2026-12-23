@@ -1,0 +1,4 @@
+#!/bin/sh
+set -e
+dpkg-divert --package sal-ami-no-python --add --rename --divert /usr/lib/grub/grub-sort-version.python \
+  /usr/lib/grub/grub-sort-version

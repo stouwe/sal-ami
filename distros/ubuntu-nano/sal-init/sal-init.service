@@ -1,0 +1,21 @@
+[Unit]
+Description=Set up a new EC2 instance (SSH keys, hostname)
+# networkd only has to be running: sal-init retries until the metadata service answers.
+Wants=systemd-networkd.service
+After=systemd-networkd.service
+# Openssh's own first-boot key generation (resolute), so the two never write the keys together.
+After=sshd-keygen.service
+# sshd needs the host keys and the login key. With ssh.socket, connections made earlier wait in its backlog.
+Before=ssh.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/sal-init/sal-init boot
+# Backstop. Metadata requests have their own limit of 60 s for all of them together.
+TimeoutStartSec=180
+# Also to the EC2 console output: when this fails, there may be no way to log in and read the journal.
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target

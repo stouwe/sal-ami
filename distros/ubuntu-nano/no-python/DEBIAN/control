@@ -1,0 +1,9 @@
+Package: sal-ami-no-python
+Version: 1
+Architecture: all
+Maintainer: sal-ami
+Provides: python3, python3-apt
+Description: stand-in for the Python that GRUB depends on
+ Ubuntu's GRUB depends on python3 and python3-apt for one helper, grub-sort-version. This package
+ replaces that helper with a shell script. The real python3 can be installed next to it. (It must not
+ conflict with python3: apt then removes GRUB when something needs python3 but not python3-apt.)
