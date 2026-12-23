@@ -161,7 +161,7 @@ STEPS=(login-keys user-data placement hostname)
 # Adds the instance's key pair(s) to the login user's authorized_keys. Like cloud-init, it keeps keys
 # that are already there (an AMI made from a running instance).
 step_login-keys() {
-  local rc entry index name uid gid home again=0 missing=0
+  local rc entry index name uid gid home again=0 missing=0 found=0
   request GET meta-data/public-keys/ "$WORK/key-list"; rc=$?
   if [[ $rc -eq 2 ]]; then log "no EC2 key pair for this instance"; return 0; fi
   [[ $rc -eq 0 ]] || return $rc
@@ -170,6 +170,7 @@ step_login-keys() {
   while IFS= read -r entry || [[ -n $entry ]]; do           # one line per key: <index>=<key pair name>
     index=${entry%%=*}
     [[ $index =~ ^[0-9]+$ ]] || continue
+    found=1
     request GET "meta-data/public-keys/$index/openssh-key" "$WORK/key"; rc=$?
     if [[ $rc -eq 0 && -s $WORK/key ]]; then
       { cat "$WORK/key"; echo; } >> "$WORK/keys"
@@ -177,6 +178,7 @@ step_login-keys() {
     else warn "the metadata service lists SSH key $index but doesn't have it"; missing=1
     fi
   done < "$WORK/key-list"
+  [[ $found -eq 1 ]] || { warn "no SSH login key: the metadata service's list of key pairs is not one"; return 2; }
 
   if [[ -s $WORK/keys ]]; then
     while IFS=: read -r name _ uid gid _ home _; do [[ $name == "$LOGIN_USER" ]] && break; done < "$ROOT/etc/passwd"
@@ -220,7 +222,7 @@ add_keys() {
   while IFS= read -r key; do
     [[ -n $key ]] || continue
     count=$((count + 1))
-    grep -qxF -- "$key" "$new" || echo "$key" >> "$new" || return 1
+    grep -qxF -- "$key" "$new" || printf '%s\n' "$key" >> "$new" || return 1
   done
   mv -T "$new" "$keys" || return 1
   log "$count SSH key(s) from the instance's key pair installed for $LOGIN_USER"
@@ -228,9 +230,15 @@ add_keys() {
 
 # Stores user-data as user-data.pending if it is a script. Anything else is reported and never executed.
 step_user-data() {
-  local rc first
-  # The machine died right after an earlier boot did this step. Never store the script a second time.
-  [[ ! -e $STATE/user-data.pending && ! -e $STATE/user-data ]] || return 0
+  local rc first kind
+  # Never store the script a second time. Either the machine died right after an earlier boot did this step, or
+  # someone put the step back on the list to run the script again.
+  if [[ -e $STATE/user-data.pending ]]; then log "the user-data script is stored already and will run"; return 0; fi
+  if [[ -e $STATE/user-data ]]; then
+    warn "user-data not fetched: this instance's script was started before, and it runs at most once." \
+      "To run it again, remove ${STATE#"$ROOT"}/user-data and put user-data in ${STATE#"$ROOT"}/todo"
+    return 0
+  fi
   request GET user-data "$WORK/user-data"; rc=$?
   [[ $rc -eq 2 ]] && return 0
   [[ $rc -eq 0 ]] || return $rc
@@ -240,14 +248,19 @@ step_user-data() {
       mv "$STATE/user-data.new" "$STATE/user-data.pending"
     return
   fi
+  # Only the kind goes to the log and the console, nothing of the content: it may be secret.
   first=$(head -c 80 "$WORK/user-data" | head -n 1 | tr -cd '[:print:]')
   case $first in
-    '#cloud-config'*|'#include'*|'#cloud-'*|'#part-'*|'## template:'*) ;;
-    'Content-Type: multipart'*|'MIME-Version:'*) first='a MIME multipart document' ;;
-    *) first='not a script' ;;   # don't log unknown content, it may be secret
+    '#cloud-config'*) kind='#cloud-config' ;;
+    '#include'*) kind='#include' ;;
+    '#cloud-boothook'*) kind='#cloud-boothook' ;;
+    '#cloud-'*|'#part-'*) kind='for cloud-init' ;;
+    '## template:'*) kind='a cloud-init template' ;;
+    'Content-Type: multipart'*|'MIME-Version:'*) kind='a MIME multipart document' ;;
+    *) kind='not a script' ;;
   esac
-  cmp -s -n 2 "$WORK/user-data" <(printf '\x1f\x8b') && first='gzip data'
-  warn "USER-DATA IGNORED ($first): this image has no cloud-init and only runs user-data that starts with #!"
+  cmp -s -n 2 "$WORK/user-data" <(printf '\x1f\x8b') && kind='gzip data'
+  warn "USER-DATA IGNORED ($kind): this image has no cloud-init and only runs user-data that starts with #!"
 }
 
 # For the state file.
@@ -279,6 +292,22 @@ save() {
 
 recorded_id() { sed -n 's/^INSTANCE_ID=//p' "$STATE/instance" 2>/dev/null; }
 
+# read_todo: sets todo to the steps in $STATE/todo. People edit that file, so a name that isn't a step is worth a
+# warning (one: it is taken out).
+read_todo() {
+  local name names=() unknown=()
+  [[ -s $STATE/todo ]] || return
+  read -r -d '' -a names < <(tr '\r' '\n' < "$STATE/todo")      # also with Windows line ends
+  for name in "${names[@]}"; do
+    if [[ " ${STEPS[*]} " == *" $name "* ]]; then todo+=("$name"); else unknown+=("$name"); fi
+  done
+  [[ ${#unknown[@]} -gt 0 ]] || return
+  for name in "${unknown[@]}"; do
+    warn "unknown step in ${STATE#"$ROOT"}/todo, ignored: $(tr -cd '[:print:]' <<<"${name:0:80}") (there are: ${STEPS[*]})"
+  done
+  save todo "${todo[@]}"
+}
+
 # give_up <step...>: the steps can't work, now or later
 give_up() { [[ $# -eq 0 ]] || warn "not done, and not tried again: $*"; }
 
@@ -309,7 +338,7 @@ boot() {
     # then start the original again. Single missing types stay away: those were removed on purpose.
     make_host_keys || failed=1
   fi
-  [[ ! -s $STATE/todo ]] || mapfile -t todo < "$STATE/todo"
+  read_todo
 
   if [[ -z $iid ]]; then
     # There is no telling whether this is a new instance. If the instance was set up before, assume that it
@@ -334,7 +363,6 @@ boot() {
     if [[ $rc -eq 1 ]]; then left=("${todo[@]}"); else never=("${todo[@]}"); fi
   else
     for step in "${todo[@]}"; do
-      [[ " ${STEPS[*]} " == *" $step "* ]] || continue
       DEADLINE=$(($(now) + (IMDS_BUDGET + 3) / 4))
       "step_$step"
       case $? in 0) ;; 1) left+=("$step") ;; *) never+=("$step") ;; esac

@@ -96,6 +96,10 @@ cat > "$WORK/user-data" <<EOT
 #!/bin/sh -e
 printf '[Time]\\nNTP=ntp.ubuntu.com\\n' > /etc/systemd/timesyncd.conf.d/90-qemu-test.conf
 systemctl restart systemd-timesyncd
+# A unit that waits for the whole boot, as packages have. This fails, and the script with it, if that waits for the script.
+printf '[Unit]\\nAfter=multi-user.target\\n[Service]\\nType=oneshot\\nExecStart=/bin/true\\n' > /run/systemd/system/after-boot.service
+systemctl daemon-reload
+timeout 60 systemctl start after-boot.service
 EOT
 ;;
 *) fail "no user-data for TEST_INIT=$TEST_INIT" ;;

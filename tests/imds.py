@@ -10,8 +10,9 @@ X-aws-ec2-metadata-token gets 401. Each request is logged as
 An empty user-data or pubkey file means the instance has none: 404, as on EC2.
 <mac> must match the guest NIC so cloud-init's network config applies to it.
 <faults-file> (JSON, read on every request) replaces answers: {"<path after /latest>": {"status": 200,
-"body": "...", "framing": "none|short|chunked", "lengths": ["5", "9"]}}. none: no Content-Length;
-short: the connection closes halfway through the body; lengths: these Content-Length headers instead.
+"body": "...", "framing": "none|short|cut|chunked", "lengths": ["5", "9"]}}. none: no Content-Length;
+short: the connection closes halfway through the body; cut: before the end of the headers; lengths: these
+Content-Length headers (with chunked: as well).
 """
 import json, os, socket, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -112,15 +113,22 @@ class H(BaseHTTPRequestHandler):
         if framing == "chunked":
             self.send_header("Transfer-Encoding", "chunked")
             body = b"%x\r\n%s\r\n0\r\n\r\n" % (len(body), body)
-        self.end_headers()
-        self.wfile.write(body)
+        if framing == "cut":
+            self.flush_headers()
+        else:
+            self.end_headers()
+            self.wfile.write(body)
         self.close_connection = True
         return True
     def do_PUT(self):
         if self.fault():
             return
         if self.path == "/latest/api/token":
-            self.send(200, TOKEN)
+            ttl = self.headers.get("X-aws-ec2-metadata-token-ttl-seconds", "")
+            if ttl.isdigit() and 1 <= int(ttl) <= 21600:
+                self.send(200, TOKEN)
+            else:
+                self.send(400)   # as EC2
         else:
             self.send(404)
     def do_GET(self):

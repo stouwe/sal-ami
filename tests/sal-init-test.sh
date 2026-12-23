@@ -54,9 +54,13 @@ agent() {  # agent <command>: sets RC and SECS
   SECS=$((SECONDS - start))
 }
 dmi() { echo "$1" > "$R/sys/class/dmi/id/board_asset_tag"; }   # as on Nitro; without it: IMDS only
+# no_keygen <command...>: with an ssh-keygen that fails
+no_keygen() { PATH=$WORK/no-keygen-bin:$PATH "$@"; }
+mkdir "$WORK/no-keygen-bin"; printf '#!/bin/sh\nexit 1\n' > "$WORK/no-keygen-bin/ssh-keygen"; chmod +x "$WORK/no-keygen-bin/ssh-keygen"
 todo() { xargs < "$R/var/lib/sal-init/todo"; }
 faults() { cat > "${R%/root}/faults"; }
 pending() { [[ -e $R/var/lib/sal-init/user-data.pending ]] && echo pending || echo none; }
+state_mode() { stat -c %a "$R/run/sal-init/state"; }
 host_key() { cat "$R/etc/ssh/ssh_host_ed25519_key.pub"; }
 
 echo "--- new instance with a key pair and a script (binary payload) ---"
@@ -78,6 +82,7 @@ check "modes and owner" "700 $(id -u) 600 $(id -u)" \
 check "hostname (short)" ip-10-0-0-1 "$(cat "$R/etc/hostname")"
 check "host keys replaced" yes "$(grep -q '^ssh-ed25519 ' "$R/etc/ssh/ssh_host_ed25519_key.pub" && echo yes)"
 check "state file" "INSTANCE_ID=$IID REGION=us-east-1 AVAILABILITY_ZONE=us-east-1a" "$(xargs < "$R/run/sal-init/state")"
+check "state file: anyone may read it" 644 "$(state_mode)"
 check "nothing left to do" "" "$(todo)"
 FP=$(ssh-keygen -lf "$R/etc/ssh/ssh_host_ed25519_key.pub")
 check "fingerprint on the console" 1 "$(sed -n '/^-----BEGIN SSH HOST KEY FINGERPRINTS-----$/,/^-----END SSH HOST KEY FINGERPRINTS-----$/p' \
@@ -98,6 +103,7 @@ echo "--- same instance, next boot ---"
 rm "$R"/etc/ssh/ssh_host_rsa_key*
 before=$(host_key); echo mine > "$R/etc/hostname"; agent boot
 check "agent succeeds" 0 "$RC"
+check "state file: anyone may read it" 644 "$(state_mode)"
 check "host keys unchanged" "$before" "$(host_key)"
 check "a removed host key type stays away" "" "$(cd "$R/etc/ssh" && find . -name '*rsa*')"
 check "makes no new ones" 0 "$(grep -c 'host keys generated' "$LOG" || true)"
@@ -118,16 +124,24 @@ for id in "$IID" ""; do
 done
 rm "$R"/etc/ssh/ssh_host_*; : > "$R/etc/ssh/ssh_host_rsa_key"; IMDS=$PORT; PORT=1; agent boot; PORT=$IMDS
 check "metadata service gone, only an empty key left: new host keys" "0 ssh-ed25519" "$RC $(host_key | cut -d' ' -f1)"
+rm "$R"/etc/ssh/ssh_host_*; no_keygen agent boot
+check "none can be made: fails, still set up" "1 already set up" "$RC $(grep -o 'already set up' "$LOG")"
+logged "warns" "no SSH host keys: sshd can't start"
 
 echo "--- no key pair, #cloud-config user-data ---"
 new_case cloud-config
-printf '#cloud-config\nhostname: x\n' > "$WORK/cloud-config/user-data"
+printf '#cloud-config hunter2\nhostname: x\n' > "$WORK/cloud-config/user-data"
 imds cloud-config; agent boot
 check "agent succeeds" 0 "$RC"
 check "no authorized_keys" no "$([[ -e $R/home/tester/.ssh/authorized_keys ]] && echo yes || echo no)"
 logged "logs that there is no key pair" "no EC2 key pair"
 logged "warns about #cloud-config" "USER-DATA IGNORED (#cloud-config)"
 check "nothing to execute" "" "$(find "$R/var/lib/sal-init" -name 'user-data*')"
+for first in '#cloud-config' '#include' '#cloud-boothook' '#cloud-x' '#part-handler' '## template: jinja' 'MIME-Version: 1.0' ''; do
+  new_case kind; echo "$first hunter2" > "$WORK/kind/user-data"; imds kind; agent boot
+  check "'$first': ignored, and nothing of it in the log" "1 0" \
+    "$(grep -c 'USER-DATA IGNORED (' "$LOG") $(grep -c hunter2 "$LOG" || true)"; rm -r "$WORK/kind"
+done
 
 echo "--- gzip user-data ---"
 new_case gzip
@@ -167,6 +181,7 @@ BUDGET=30 agent boot
 check "agent succeeds" 0 "$RC"
 check "uses the short budget" yes "$([[ $SECS -le 5 ]] && echo yes || echo "${SECS}s")"
 check "state file from the record" "INSTANCE_ID=$IID REGION=us-east-1 AVAILABILITY_ZONE=us-east-1a" "$(xargs < "$R/run/sal-init/state")"
+check "state file: anyone may read it" 644 "$(state_mode)"
 check "host keys unchanged" "$before" "$(host_key)"
 logged "warns" "continuing as the instance recorded earlier: $IID"
 
@@ -249,13 +264,24 @@ check "three key pairs, one 404: the others are installed" "0 ssh-ed25519 AAAAke
 logged "warns" "lists SSH key 1 but doesn't have it"; logged "warns that it gives up" "not tried again: login-keys"
 next_boot; check "next boot: done" 0 "$RC"
 
+for list in 'smoke' '<html>\\n</html>' ''; do
+  partial list; printf '{"/meta-data/public-keys/": {"body": "%b"}}' "$list" | faults; agent boot
+  check "key list '$list': no keys, the other steps work" "0 none pending" \
+    "$RC $(ls "$R/home/tester/.ssh" 2>/dev/null || echo none) $(pending)$(todo)"
+  logged "warns" "list of key pairs is not one"; rm -r "$WORK/list"
+done
+new_case odd-key; printf 'ssh-ed25519 AAAAkey pair\n-n\n-e x\\ty\n' > "$WORK/odd-key/key.pub"
+imds odd-key; agent boot
+check "lines that look like echo's options are copied as they are" "0 same" \
+  "$RC $(cmp "$WORK/odd-key/key.pub" "$R/home/tester/.ssh/authorized_keys" && echo same)"
+
 for link in .ssh .ssh/authorized_keys; do
   partial symlink; echo root > "$R/target"; mkdir "$R/dir"; dir_mode=$(stat -c %a "$R/dir")
   if [[ $link == .ssh ]]; then ln -s ../../dir "$R/home/tester/.ssh"
   else mkdir "$R/home/tester/.ssh"; ln -s ../../../target "$R/home/tester/.ssh/authorized_keys"; fi
   agent boot
-  check "$link is a symlink: left alone, and so is its target" "0 link $dir_mode pending" \
-    "$RC $([[ -L $R/home/tester/$link ]] && echo link) $(stat -c %a "$R/dir")$(ls "$R/dir") $(pending)$(todo)"
+  check "$link is a symlink: left alone, and so is its target" "0 link $dir_mode root pending" \
+    "$RC $([[ -L $R/home/tester/$link ]] && echo link) $(stat -c %a "$R/dir")$(ls "$R/dir") $(cat "$R/target") $(pending)$(todo)"
   logged "warns" "$link is a symbolic link"; rm -r "$WORK/symlink"
 done
 
@@ -293,10 +319,13 @@ printf '{"/user-data": {"body": "#!/bin/sh\\necho one\\necho two\\n", "framing":
 check "user-data cut off: not stored" "1 user-data 1 ip-10-0-0-1" "$RC $(todo) $(login_key) $(cat "$R/etc/hostname")"
 check "nothing to execute" "" "$(find "$R/var/lib/sal-init" -name 'user-data*')"
 rm "$WORK/short/faults"; next_boot; check "next boot: stores it" "0 pending" "$RC $(todo)$(pending)"
+partial cut; faults <<< '{"/user-data": {"body": "#!/bin/sh", "framing": "cut"}}'; agent boot
+check "answer cut off inside the headers: tried again" "1 user-data" "$RC $(todo)"
+rm "$WORK/cut/faults"; next_boot; check "next boot: stores it" "0 pending" "$RC $(todo)$(pending)"
 
 echo "--- user-data without one usable length: never used, not asked for again ---"
 # The body is 28 bytes long.
-for how in '"framing": "none"' '"framing": "chunked"' '"lengths": ["28", "10"]' '"lengths": ["10", "28"]' '"lengths": [""]' \
+for how in '"framing": "none"' '"framing": "chunked"' '"lengths": ["28"], "framing": "chunked"' '"lengths": ["28", "10"]' '"lengths": ["10", "28"]' '"lengths": [""]' \
   '"lengths": ["28x"]' '"lengths": ["65537"]' '"lengths": ["999999999"]'; do
   partial length; printf '{"/user-data": {"body": "#!/bin/sh\\necho one\\necho two\\n", %s}}' "$how" | faults; agent boot
   check "$how" "0 1 1 " "$RC $(login_key) $(grep -c ' /latest/user-data' "$WORK/length/imds.log") $(todo)$(find "$R/var/lib/sal-init" -name 'user-data*')"
@@ -319,6 +348,22 @@ next_boot; check "next boot: no warnings" "0 0" "$RC $(grep -c '^<4>' "$LOG" || 
 rm "$WORK/off/faults"; echo login-keys > "$R/var/lib/sal-init/todo"; next_boot
 check "a step put back on the list by hand is done" "0 1 none" "$RC $(login_key) $(pending)$(todo)"
 
+echo "--- the list edited by hand ---"
+partial edited; agent boot; echo mine > "$R/etc/hostname"
+printf 'login_keys\r\nhostname\r\n\r\n' > "$R/var/lib/sal-init/todo"; next_boot
+check "Windows line ends: the known step is done" "0 ip-10-0-0-1" "$RC $(cat "$R/etc/hostname")$(todo)"
+logged "warns about the other" "unknown step in /var/lib/sal-init/todo, ignored: login_keys (there are: login-keys user-data"
+check "once, and not about empty lines" 1 "$(grep -c 'unknown step' "$LOG")"
+echo reboot > "$R/var/lib/sal-init/todo"; next_boot
+check "only an unknown one: warns, nothing to do" "0 1" "$RC $(grep -c 'unknown step' "$LOG")$(todo)"
+next_boot; check "next boot: no warning" "0 0" "$RC $(grep -c '^<4>' "$LOG" || true)"
+echo user-data > "$R/var/lib/sal-init/todo"; next_boot
+check "user-data, not yet run: stays pending" "0 pending" "$RC $(pending)$(todo)"; logged "says so" "stored already and will run"
+agent user-data; echo user-data > "$R/var/lib/sal-init/todo"; next_boot
+check "user-data that ran: not again" "0 none" "$RC $(pending)$(todo)"; logged "says how" "remove /var/lib/sal-init/user-data and"
+rm "$R/var/lib/sal-init/user-data"; echo user-data > "$R/var/lib/sal-init/todo"; next_boot
+check "doing that works" "0 pending" "$RC $(pending)$(todo)"
+
 partial off-no-id; faults <<< '{"/api/token": {"status": 403}}'; agent boot
 check "without a hardware id: not recorded" "0 ssh-ed25519 no" \
   "$RC $(host_key | cut -d' ' -f1) $([[ -e $R/var/lib/sal-init/instance ]] && echo yes || echo no)"
@@ -331,8 +376,7 @@ echo user-data > "$R/var/lib/sal-init/todo"; next_boot
 check "the script is not stored again" "0 none" "$RC $(todo)$(pending)"
 
 echo "--- host keys can't be made ---"
-partial no-keygen; mkdir "$R/bin"; printf '#!/bin/sh\nexit 1\n' > "$R/bin/ssh-keygen"; chmod +x "$R/bin/ssh-keygen"
-PATH=$R/bin:$PATH agent boot
+partial no-keygen; no_keygen agent boot
 check "fails, not recorded, no user-data" "1 none no" "$RC $(pending) $([[ -e $R/var/lib/sal-init/instance ]] && echo yes || echo no)"
 agent boot; check "next boot: starts over" "0 pending" "$RC $(todo)$(pending)"
 
