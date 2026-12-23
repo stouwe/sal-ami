@@ -323,11 +323,17 @@ check_alive() {
 # wait_boot <previous boot id or "">: sets BOOT_ID to the new boot id. Not run in $(...): its
 # failed/error calls must exit the script itself.
 wait_boot() {
-  local id start=$SECONDS
+  local id start=$SECONDS asked=$SECONDS
   while (( SECONDS - start < TIMEOUT )); do
     check_alive
-    if id=$(gssh 60 cat /proc/sys/kernel/random/boot_id 2>"$WORK/ssh.err" </dev/null) && [[ -n "$id" && "$id" != "$1" ]]; then
-      BOOT_ID=$id; return 0
+    if id=$(gssh 60 cat /proc/sys/kernel/random/boot_id 2>"$WORK/ssh.err" </dev/null) && [[ -n "$id" ]]; then
+      if [[ "$id" != "$1" ]]; then BOOT_ID=$id; return 0; fi
+      # Still the previous boot. The reboot command may never have arrived: on a CPU-throttled burstable
+      # instance a login can take longer than that command's timeout. Ask again; harmless if a reboot is under way.
+      if (( SECONDS - asked >= 60 )); then
+        echo "still the previous boot after $((SECONDS - start))s: asking for the reboot again"
+        gssh 60 sudo -n systemctl reboot </dev/null || true; asked=$SECONDS
+      fi
     fi
     grep -q 'REMOTE HOST IDENTIFICATION HAS CHANGED' "$WORK/ssh.err" && failed "SSH host key changed across reboot"
     sleep 5
