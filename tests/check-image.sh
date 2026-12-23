@@ -16,7 +16,7 @@ MIN_FREE_MIB=${MIN_FREE_MIB:-300}
 case "$ARCH" in amd64) EFI_BIN=BOOTX64.EFI ;; arm64) EFI_BIN=BOOTAA64.EFI ;; *) exit 1 ;; esac
 
 MNT=$(mktemp -d); TMP=$(mktemp -d); LOOP=
-# shellcheck disable=SC2317  # invoked by the EXIT trap
+# shellcheck disable=SC2329  # invoked by the EXIT trap
 cleanup() {
   set +e
   mountpoint -q "$MNT/boot/efi" && umount "$MNT/boot/efi"
@@ -99,21 +99,18 @@ check sshd-password-auth "PasswordAuthentication no" "$(cat "$MNT"/etc/ssh/sshd_
 # --- kernel modules (see distros/ubuntu/dpkg-kernel-modules.conf) -----------
 KVER=$(find "$MNT/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -1)   # newest
 MODDIR=$MNT/usr/lib/modules/$KVER
-# Required: boot-critical drivers, then a sample of what servers use. --show-depends resolves all
-# dependencies through modules.dep and modules.builtin, for the image's kernel; the files must exist too.
+# Required: boot-critical drivers, a sample of what servers use, and what NVIDIA's driver links against. Only
+# says that the module itself is there; module-deps below checks what they need.
 missing=
 for m in nvme virtio_pci virtio_blk virtio_net virtio_scsi virtio_console ext4 vfat 8250_pci ena \
          efa mlx5_ib ib_umad overlay squashfs fuse xfs btrfs nfs nfsd cifs isofs udf nls_iso8859_1 \
          nf_tables ip_tables br_netfilter ip_vs veth vxlan geneve wireguard bonding macvlan ipvlan tun vrf \
          openvswitch tls sctp dm_crypt dm_thin_pool raid1 loop nbd zram iscsi_tcp ib_iser kvm vhost_net \
-         ipmi_si virtio_rng virtio_balloon virtio_gpu drm_display_helper; do
-  if out=$(modprobe -d "$MNT" -S "$KVER" --show-depends "$m" 2>&1); then
-    while read -r verb file _; do
-      if [[ $verb == insmod && ! -f $file ]]; then missing+=" $m(${file##*/})"; fi
-    done <<<"$out"
-  else missing+=" $m"; fi
+         ipmi_si virtio_rng virtio_balloon virtio_gpu video ecc drm_ttm_helper drm_display_helper \
+         hid_generic usbhid uhid vhci_hcd ftdi_sio; do
+  modprobe -d "$MNT" -S "$KVER" --show-depends "$m" >/dev/null 2>&1 || missing+=" $m"
 done
-[[ -z "$missing" ]] && ok modules-required "all resolvable for $KVER" || bad modules-required "missing:$missing"
+[[ -z "$missing" ]] && ok modules-required "all present in $KVER" || bad modules-required "missing:$missing"
 # Excluded: at least one representative of each class, so an exclusion that stops matching is noticed.
 none modules-excluded "excluded kernel modules" "usr/lib/modules/$KVER" -name '*.ko*' \( \
   -path '*/drivers/net/wireless/*' -o -path '*/net/mac80211/*' -o -path '*/drivers/net/dsa/*' \
@@ -122,17 +119,40 @@ none modules-excluded "excluded kernel modules" "usr/lib/modules/$KVER" -name '*
   -o -path '*/drivers/gpu/drm/nouveau/*' -o -path '*/drivers/gpu/drm/panel/*' -o -path '*/drivers/video/fbdev/*' \
   -o -path '*/drivers/infiniband/hw/irdma/*' -o -path '*/drivers/scsi/qla2xxx/*' -o -path '*/drivers/mtd/*' \
   -o -path '*/drivers/mmc/*' -o -path '*/drivers/iio/*/*' -o -path '*/drivers/comedi/*' -o -path '*/drivers/staging/*' \
-  -o -path '*/drivers/hid/*' -o -path '*/drivers/usb/gadget/*' -o -path '*/drivers/power/supply/*' \
+  -o -path '*/drivers/hid/hid-logitech*' -o -path '*/drivers/usb/gadget/*' -o -path '*/drivers/power/supply/*' \
   -o -path '*/drivers/clk/*' -o -path '*/drivers/pinctrl/*' -o -path '*/drivers/regulator/*' \)
-none unused-data "excluded data files" usr/lib/udev/hwdb.d usr/lib/grub usr/share boot/grub -type f \( \
+none unused-data "excluded data files" usr/lib/udev/hwdb.d usr/lib/grub usr/share boot/grub \( -type f -o -type l \) \( \
   -name 20-OUI.hwdb -o -path '*/monolithic/*' -o -name unicode.pf2 -o -path '*/coreutils/locales/*/fr-FR.ftl' \
-  -o -path 'usr/share/man/*' \)
-# Kept modules that need an excluded one. Leaf drivers for absent hardware are fine here, so this
-# doesn't fail; anything a server might load is not, and should be fixed in the exclusion list.
-dangling=$(export LC_ALL=C; cd "$MODDIR"; find . -name '*.ko*' -print0 | xargs -0 modinfo -F name | sort -u > "$TMP/have"
-  sed 's|.*/||; s|\.ko.*||; y|-|_|' modules.builtin >> "$TMP/have"; sort -u -o "$TMP/have" "$TMP/have"
-  find . -name '*.ko*' -print0 | xargs -0 modinfo -F depends | tr ',' '\n' | tr - _ | grep . | sort -u | comm -23 - "$TMP/have" | xargs)
-echo "INFO modules: $(find "$MODDIR" -name '*.ko*' | wc -l) files, $(du -sm "$MODDIR" | cut -f1) MiB; excluded modules some kept ones depend on: ${dangling:-none}"
+  -o -path 'usr/share/man/*' -o -path 'usr/share/locale/*' -o -path 'usr/share/doc/*/changelog*' \)
+# Exclusions must take directories and symlinks along too.
+none empty-dirs "empty directories of excluded files" "usr/lib/modules/$KVER/kernel" usr/lib/grub usr/share/man \
+  usr/share/locale usr/share/coreutils -mindepth 1 -type d -empty
+dangling=   # targets are resolved inside the image, not on this host
+while read -r link; do
+  p=$link
+  while [[ -L "$MNT/$p" ]]; do
+    t=$(readlink "$MNT/$p"); if [[ $t == /* ]]; then p=$t; else p=$(dirname "$p")/$t; fi
+  done
+  [[ -e "$MNT/$p" ]] || dangling+=" $link"
+done < <(cd "$MNT" && find usr/share/{doc,man,locale} usr/lib/modules -type l)
+[[ -z "$dangling" ]] && ok symlinks "none dangling in usr/share/{doc,man,locale} and usr/lib/modules" || bad symlinks "dangling:$dangling"
+# No kept module may need an excluded one.
+ALLOW=distros/$DISTRO/kernel-modules-dangling
+if out=$("$ROOT_DIR/tests/module-deps.sh" "$MODDIR" "$ROOT_DIR/$ALLOW" 2>&1); then
+  ok module-deps "all dependencies present, or listed in $ALLOW"
+else
+  bad module-deps "$(wc -l <<<"$out") kept module(s) need one that isn't installed:"
+  # shellcheck disable=SC2001  # indents every line
+  sed 's/^/  /' <<<"$out"
+  echo "  If a server may load it, re-include what it needs in distros/$DISTRO/dpkg-kernel-modules.conf;"
+  echo "  if it drives hardware EC2 doesn't have, add a line to $ALLOW."
+fi
+# initramfs_config's hook (lib/bootloader.sh) ran. Its disk drivers are built in, so a boot test can't tell.
+lsinitramfs "$MNT/boot/initrd.img-$KVER" > "$TMP/initrd" || true   # unreadable: fails below
+missing=
+for m in ena xfs btrfs; do grep -qE "/$m\.ko(\.|$)" "$TMP/initrd" || missing+=" $m"; done
+[[ -z "$missing" ]] && ok initrd-modules "ena xfs btrfs" || bad initrd-modules "not in the initrd:$missing"
+echo "INFO modules: $(find "$MODDIR" -name '*.ko*' | wc -l) files, $(du -sm "$MODDIR" | cut -f1) MiB"
 echo "INFO initrd: $(( $(stat -c %s "$MNT/boot/initrd.img-$KVER") / 1048576 )) MiB"
 
 # --- size budget ------------------------------------------------------------

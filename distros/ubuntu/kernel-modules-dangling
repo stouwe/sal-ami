@@ -1,0 +1,41 @@
+# Modules the image keeps although a module they need is excluded (dpkg-kernel-modules.conf), so they
+# can't load. Only drivers for hardware EC2 doesn't have belong here, one per line: <module> <reason>.
+# tests/check-image.sh fails for every other such module. If a new kernel adds one:
+#  - a driver for absent hardware: add a line here;
+#  - anything a server might load: re-include what it needs in dpkg-kernel-modules.conf instead.
+# Not every kernel or arch has all of these; lines that don't apply are harmless.
+
+# USB-attached GPIO/I2C bridges in laptops
+gpio_ljca               Intel La Jolla Cove adapter
+i2c_ljca                Intel La Jolla Cove adapter
+gpio_usbio              Intel USB I/O expander
+i2c_usbio               Intel USB I/O expander
+# Laptop and PC parts
+amd_sfh_tabletmode      AMD laptop sensor hub
+amdxdna                 AMD laptop NPU
+rtc_wilco_ec            Chromebook controller
+extcon_ptn5150          USB-C connector chip
+extcon_rtk_type_c       Realtek SoC USB-C connector
+# Host power management; a guest doesn't get it, and the image can't boot on x86 .metal (BIOS only)
+intel_rapl_tpmi         Xeon power limits
+# Function of an excluded NIC
+bnxt_fwctl              Broadcom NIC firmware control
+# Arm SoCs that aren't Graviton
+dpaa2_caam              NXP Layerscape
+dpaa2_qdma              NXP Layerscape
+i2c_qcom_geni           Qualcomm
+ipa                     Qualcomm modem
+qcom_cpufreq_nvmem      Qualcomm
+qcom_geni_serial        Qualcomm
+qcom_glink_smem         Qualcomm
+qcom_smd                Qualcomm
+qcom_spmi_adc_tm5       Qualcomm
+qcom_spmi_adc_tm5_gen3  Qualcomm
+rpmpd                   Qualcomm
+slim_qcom_ngd_ctrl      Qualcomm
+mpfs_auto_update        Microchip PolarFire
+mpfs_rng                Microchip PolarFire
+rvu_cptcommon           Marvell OcteonTX2
+rvu_cptpf               Marvell OcteonTX2
+rvu_cptvf               Marvell OcteonTX2
+nvmem_u_boot_env        U-Boot environment in raw flash
