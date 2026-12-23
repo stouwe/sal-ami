@@ -2,6 +2,7 @@
 # Build a minimal raw disk image (GPT: ESP + ext4 root, UEFI/GRUB).
 # Usage: ./build.sh <distro> <release> <arch>     e.g. ./build.sh ubuntu noble amd64
 # Output: out/<distro>-<release>-<arch>/{image.raw,manifest.json,packages.tsv}
+# Env:    OUT_DIR (another output directory), SNAPSHOT, MIRROR, IMG_SIZE, ESP_SIZE
 set -euo pipefail
 
 DISTRO=${1:?usage: $0 <distro> <release> <arch>}
@@ -10,7 +11,7 @@ ARCH=${3:?}
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # sudo-rs ignores -E, so name the variables the build reads (proxies: debootstrap and apt).
-[[ $EUID -eq 0 ]] || exec sudo --preserve-env=SNAPSHOT,MIRROR,IMG_SIZE,ESP_SIZE,http_proxy,https_proxy,no_proxy,HTTP_PROXY,HTTPS_PROXY,NO_PROXY "$0" "$@"
+[[ $EUID -eq 0 ]] || exec sudo --preserve-env=OUT_DIR,SNAPSHOT,MIRROR,IMG_SIZE,ESP_SIZE,http_proxy,https_proxy,no_proxy,HTTP_PROXY,HTTPS_PROXY,NO_PROXY "$0" "$@"
 
 DISTRO_DIR="$ROOT_DIR/distros/$DISTRO"
 [[ -f "$DISTRO_DIR/config.sh" ]] || { echo "unknown distro: $DISTRO" >&2; exit 1; }
@@ -23,7 +24,7 @@ done
 
 IMG_SIZE=${IMG_SIZE:-1GiB}   # 1 GiB is the smallest EBS volume
 ESP_SIZE=${ESP_SIZE:-16MiB}
-OUT="$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH"
+OUT=$(realpath -m "${OUT_DIR:-$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH}")
 IMG="$OUT/image.raw"
 MNT="$OUT/mnt"
 LOOP=""
