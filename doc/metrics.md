@@ -1,7 +1,7 @@
 # Metrics: size and boot time over time
 
 Every image that `main` builds and that passes its EC2 smoke test leaves one line in `data/metrics.jsonl` on the
-`gh-pages` branch. GitHub Pages serves that branch as a page with charts.
+`gh-pages` branch. GitHub Pages serves that branch as [a page with charts](https://stouwe.github.io/sal-ami/).
 
 ## What is recorded
 
@@ -23,8 +23,8 @@ One JSON object per line, one line per AMI:
 Times that were not measured are null. Not recorded: account, subnet, instance ids, or anything else about the AWS setup.
 
 **Boot times are noisy.** It is one boot per image, on the Spot type that is cheapest at that moment, and the smoke test
-only tries to log in about every 5 seconds. Burstable types can also run out of CPU credits. Compare points of the
-same instance type, and look at the trend. For a real comparison, use a benchmark with several launches.
+only tries to log in about every 5 seconds. Compare points of the same instance type, and look at the trend. For a real
+comparison, see the [benchmarks](benchmarks.md), which launch every image several times.
 
 The records of 2026-12-11 to 2026-12-23 were made afterwards from artifacts and logs of old runs. `kernel_s` and
 `userspace_s` start on 2026-12-23.
@@ -40,7 +40,7 @@ The `metrics` job in `build.yml` runs after the smoke tests of all images, on `m
 
 It is the only job with `contents: write`, and it has no AWS credentials.
 
-If `bench/results/` has benchmark sessions (JSON), the page also compares with the official images. It shows the
+If [bench/results](../bench/README.md) has benchmark sessions, the page also compares with the official images. It shows the
 newest session that includes official images and has at least 3 launches per image, reduced to `data/bench.json`.
 
 ## The page

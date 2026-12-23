@@ -48,11 +48,12 @@ of an AMI](doc/benchmarks.md#first-launches-of-an-ami), which are usually slower
 ## Get an AMI
 
 The AMIs are **not public yet**: these commands work in the AWS account and region that publish them. To have them in
-yours, fork this repository and [set up the pipeline](doc/pipeline.md), or build an image locally (below) and register
-it with [publish/publish.sh](publish/publish.sh), which needs AWS credentials and `coldsnap` ([how](doc/pipeline.md#publish-ci)).
+yours, fork this repository and [set up the pipeline](doc/pipeline.md#set-it-up-in-your-own-account), or build an image
+locally (below) and register it with [publish/publish.sh](publish/publish.sh), which needs AWS credentials and `coldsnap`
+([how](doc/pipeline.md#publish-ci)). It prints the AMI id to launch.
 
-The newest tested image is in the SSM parameter `/sal-ami/<distro>/<release>/<arch>/latest`, with `ubuntu/noble` (24.04),
-`ubuntu/resolute` (26.04), the same two under `ubuntu-nano`, or `debian/trixie` (13), and `amd64` or `arm64`:
+The pipeline puts the newest tested image in the SSM parameter `/sal-ami/<distro>/<release>/<arch>/latest`, with
+`ubuntu/noble` (24.04), `ubuntu/resolute` (26.04), the same two under `ubuntu-nano`, or `debian/trixie` (13), and `amd64` or `arm64`:
 
     aws ssm get-parameter --name /sal-ami/ubuntu/noble/arm64/latest --query Parameter.Value --output text
 
@@ -74,7 +75,7 @@ Launch it on a 1 GiB volume:
 No AWS account needed. On an amd64 Ubuntu or Debian host, with sudo:
 
     sudo apt-get install debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk parted dosfstools \
-      e2fsprogs uuid-runtime zstd python3 openssh-client kmod initramfs-tools-core qemu-system-x86 qemu-utils ovmf
+      e2fsprogs uuid-runtime zstd python3 jq openssh-client kmod initramfs-tools-core qemu-system-x86 qemu-utils ovmf
 
     ./build.sh ubuntu noble amd64              # -> out/ubuntu-noble-amd64/image.raw
     tests/check-image.sh ubuntu noble amd64    # static checks and size budget
@@ -90,9 +91,10 @@ arm64 hosts, reproducible builds and what is tested: [doc/building.md](doc/build
 - [Image size](doc/size.md): what the Ubuntu images leave out, what that affects, and how to get it back
 - [Debian](doc/debian.md): how the Debian images differ from the Ubuntu ones and from Debian's own
 - [Upgrade test](doc/upgrade-test.md): kernel upgrades on 1 GiB, the settings that make them fit, and what those cost
-- [Building and testing locally](doc/building.md)
+- [Building and testing locally](doc/building.md), and adding a release or distro
 - [Pipeline](doc/pipeline.md): publishing, EC2 smoke test, promotion, retention, and the AWS setup
-- [Project principles](doc/project_principles.md): the design rules
+- [Project principles](doc/project_principles.md): the design rules, and what is where in the repository
+- [Known gaps](doc/known-gaps.md): what is not tested or not supported
 
 ## License
 

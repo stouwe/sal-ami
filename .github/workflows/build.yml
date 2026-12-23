@@ -202,7 +202,7 @@ jobs:
         run: UPGRADE=1 UPGRADE_REBOOT=last UPGRADE_SUMMARY=$GITHUB_STEP_SUMMARY tests/boot.sh ${{ matrix.image.distro }} ${{ matrix.image.release }} ${{ matrix.image.arch }}
 
   # Uploads the tested raw image as an EBS snapshot and registers a private candidate AMI.
-  # Only this job can get AWS credentials (OIDC -> vars.PUBLISH_ROLE_ARN).
+  # Its AWS credentials (OIDC -> vars.PUBLISH_ROLE_ARN) can create candidates only.
   publish:
     name: publish ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
     needs: [plan, lint, build-and-boot]

@@ -10,6 +10,7 @@ these stages. Each one needs only its own privileges (principle 4 in [project_pr
 | [Publish](#publish-ci) | the same on `main`, and PRs from branches in this repository | `PUBLISH_ROLE_ARN` | private candidate AMI |
 | [EC2 smoke test](#ec2-smoke-test-ci) | wherever an image was published | `SMOKE_TEST_ROLE_ARN` | AMI tagged `passed`, or deleted |
 | [Promotion](#promotion-ci) | `main` only | `PROMOTE_ROLE_ARN` | `/sal-ami/<distro>/<release>/<arch>/latest` |
+| [Metrics](metrics.md) | `main` only, after the smoke tests | none | a line per image on the `gh-pages` branch |
 | [Retention](#scheduled-rebuilds-and-retention-ci) | weekly and manual runs on `main` | `RETENTION_ROLE_ARN`, `RETIRE_ROLE_ARN` | old AMIs and snapshots removed |
 
 Each image goes through build → publish → smoke test → promote on its own: a failure of one image doesn't stop
@@ -19,9 +20,39 @@ first asks GitHub whether the same image's previous leg did its work in this run
 ([publish/upstream-leg.sh](../publish/upstream-leg.sh)). A failing `lint` job stops publishing, and so the smoke
 test and promotion, but not the build legs; a failing `plan` job stops everything that uses the image list.
 
-To run it in your own AWS account, fork the repository and do the setup in each section. A stage whose variables are
-not set is skipped. Publish, smoke test and promotion each need the one before, so set them up in that order. All
-stages after the build also need `AWS_REGION`. GitHub leaves workflows, scheduled ones in particular, off in a new fork until you enable them.
+## Set it up in your own account
+
+A stage whose variables are not set is skipped. Publish, smoke test and promotion each need the one before, so set them
+up in that order.
+
+1. Fork the repository, and enable its workflows on the Actions tab: GitHub leaves them, scheduled ones in particular,
+   off in a new fork.
+2. Add GitHub's OIDC provider to the AWS account, with the context provider the policies rely on (the second command
+   needs AWS CLI 2.43 or later). If the account has the provider already, only run the second.
+
+       aws iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com \
+         --client-id-list sts.amazonaws.com
+       aws iam update-open-id-connect-provider --context-provider file://publish/iam/oidc-context-provider.json \
+         --open-id-connect-provider-arn arn:aws:iam::<account id>:oidc-provider/token.actions.githubusercontent.com
+
+3. Create the network for the smoke test: the first two steps of its [one-time setup](#ec2-smoke-test-ci).
+4. Create a role per stage from the files in [publish/iam](../publish/iam), and put its ARN in the repository variable
+   (Settings → Secrets and variables → Actions → Variables). [Publish](#publish-ci) says how
+   to fill in the placeholders in capitals; the smoke test's policy also has `VPC_ID` and `INSTANCE_CONNECT_ENDPOINT_ID`.
+
+   | Variable | Policy | Trust policy |
+   |---|---|---|
+   | `PUBLISH_ROLE_ARN` | `publish-policy.json` | `trust-policy.json` |
+   | `SMOKE_TEST_ROLE_ARN` | `smoke-test-policy.json` | `trust-policy.json` |
+   | `PROMOTE_ROLE_ARN` | `promote-policy.json` | `promote-trust-policy.json` |
+   | `RETENTION_ROLE_ARN` | `retention-policy.json` | `promote-trust-policy.json` |
+   | `RETIRE_ROLE_ARN` | `retire-policy.json` | `promote-trust-policy.json` |
+
+5. Set the variables `AWS_REGION`, `SMOKE_TEST_SUBNET_IDS` and `SMOKE_TEST_SECURITY_GROUP_IDS`. Optional:
+   `SMOKE_TEST_INSTANCE_CONNECT_ENDPOINT_ID`, `FULL_UPLOAD`, `RETIRE_KEEP` and `RETIRE_GRACE_DAYS`.
+6. Optional: the [metrics page](metrics.md#enabling-it-in-a-fork).
+7. Run it: `gh workflow run build.yml --ref main`. Each promoted image is then in
+   `/sal-ami/<distro>/<release>/<arch>/latest`.
 
 ## Publish (CI)
 
@@ -46,8 +77,7 @@ have been missed, the run page says "Snapshot may remain", and the next publish 
 removes it. Re-running the job for the same image reuses the AMI it already registered, or, if there is none,
 first deletes snapshots an earlier attempt left behind.
 
-Only the publish job can get AWS credentials. It assumes a role over GitHub OIDC and needs two repository
-variables (Settings → Secrets and variables → Actions → Variables); without them, publishing is skipped:
+The job assumes a role over GitHub OIDC and needs two repository variables; without them, publishing is skipped:
 - `PUBLISH_ROLE_ARN`: a role with [publish/iam/publish-policy.json](../publish/iam/publish-policy.json) and
   a trust policy like [publish/iam/trust-policy.json](../publish/iam/trust-policy.json). Fill in the account id,
   `OWNER/REPO`, `REPOSITORY_ID` (`gh api repos/<owner>/<repo> --jq .id`) and `SUB_CLAIM_PREFIX`
@@ -73,9 +103,8 @@ may delete candidates tagged `refs/pull/*/merge` when the token has event `pull_
 `refs/heads/main`; the token has no PR number, so that covers every PR's candidates. (It doesn't use
 `pull_request_target`: GitHub blocks that event on public repositories unless an Actions policy allows it.) That uses IAM
 Trusted Identity Propagation: the account's GitHub OIDC provider
-must carry [publish/iam/oidc-context-provider.json](../publish/iam/oidc-context-provider.json), e.g.
-`aws iam update-open-id-connect-provider --open-id-connect-provider-arn <arn> --context-provider file://publish/iam/oidc-context-provider.json`
-(AWS CLI 2.43 or later). Promotion requires a `main` run and a separate role (see below; principle 4 in [project_principles.md](project_principles.md)). If the account has EBS encryption by default
+must carry [publish/iam/oidc-context-provider.json](../publish/iam/oidc-context-provider.json)
+([command](#set-it-up-in-your-own-account)). Promotion requires a `main` run and a separate role (see below; principle 4 in [project_principles.md](project_principles.md)). If the account has EBS encryption by default
 on, snapshots and AMIs come out encrypted (with a customer-managed key, the role also needs KMS
 permissions on it), and AMIs encrypted with the AWS-managed key can't be shared or made public; the script
 then deletes the encrypted sparse snapshot and uploads every block.
@@ -100,7 +129,8 @@ a sparse candidate (`GITHUB_REF` must be the ref it was published from, `local` 
 
     ENCRYPTED=1 OBSERVE=1 AWS_REGION=eu-north-1 SUBNET_IDS=subnet-a SECURITY_GROUP_IDS=sg-x tests/ec2-smoke.sh ubuntu noble amd64
 
-Locally, with AWS credentials and `coldsnap` on the PATH, after `build.sh`:
+Locally, with AWS credentials and `coldsnap` on the PATH (`cargo install --locked coldsnap`; there are no prebuilt
+releases), after `build.sh` and `tests/check-image.sh` (without the latter's proof, every block is uploaded):
 
     AWS_REGION=eu-north-1 publish/publish.sh ubuntu noble amd64   # -> out/ubuntu-noble-amd64/ami.json
 
@@ -113,15 +143,13 @@ and Graviton without emulation.
 
 - **Cheapest Spot instance.** Candidates are every current Nitro instance type of the AMI's architecture
   that boots UEFI, supports Spot and has 512 MiB to 4 GiB of memory, except burstable types (`t3`, `t4g`: a new
-  one may have no CPU credits and be throttled, which made the test flaky) and types with instance store
+  one may have no CPU credits and be [throttled](benchmarks.md#cpu-credits), which made the test flaky) and types with instance store
   volumes. They are sorted by the current Spot price in the AZs of the given subnets (typically `c7a.medium` and
   `c8gb.medium`/`c8gn.medium`, under $0.01/hour). The cheapest offer that launches wins; if none of the first
   five does, it tries the same ones On-Demand. `INSTANCE_TYPES` overrides the choice; burstable types then
   run with unlimited CPU credits.
-- **Slow runs.** A burstable instance (`INSTANCE_TYPES=t3.nano`) without CPU credits is throttled, and a
-  boot or an SSH login can then take minutes instead of seconds ([why](benchmarks.md#cpu-credits)), which
-  says nothing about the image. A login can even take longer than the time the test allows the reboot command, so
-  the command may never arrive. So while the instance still answers from its first boot, the test repeats the
+- **Slow runs.** A slow instance says nothing about the image. A login can take longer than the time the test allows
+  the reboot command, so the command may never arrive. So while the instance still answers from its first boot, the test repeats the
   command about every minute, until the timeout of 600 seconds per boot (`TIMEOUT`).
 - **Private address only.** The instance gets no public IPv4 address, so there is no public IPv4 charge.
   SSH goes through an [EC2 Instance Connect Endpoint](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/connect-with-ec2-instance-connect-endpoint.html)
@@ -219,7 +247,8 @@ parameter path (the policy's resource must match).
 The smoke-test role can tag a `main` candidate `passed`, but only from a `main` run, which runs the workflow
 from `main`. A failed or untested leg blocks promotion of that image only; the next push, manual or weekly run on `main` promotes it again.
 
-Locally, after `tests/ec2-smoke.sh` (or with `AMI_ID=ami-...`):
+Locally, after `tests/ec2-smoke.sh` (or with `AMI_ID=ami-...`). It refuses an AMI that wasn't published from `main`,
+and so one you published locally without `GITHUB_REF=refs/heads/main`:
 
     AWS_REGION=eu-north-1 publish/promote.sh ubuntu noble amd64   # -> out/ubuntu-noble-amd64/promote.json
 

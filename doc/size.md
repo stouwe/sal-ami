@@ -1,11 +1,14 @@
 # Image size
 
+About the standard Ubuntu images; [nano.md](nano.md) and [debian.md](debian.md) say what differs in the others.
 What the image leaves out, how to get it back, what each reduction saves, and what was looked at and kept.
 The reasons per item are comments in the config files.
 
 ## Result
 
-Root filesystem used, in MiB, kernel 7.0.0-1021-aws, measured 2026-12-23 (`root_used_bytes` in `manifest.json`):
+Root filesystem used, in MiB, kernel 7.0.0-1021-aws, measured 2026-12-23 (`root_used_bytes` in `manifest.json`).
+Before is without the reductions in the second table. The "disk used" in the [benchmarks](benchmarks.md) is about 10 MiB
+higher, because it is measured on an instance that has booted.
 
 | Image | Before | After |
 |---|---|---|
