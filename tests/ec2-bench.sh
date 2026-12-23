@@ -3,6 +3,8 @@
 # type, and report how long it takes until SSH works and until boot has finished, and how big it is.
 # Unlike tests/ec2-smoke.sh it judges nothing and changes no AMI; any launchable AMI will do.
 #
+#  - Memory is read MEMORY_AFTER seconds after the first boot has finished, before the reboot. "Used" is
+#    MemTotal - MemAvailable: what a new program could not get without swapping.
 #  - Every run is a first boot of a new instance: a volume loads its blocks from the snapshot on first
 #    use, so a reboot would measure something else. Runs are interleaved (every image once, then every
 #    image again, ...) and at most PARALLEL are in progress at a time.
@@ -18,11 +20,13 @@
 #      SSH ready      end of the first successful SSH login that ran a command. A new attempt starts
 #                     every second, also while earlier ones hang (up to 5), so the resolution is about
 #                     1 s; each attempt itself takes 1-2 s (AWS CLI start, tunnel, SSH handshake).
+#      sshd started   when ssh.service became active, mapped like kernel start. From then on a login works
+#                     if the key is already there; see key mode "script".
 #      boot finished  systemd's FinishTimestamp (no startup jobs left, so including cloud-init), mapped
 #                     like kernel start
 #  - Then (unless REBOOT=0) the guest reboots, and the same is measured from the "systemctl reboot" call:
 #    until the new kernel starts (shutdown, firmware, GRUB), until SSH works with a new boot id, and until
-#    boot has finished. systemd-analyze blame and critical-chain of both boots and the end of the first
+#    boot has finished. systemd-analyze blame and critical-chain of both boots, failed units, the end of the first
 #    boot's journal are in the JSON (.raw[].diagnostics), to see what a slow one waited for.
 #  - Network, SSH and tags as in tests/ec2-smoke.sh: private address only, an EC2 Instance Connect
 #    Endpoint, a throwaway key, sal-ami:role=smoke-test. Each run's instance is terminated when it is
@@ -32,8 +36,12 @@
 # Usage: tests/ec2-bench.sh <label>,<image>[,<user>[,<key mode>]]...
 #   image:    an AMI id, or the name of an SSM parameter that holds one
 #   user:     login user (default ubuntu; Debian's AMIs use admin)
-#   key mode: user-data (default; cloud-config, needs cloud-init) or eic (EC2 Instance Connect's
-#             send-ssh-public-key, no user-data; needs ec2-instance-connect in the image)
+#   key mode: how the login key gets in:
+#             user-data  (default) cloud-config, needs cloud-init
+#             script     a shell script as user-data, for images without cloud-init (ubuntu-nano). Images may
+#                        run it after sshd has started, so SSH ready can be later than with an EC2 key pair.
+#             eic        EC2 Instance Connect's send-ssh-public-key, no user-data; needs ec2-instance-connect
+#                        in the image
 # Example: RUNS=5 tests/ec2-bench.sh sal-ami,/sal-ami/ubuntu/noble/amd64/latest debian,ami-0123,admin
 # Output: $BENCH_OUT/<run id>.json (every raw run and the summary) and <run id>.md (tables, also printed);
 #         for a failed run also its console log, <run id>-run-<run>-<image index>.console.log.
@@ -41,14 +49,15 @@
 #       3 if an instance may still be running.
 # Env:    AWS_REGION, SUBNET_IDS (the first one whose AZ offers every instance type is used),
 #         SECURITY_GROUP_IDS, INSTANCE_CONNECT_ENDPOINT_ID (all as for tests/ec2-smoke.sh),
-#         optional: RUNS (3), REBOOT (1), PARALLEL (3, at most 4), TIMEOUT (seconds until SSH, 300),
+#         optional: RUNS (3), REBOOT (1), MEMORY_AFTER (60; 0: skip), PARALLEL
+#         (3, at most 4), TIMEOUT (seconds until SSH, 300),
 #         INSTANCE_TYPE_AMD64 (t3.micro), INSTANCE_TYPE_ARM64 (t4g.micro), CPU_CREDITS (unlimited, or
 #         standard; burstable types only), BENCH_OUT (out/bench).
 set -euo pipefail
 export LC_ALL=C AWS_PAGER=""      # LC_ALL: $EPOCHREALTIME with a decimal point
 
 die() { echo "$*" >&2; exit 2; }
-[[ $# -gt 0 ]] || die "usage: $0 <label>,<ami-id|ssm-parameter>[,<user>[,user-data|eic]]..."
+[[ $# -gt 0 ]] || die "usage: $0 <label>,<ami-id|ssm-parameter>[,<user>[,user-data|script|eic]]..."
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 : "${AWS_REGION:?set AWS_REGION}"
 SUBNET_IDS=${SUBNET_IDS:-${SUBNET_ID:-}}
@@ -57,6 +66,7 @@ SUBNET_IDS=${SUBNET_IDS:-${SUBNET_ID:-}}
 : "${INSTANCE_CONNECT_ENDPOINT_ID:?set INSTANCE_CONNECT_ENDPOINT_ID}"
 RUNS=${RUNS:-3}
 REBOOT=${REBOOT:-1}
+MEMORY_AFTER=${MEMORY_AFTER:-60}
 PARALLEL=${PARALLEL:-3}
 TIMEOUT=${TIMEOUT:-300}
 CPU_CREDITS=${CPU_CREDITS:-unlimited}
@@ -115,7 +125,7 @@ for entry in "$@"; do
   IFS=, read -r label source user mode extra <<<"$entry"
   user=${user:-ubuntu} mode=${mode:-user-data}
   [[ "$label" =~ ^[A-Za-z0-9._-]+$ && -n "$source" && -z "$extra" ]] || die "bad image argument: $entry"
-  [[ "$mode" == user-data || "$mode" == eic ]] || die "bad key mode in $entry"
+  [[ "$mode" =~ ^(user-data|script|eic)$ ]] || die "bad key mode in $entry"
   ami=$source
   [[ "$source" == ami-* ]] || ami=$(aws ssm get-parameter --name "$source" --query Parameter.Value --output text) ||
     die "cannot read SSM parameter $source"
@@ -156,6 +166,14 @@ EICE_DNS=$(aws ec2 describe-instance-connect-endpoints --output text \
 
 ssh-keygen -q -t ed25519 -N '' -f "$WORK/key" -C sal-ami-bench
 printf '#cloud-config\nssh_authorized_keys:\n  - %s\n' "$(cat "$WORK/key.pub")" > "$WORK/user-data"
+# With the login user as @USER@ (filled in per image).
+cat > "$WORK/user-data.script" <<EOF
+#!/bin/sh -e
+install -d -m 700 -o @USER@ -g @USER@ ~@USER@/.ssh
+echo '$(cat "$WORK/key.pub")' > ~@USER@/.ssh/authorized_keys
+chown @USER@:@USER@ ~@USER@/.ssh/authorized_keys
+chmod 600 ~@USER@/.ssh/authorized_keys
+EOF
 
 # Runs in the guest: "key value" lines. The first one is timestamped on arrival (see bench_one).
 # Works without cloud-init (cloud_init_s is then missing).
@@ -169,6 +187,7 @@ fi
 # Microseconds since the kernel started; what systemd-analyze time computes its numbers from.
 systemctl show -p InitRDTimestampMonotonic -p UserspaceTimestampMonotonic -p FinishTimestampMonotonic \
   -p FirmwareTimestampMonotonic -p LoaderTimestampMonotonic | sed 's/=/ /'
+echo "sshd_us $(systemctl show -p ActiveEnterTimestampMonotonic --value ssh.service)"
 echo "systemd_analyze $(systemd-analyze time 2>&1 | head -1)"
 # Whole boot so far, all CPUs. steal: time the hypervisor withheld (e.g. no CPU credits left).
 awk -v hz="$(getconf CLK_TCK)" '/^cpu / {print "cpu_busy_s", ($2+$3+$4+$7+$8)/hz; print "cpu_steal_s", $9/hz}' /proc/stat
@@ -182,9 +201,21 @@ echo "kernel $(uname -r)"
 echo "boot_id $(cat /proc/sys/kernel/random/boot_id)"
 echo "guest_done 1"
 EOF
+# Waits until <seconds> after the end of the boot, then prints meminfo as "key value" in bytes.
+cat > "$WORK/memory.sh" <<'EOF'
+read -r up _ < /proc/uptime
+end=$(systemctl show -p FinishTimestampMonotonic --value)
+wait=$(( $1 + end / 1000000 - ${up%.*} ))
+[[ $wait -le 0 ]] || sleep "$wait"
+awk '/ kB$/ {sub(":", "", $1); print $1, $2 * 1024}' /proc/meminfo
+EOF
 cat > "$WORK/diagnostics.sh" <<'EOF'
 echo "== blame"; systemd-analyze blame --no-pager | head -25
 echo "== critical-chain"; systemd-analyze critical-chain --no-pager
+echo "== failed units"
+for u in $(systemctl --failed --plain --no-legend | awk '{print $1}'); do
+  echo "$u"; sudo -n journalctl -b -u "$u" -n 20 -o short-precise --no-pager
+done
 if sudo -n journalctl -b -1 -n 1 >/dev/null 2>&1; then
   echo "== end of the previous boot's journal"; sudo -n journalctl -b -1 -n 80 -o short-precise --no-pager
 fi
@@ -267,7 +298,10 @@ bench_one() {
   tags=$(jq -cn --arg name "sal-ami-bench-$label-$2" --arg run "$RUN_ID" \
     '[{Key: "Name", Value: $name}, {Key: "sal-ami:role", Value: "smoke-test"}, {Key: "sal-ami:bench-run", Value: $run}]
      | [{ResourceType: "instance", Tags: .}, {ResourceType: "volume", Tags: .}]')
-  [[ "$mode" == user-data ]] && args+=(--user-data "file://$WORK/user-data")
+  case "$mode" in
+    user-data) args+=(--user-data "file://$WORK/user-data") ;;
+    script) sed "s/@USER@/$user/g" "$WORK/user-data.script" > "$d/user-data"; args+=(--user-data "file://$d/user-data") ;;
+  esac
   [[ "$type" == t* ]] && args+=(--credit-specification "CpuCredits=$CPU_CREDITS")
   now > "$d/t0"
   if ! aws ec2 run-instances --output text --query 'Instances[0].[InstanceId,PrivateIpAddress]' \
@@ -280,6 +314,10 @@ bench_one() {
   watch_state "$d" "$iid" "$user" "$mode" &
   wait_ssh "$d" "$ip" "$user" "" || return 1
   read_guest "$d" "$ip" "$user" || return 1
+  if [[ "$MEMORY_AFTER" -gt 0 ]] &&
+     ! ssh_guest "$d" "$ip" "$user" bash -s "$MEMORY_AFTER" < "$WORK/memory.sh" > "$d/memory" 2>"$d/error"; then
+    echo "memory measurement failed" >> "$d/error"; return 1
+  fi
   rm -f "$d/error"
   [[ "$REBOOT" == 1 ]] || return 0
 
@@ -307,11 +345,11 @@ worker() {  # worker <image index> <run> <order>
   [[ -n "$iid" ]] && { aws ec2 terminate-instances --instance-ids "$iid" >/dev/null || touch "$WORK/unsure"; }
   wait
   mkdir -p "$d/reboot"
-  touch "$d"/{,reboot/}{attempts,guest,running,t0,diagnostics}
+  touch "$d/memory" "$d"/{,reboot/}{attempts,guest,running,t0,diagnostics}
   jq -n --slurpfile img "$WORK/image-$1.json" --argjson index "$1" --argjson run "$2" --argjson order "$3" \
     --arg iid "$iid" --rawfile t0 "$d/t0" --rawfile running "$d/running" --rawfile attempts "$d/attempts" \
     --rawfile guest "$d/guest" --rawfile diag "$d/diagnostics" --arg error "$(cat "$d/error" 2>/dev/null)" \
-    --rawfile rt0 "$d/reboot/t0" --rawfile rattempts "$d/reboot/attempts" --rawfile rguest "$d/reboot/guest" \
+    --rawfile memory "$d/memory" --rawfile rt0 "$d/reboot/t0" --rawfile rattempts "$d/reboot/attempts" --rawfile rguest "$d/reboot/guest" \
     --rawfile rdiag "$d/reboot/diagnostics" --arg rerror "$(cat "$d/reboot/error" 2>/dev/null)" '
     def round3: . * 1000 | round / 1000;
     def num: tonumber? // null;
@@ -327,6 +365,7 @@ worker() {  # worker <image index> <run> <order>
       | ($g.UserspaceTimestampMonotonic | num) as $user | ($g.FinishTimestampMonotonic | num) as $finish
       | {kernel_start_s: ($kernel | if . then round3 else null end),
          ssh_ready_s: ([$att[] | select(.result == "ok") | .end_s] | min),
+         sshd_started_s: (($g.sshd_us | num) as $sshd | if $kernel and $sshd and $sshd > 0 then $kernel + $sshd / 1e6 | round3 else null end),
          boot_finished_s: (if $kernel and $finish then $kernel + $finish / 1e6 | round3 else null end),
          guest: (if $g.guest_done then {
            kernel_s: (if $initrd > 0 then $initrd else $user / 1e6 end | round3),
@@ -343,6 +382,9 @@ worker() {  # worker <image index> <run> <order>
        error: (if $error == "" then null else $error end),
        running_s: ($running | num | if . then . - $t0 | round3 else null end)}
       + boot($t0; $attempts; $guest)
+      + {memory: ($memory | if . == "" then null else
+           [split("\n")[] | select(. != "") | split(" ") | {key: .[0], value: (.[1] | tonumber)}] | from_entries
+           | {total_bytes: .MemTotal, available_bytes: .MemAvailable, used_bytes: (.MemTotal - .MemAvailable), meminfo: .} end)}
       + {reboot: (if $rt0 == "" then null else
            {error: (if $rerror == "" then null else $rerror end)} + boot($rt0 | tonumber; $rattempts; $rguest) end),
          diagnostics: {first_boot: $diag, second_boot: $rdiag}}' > "$d/result.json" || return 1
@@ -371,18 +413,21 @@ COMPLETE=1
 
 compgen -G "$WORK/run-*/result.json" >/dev/null || die "no run produced a result"
 jq -n --slurpfile images <(cat $(seq -f "$WORK/image-%g.json" 0 $((N - 1)))) --slurpfile runs <(cat "$WORK"/run-*/result.json) \
-  --arg id "$RUN_ID" --arg region "$AWS_REGION" --arg az "$AZ" --arg credits "$CPU_CREDITS" --argjson n "$RUNS" --argjson par "$PARALLEL" '
+  --arg id "$RUN_ID" --arg region "$AWS_REGION" --arg az "$AZ" --arg credits "$CPU_CREDITS" --argjson n "$RUNS" --argjson mem "$MEMORY_AFTER" --argjson par "$PARALLEL" '
   def stat: map(select(. != null)) | sort | length as $l | if $l == 0 then null else
     {median: (if $l % 2 == 1 then .[($l - 1) / 2] else (.[$l / 2 - 1] + .[$l / 2]) / 2 end), min: .[0], max: .[-1], n: $l} end;
   ($runs | sort_by(.order)) as $runs
   | {run_id: $id, region: $region, az: $az, cpu_credits: $credits, runs_per_image: $n, parallel: $par,
-     ssh_ready_resolution_s: 1, images: $images,
+     ssh_ready_resolution_s: 1, memory_after_s: $mem, images: $images,
      summary: [range($images | length) as $i | [$runs[] | select(.image_index == $i)] as $all
        | [$all[] | select(.error == null)] as $ok
        | [$ok[].reboot | select(. != null and .error == null)] as $re
        | $images[$i] + {runs: $n, failed: ($n - ($ok | length)),
          running_s: [$ok[].running_s] | stat, kernel_start_s: [$ok[].kernel_start_s] | stat,
-         ssh_ready_s: [$ok[].ssh_ready_s] | stat, boot_finished_s: [$ok[].boot_finished_s] | stat}
+         sshd_started_s: [$ok[].sshd_started_s] | stat,
+         ssh_ready_s: [$ok[].ssh_ready_s] | stat, boot_finished_s: [$ok[].boot_finished_s] | stat,
+         memory: {total_bytes: [$ok[].memory.total_bytes] | stat, available_bytes: [$ok[].memory.available_bytes] | stat,
+           used_bytes: [$ok[].memory.used_bytes] | stat}}
        + (["kernel_s", "initrd_s", "userspace_s", "total_s", "cloud_init_s", "cpu_busy_s", "cpu_steal_s",
            "disk_read_bytes", "root_size_bytes", "root_used_bytes", "packages", "snaps"]
           | map(. as $k | {key: $k, value: ([$ok[].guest[$k]] | stat)}) | from_entries)
@@ -397,11 +442,12 @@ jq -r '
   def f1: if . == null then "-" else . * 10 | round | tostring | if length == 1 then "0" + . else . end | "\(.[:-1]).\(.[-1:])" end;
   def s: if . == null then "-" else "\(.median | f1) (\(.min | f1)-\(.max | f1))" end;
   def mib: if . == null then "-" else . / 1048576 | round | tostring end;
+  def ms: if . == null then "-" else "\(.median | mib) (\(.min | mib)-\(.max | mib))" end;
   . as $b | [.summary[] | .instance_type] | unique[] as $t | [$b.summary[] | select(.instance_type == $t)] as $rows
   | "### \($t) (\($rows[0].arch)), \($b.az), \($b.cpu_credits) CPU credits, run \($b.run_id)", "",
     "Seconds from the run-instances call, median (min-max):", "",
-    "| Image | Runs | Running | Kernel start | SSH ready | Boot finished |", "|---|---|---|---|---|---|",
-    ($rows[] | "| \(.label) | \(.runs - .failed)/\(.runs) | \(.running_s | s) | \(.kernel_start_s | s) | \(.ssh_ready_s | s) | \(.boot_finished_s | s) |"), "",
+    "| Image | Runs | Running | Kernel start | sshd started | SSH ready | Boot finished |", "|---|---|---|---|---|---|---|",
+    ($rows[] | "| \(.label) | \(.runs - .failed)/\(.runs) | \(.running_s | s) | \(.kernel_start_s | s) | \(.sshd_started_s | s) | \(.ssh_ready_s | s) | \(.boot_finished_s | s) |"), "",
     "Inside the guest, seconds, median (min-max):", "",
     "| Image | Kernel | Initrd | Userspace | cloud-init total | CPU busy | CPU steal |", "|---|---|---|---|---|---|---|",
     ($rows[] | "| \(.label) | \(.kernel_s | s) | \(.initrd_s | s) | \(.userspace_s | s) | \(.cloud_init_s | s) | \(.cpu_busy_s | s) | \(.cpu_steal_s | s) |"), "",
@@ -409,6 +455,10 @@ jq -r '
     "Reboot, seconds from the systemctl reboot call, median (min-max); userspace and steal are of the second boot:", "",
     "| Image | Runs | Kernel start | SSH ready | Boot finished | Userspace | CPU steal |", "|---|---|---|---|---|---|---|",
     ($rows[] | .label as $l | .reboot | "| \($l) | \(.runs)/\(.runs + .failed) | \(.kernel_start_s | s) | \(.ssh_ready_s | s) | \(.boot_finished_s | s) | \(.userspace_s | s) | \(.cpu_steal_s | s) |"), "" else empty end),
+    (if any($rows[]; .memory.used_bytes) then
+    "Memory \($b.memory_after_s) s after boot, MiB, median (min-max):", "",
+    "| Image | Used | Available | Total |", "|---|---|---|---|",
+    ($rows[] | "| \(.label) | \(.memory.used_bytes | ms) | \(.memory.available_bytes | ms) | \(.memory.total_bytes.median | mib) |"), "" else empty end),
     "Size (medians):", "",
     "| Image | AMI | Volume (min) GiB | Root used MiB | Root fs MiB | Packages | Snaps | Read at boot MiB | Full snapshot MiB | Kernel |", "|---|---|---|---|---|---|---|---|---|---|",
     ($rows[] | "| \(.label) | \(.image_id) | \(.volume_gib) (\(.min_volume_gib // "-")) | \(.root_used_bytes.median | mib) | \(.root_size_bytes.median | mib) | \(.packages.median // "-") | \(.snaps.median // "-") | \(.disk_read_bytes.median | mib) | \(.snapshot_block_bytes // .snapshot_full_bytes | mib) | \(.kernels | join(", ")) |"), ""
