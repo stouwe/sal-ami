@@ -24,8 +24,9 @@ the snapshot (or `null`), every installed package version and the version of the
 
 `tests/check-image.sh` attaches the image read-only and checks:
 - boot config: GPT/ESP, fstab and grub.cfg by UUID, removable EFI loader, `console=ttyS0`;
-- kernel modules: what servers use is there, no module needs one that is missing, and on Ubuntu the
-  [excluded ones](size.md#kernel-modules) are not there;
+- kernel modules: what servers use is there, no module needs one that is missing (except those listed in
+  [kernel-modules-dangling](../distros/ubuntu/kernel-modules-dangling)), and on Ubuntu a sample of the
+  [excluded ones](size.md#kernel-modules) is not there;
 - build leftovers: no SSH host keys, machine-id, passwords, authorized_keys, logs, apt caches or cloud-init state;
 - all-zero blocks: that none is in use, so that the upload can leave them out. If it can't prove that, it warns and
   every block is uploaded ([more](pipeline.md#publish-ci));
@@ -78,7 +79,8 @@ A release of a distro that is already here:
    `module-deps` check, its message says which of the two module lists to change.
 
 The AMI names, the SSM parameter and the IAM policies need no change. Add the new name to the README. To benchmark it,
-add its official counterpart to `OFFICIAL` in [bench/report.py](../bench/report.py).
+add its official counterpart to `OFFICIAL` in [bench/report.py](../bench/report.py), and both images to the list in
+[bench/README.md](../bench/README.md).
 
 For a new distro, also write `distros/<distro>/config.sh`. [Debian's](../distros/debian/config.sh) is the example. It gets
 `RELEASE`, `ARCH` and `SNAPSHOT`, and sets:
@@ -93,7 +95,9 @@ For a new distro, also write `distros/<distro>/config.sh`. [Debian's](../distros
 | `distro_sources_list` | function that prints `sources.list` |
 | `distro_pre_install` | optional function that runs before the packages are installed |
 
-Optional next to it: `dpkg-nodoc.conf`, `dpkg-unused-data.conf` and `dpkg-kernel-modules.conf`, the files dpkg leaves out.
+Next to it: `dpkg-nodoc.conf`, `dpkg-unused-data.conf` and `dpkg-kernel-modules.conf`, the files dpkg leaves out. The
+build works without them, but `tests/check-image.sh` fails an image that has man pages, locales or package changelogs,
+so copy `dpkg-nodoc.conf` from an existing distro.
 The shared steps expect debootstrap, apt, systemd and GRUB, and the tests know two first-boot systems: cloud-init and
 nano's `sal-init`. The distro's archive keyring must be on the build host: add its package to the list at the top of this
 page, to the README's and to [build.yml](../.github/workflows/build.yml).
