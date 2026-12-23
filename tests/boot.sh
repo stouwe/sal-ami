@@ -39,6 +39,14 @@ MAC=02:00:00:00:00:01
 # shellcheck source=/dev/null
 source "$ROOT_DIR/distros/$DISTRO/config.sh"
 
+if [[ -n $UPGRADE ]]; then
+  # shellcheck disable=SC2206  # a list of timestamps
+  UPGRADE_TO=(${UPGRADE_VIA:-} live)
+  # What tests/check-image.sh reserves for upgrades; compared with what they take, at the end.
+  UPGRADE_BUDGET=$(awk -v r="$RELEASE" -v a="$ARCH" '$1 == r && $2 == a {print $4}' "$ROOT_DIR/distros/$DISTRO/size-budgets")
+  [[ $UPGRADE_BUDGET =~ ^~?[0-9]+$ ]] || { echo "no single number <upgrade-MiB> for $RELEASE $ARCH in distros/$DISTRO/size-budgets" >&2; exit 1; }
+fi
+
 case "$ARCH" in
   amd64) QEMU=(qemu-system-x86_64 -machine q35); TCG_CPU=max
          FW_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd; FW_VARS=/usr/share/OVMF/OVMF_VARS_4M.fd
@@ -74,40 +82,43 @@ trap cleanup EXIT
 # upgrade_summary <exit status>: the RESULT lines, one line per upgrade, and as a table in $UPGRADE_SUMMARY.
 upgrade_summary() {
   local result; result=$([[ $1 -eq 0 ]] && echo passed || echo FAILED)
-  python3 - "$OUT/manifest.json" "$WORK/upgrade.log" "$DISTRO $RELEASE $ARCH" "$result" "${UPGRADE_SUMMARY:-}" <<'EOPY'
+  python3 - "$OUT/manifest.json" "$WORK/upgrade.log" "$DISTRO $RELEASE $ARCH" "$result" "${UPGRADE_SUMMARY:-}" "${#UPGRADE_TO[@]}" <<'EOPY'
 import collections, json, os, sys
-manifest, log, image, result, summary = sys.argv[1:]
+manifest, log, image, result, summary, planned = sys.argv[1:]
 steps, end = [], collections.defaultdict(lambda: "?")
 for line in open(log) if os.path.exists(log) else []:
     if line.startswith("RESULT "):
         k, v = line[7:].rstrip("\n").split("=", 1)
         if k == "to":
             steps.append(collections.defaultdict(lambda: "?"))
-        (end if k.endswith("autoremove") or k == "peak" else steps[-1])[k] = v
+        (end if k.endswith("autoremove") or k in ("peak", "journal_flood") else steps[-1])[k] = v
 built = json.load(open(manifest)).get("snapshot") or "live mirror"
-rows, tested = [], False
+rows, tested = [], 0
 for s in steps:
     kernel = f"{s['old_kernel']} -> {s['new_kernel']}"
     if s["old_kernel"] == s["new_kernel"]:
         kernel = f"{s['old_kernel']}, none pending"
     elif s["new_kernel"] != "?":
-        tested = True
-    rows.append([s["to"], s["upgraded"], s["installed"], kernel, s["kernels"], s["free_before"], s["free_lowest"], s["free_after"]])
+        tested += 1
+    rows.append([s["to"], s["upgraded"], s["installed"], kernel, s["kernels"], s["kernels_removed"], s["free_before"], s["free_lowest"], s["free_after"]])
 last = (f"After autoremove: {end['kernels_autoremove']} kernels, {end['free_autoremove']} MiB free. "
         f"Taken from the image's free space at the lowest point: {end['peak']}.")
-if not tested:
-    last += " No kernel was pending: KERNEL UPGRADE NOT TESTED."
+count = f"Kernel upgrades tested: {tested} of {planned}."
+if tested < int(planned):
+    count += " The other upgrades had no new kernel, or didn't finish: the space numbers say nothing about the budget."
+    if os.environ.get("GITHUB_ACTIONS"):
+        print(f"::warning title=Upgrade test {image}::{count}")
 print(f"UPGRADE {result}: {image}, built from {built}")
 for r in rows:
-    print("  to {}: {} upgraded, {} new; kernel {}; {} kernels installed; free MiB: {} before, {} lowest, {} after".format(*r))
-print(f"  {last}")
+    print("  to {}: {} upgraded, {} new; kernel {}; {} kernels installed, {} removed; free MiB: {} before, {} lowest, {} after".format(*r))
+print(f"  {count}\n  {last}")
 if summary:
     with open(summary, "a") as f:
         f.write(f"### Upgrade test: {image}, {result}\n\nBuilt from {built}. Free space in MiB.\n\n"
-                "| Upgrade to | Upgraded | New | Kernel | Kernels installed | Free before | Lowest | After |\n"
-                "|---|---|---|---|---|---|---|---|\n")
+                "| Upgrade to | Upgraded | New | Kernel | Kernels installed | Removed | Free before | Lowest | After |\n"
+                "|---|---|---|---|---|---|---|---|---|\n")
         f.writelines("| " + " | ".join(r) + " |\n" for r in rows)
-        f.write(f"\n{last}\n\n")
+        f.write(f"\n**{count}** {last}\n\n")
 EOPY
 }
 fail() {
@@ -191,6 +202,9 @@ wait_boot() {
     grep -q 'REMOTE HOST IDENTIFICATION HAS CHANGED' "$WORK/ssh.err" && fail "SSH host key changed across reboot"
     sleep 2
   done
+  if [[ -n $1 && $(grep -a . "$WORK/serial.log" | tail -n 1) == *"reboot: "* ]]; then
+    fail "the guest shut down for a reboot, but nothing started after it within ${TIMEOUT}s: the kernel and the image's boot loader print to the serial log and didn't. Look at the host and QEMU, not the image (doc/upgrade-test.md, Limits)"
+  fi
   fail "no SSH login within ${TIMEOUT}s (last error: $(tail -1 "$WORK/ssh.err"))"
 }
 
@@ -209,13 +223,13 @@ guest_upgrade() {  # guest_upgrade <step> <args...>
 # check_upgrade_budget: compare what the upgrades took at their peak with the "upgrade" column of size-budgets, on
 # which tests/check-image.sh relies. An estimate (~) that is too low fails; a measured value has the reserve.
 check_upgrade_budget() {
-  local total used low peak need
+  local total used low peak need=$UPGRADE_BUDGET
   total=$(gssh 60 df -m --output=used,avail / | awk 'NR == 2 {print $1 + $2}')
   used=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["root_used_bytes"] // 1048576)' "$OUT/manifest.json")
   low=$(sed -n 's/^RESULT free_lowest=//p' "$WORK/upgrade.log" | sort -n | head -1)
   peak=$((total - used - low))
-  need=$(awk -v r="$RELEASE" -v a="$ARCH" '$1 == r && $2 == a {print $4}' "$ROOT_DIR/distros/$DISTRO/size-budgets")
-  echo "RESULT peak=$peak MiB, size-budgets says $need" | tee -a "$WORK/upgrade.log"
+  [[ -n $total && -n $used && -n $low ]] || fail "could not compute what the upgrades took (total '$total', used '$used', lowest '$low')"
+  echo "RESULT peak=$peak MiB, size-budgets says $need" | tee -a "$WORK/upgrade.log"   # the summary says if that counts
   [[ $peak -gt ${need#\~} ]] || return 0
   [[ $need != \~* ]] || fail "the upgrades took $peak MiB at their peak, more than the estimate $need in distros/$DISTRO/size-budgets: set it to a measured value"
   echo "NOTE: more than size-budgets says; the reserve covers it up to 50 MiB. Measure the full series (doc/upgrade-test.md)."
@@ -224,6 +238,7 @@ check_upgrade_budget() {
 T0=$SECONDS
 BOOT1=$(wait_boot "")
 echo "=== first boot: SSH up after $((SECONDS - T0))s ($DISK root disk) ==="
+[[ -z $UPGRADE ]] || guest_upgrade flood
 guest_checks first
 
 BOOT2=$BOOT1
@@ -237,9 +252,7 @@ reboot_and_check() {
 if [[ -z "$UPGRADE" ]]; then
   reboot_and_check
 else
-  # shellcheck disable=SC2206  # a list of timestamps
-  TARGETS=(${UPGRADE_VIA:-} live)
-  for to in "${TARGETS[@]}"; do
+  for to in "${UPGRADE_TO[@]}"; do
     echo "=== upgrade to $to, on a $DISK_SIZE disk with $MEM MiB of memory ==="
     guest_upgrade upgrade "$to" "${UPGRADE_MIN_FREE_MIB:-50}"
     [[ $to == live || "${UPGRADE_REBOOT:-each}" != last ]] || continue

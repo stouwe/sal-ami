@@ -6,12 +6,13 @@
 # growth you can explain (the CI job summary lists the packages that changed against main).
 #
 # upgrade: what repeated kernel upgrades take at their peak: free space of the image when built, minus the
-# lowest free space seen in a series of three upgrades without a reboot or autoremove (doc/upgrade-test.md).
-# The image must have that much free plus a reserve of 50, whatever max-used says. Raise it when the
-# upgrade test takes more than it says here; lower it only after measuring a series again. A ~ means estimated,
-# not measured: the upgrade test fails if the upgrades take more than that.
+# lowest free space seen in a series of three upgrades with a full journal and no reboot or autoremove in between
+# (doc/upgrade-test.md). The image must have that much free plus a reserve of 50 for heavier months, so either
+# column can be the limit; both leave the image about 5%. Change it to what the upgrade test reports, but only
+# from a run that tested three kernel upgrades. A ~ means estimated, not measured: the upgrade test fails if the
+# upgrades take more than that.
 # release  arch   max-used  upgrade
-noble      amd64  335       480   # measured 317; lowest free 151
-noble      arm64  370       ~490  # measured 353; upgrade estimated from amd64 and the arm64 package sizes
-resolute   amd64  370       502   # measured 352; lowest free 94
-resolute   arm64  405       ~510  # measured 384; upgrade estimated, as for noble
+noble      amd64  335       457   # measured 317; lowest free 174
+noble      arm64  370       ~470  # measured 352; upgrade estimated from amd64 and an earlier arm64 run
+resolute   amd64  370       485   # measured 352; lowest free 111
+resolute   arm64  405       ~495  # measured 383; upgrade estimated, as for noble

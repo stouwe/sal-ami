@@ -156,12 +156,35 @@ Dir::Cache::srcpkgcache "";
 // Delete downloaded packages once they are installed, as "apt" does and apt-get doesn't: 190 MiB for an
 // upgrade with a new kernel. A reinstall downloads them again.
 APT::Keep-Downloaded-Packages "false";
+// That leaves what an interrupted upgrade, or "apt-get install -d", downloaded. Delete it at the next "update".
+// "clean" skips itself while another apt is downloading: it needs the same lock.
+APT::Update::Pre-Invoke { "apt-get clean 2>/dev/null || true"; };
 
-// Remove old kernels during an upgrade, as "apt full-upgrade" does and apt-get doesn't: 110 MiB each. It
-// removes only kernels that "apt autoremove" would: never the running or the newest one, and two are always
-// kept, so three are installed after an upgrade.
+// Remove old kernels, as "apt full-upgrade" does and apt-get doesn't: 110 MiB each. Without this, every kernel
+// upgrade adds one until the disk is full. It removes only kernels that "apt-get autoremove" would: never the
+// running or the newest one, and two are always kept, so three are installed after an upgrade.
+// The cost: it applies to every apt-get command that changes packages. The first one after a reboot into a new
+// kernel also removes the oldest kernel, even "apt-get upgrade", which otherwise never removes anything. And
+// because of that removal "apt-get install <package>" asks for confirmation: scripts need -y.
 APT::Get::AutomaticRemove::Kernels "true";
 EOT
+
+  # An upgrade's downloads stay on the disk until all of it is done, while the initrd of the new kernel still has to
+  # be built. Most of them are the kernel's own packages (170 of 190 MiB), which dpkg has unpacked by then.
+  mkdir -p "$MNT/etc/kernel/postinst.d"
+  cat > "$MNT/etc/kernel/postinst.d/00-sal-ami-downloads" <<'EOT'
+#!/bin/sh
+# Delete the downloaded packages of this kernel, once they are unpacked, before its initrd is built.
+[ "$(apt-config shell KEEP APT::Keep-Downloaded-Packages/b)" = "KEEP='false'" ] || exit 0
+for deb in /var/cache/apt/archives/linux-*-"$1"_*.deb; do
+  pkg=$(basename "$deb"); pkg=${pkg%%_*}
+  case $(dpkg-query -Wf '${db:Status-Status}' "$pkg" 2>/dev/null) in
+    unpacked | half-configured | triggers-* | installed) rm -f "$deb" ;;
+  esac
+done
+exit 0
+EOT
+  chmod +x "$MNT/etc/kernel/postinst.d/00-sal-ami-downloads"
 
   # Removing a kernel without purging it leaves the index depmod made of its modules, 2 MiB each. linux-modules
   # may write it again after this hook ran, so look at all versions: what is left is the last one's at most.
@@ -179,12 +202,13 @@ EOT
   chmod +x "$MNT/etc/kernel/postrm.d/sal-ami-module-index"
 
   # journald may grow to 10% of the volume, 97 MiB of a 1 GiB one: more than an upgrade there has to spare. It
-  # doesn't grow while less than this is free, which on 1 GiB is about always: the journal then stays at the
-  # 16 to 24 MiB it starts with, at the cost of a shorter history. (Lower values don't work: journald stops
-  # growing at the limit, it never shrinks.) From 2 GiB the 10% is the limit that counts, as by default.
+  # doesn't grow beyond its minimum of 16 MiB while less than this is free, which is always so on 1 GiB: an image
+  # has at most 655 free when built. The cost is a shorter history there. On larger volumes the 10% is the limit
+  # that counts, as by default, as long as 700 MiB is free. (The default is 15% of the volume: less than 700 MiB
+  # up to 4.5 GiB, more above.)
   mkdir -p "$MNT/etc/systemd/journald.conf.d"
   cat > "$MNT/etc/systemd/journald.conf.d/60-sal-ami.conf" <<'EOT'
 [Journal]
-SystemKeepFree=550M
+SystemKeepFree=700M
 EOT
 }

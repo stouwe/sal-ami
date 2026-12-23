@@ -2,6 +2,7 @@
 # The upgrade test's steps inside the guest: tests/boot.sh sends tests/content-checks.sh and this script to
 # a root shell over SSH when UPGRADE=1 (doc/upgrade-test.md). RESULT lines are what boot.sh reports.
 # Usage: bash -s -- upgrade <live|YYYYMMDDTHHMMSSZ> <min-free-mib>   to the live mirror or a snapshot of it
+#        bash -s -- flood                                            fill the journal, right after the first boot
 #        bash -s -- verify <repo dir> <distro> <modules-not-built>   after a reboot
 #        bash -s -- autoremove                                       last
 set -uo pipefail
@@ -20,7 +21,7 @@ packages() { dpkg-query -Wf '${db:Status-Abbrev}\t${Package}:${Architecture}\t${
 # Where the space goes that isn't installed packages, in MiB.
 space() {
   local d out=''
-  for d in /var/lib/apt/lists /var/cache/apt/archives /var/cache/apt /var/log /boot; do out+=" $d $(du -sSm --total "$d" | awk 'END {print $1}'),"; done
+  for d in /var/lib/apt/lists /var/cache/apt /var/log/journal /boot /usr/lib/modules; do out+=" $d $(du -sm "$d" | cut -f1),"; done
   echo "INFO space, $1: $(free_mib) MiB free;${out%,}"
 }
 
@@ -54,15 +55,36 @@ SNAPSHOT_CONF=/etc/apt/apt.conf.d/99sal-upgrade-test
 
 TMP=$(mktemp -d -p /run); trap 'rm -rf "$TMP"' EXIT
 
+# Module trees of kernels that are gone. The kernel postrm hook of lib/bootstrap.sh leaves one at most.
+leftover_modules() { local d; for d in /usr/lib/modules/*/; do [[ -e /boot/vmlinuz-$(basename "$d") ]] || basename "$d"; done; }
+downloads() { find /var/cache/apt/archives -type f -name '*.deb' | wc -l; }
+
 case "$STEP" in
+flood)
+  # An instance that has run for weeks: the journal is as large as it gets. Random, so it doesn't compress, and more
+  # than the 10% of the volume (97 MiB) that journald allows itself. Before the first apt-get update, because the
+  # limit depends on the free space.
+  systemd-run -q --wait -p LogRateLimitIntervalSec=0 bash -c 'head -c 110M /dev/urandom | base64 -w 2000' \
+    && ok flood "wrote 110 MiB to the journal" || bad flood "could not write to the journal"
+  journalctl --sync
+  n=$(du -sm /var/log/journal | cut -f1)
+  echo "RESULT journal_flood=$n"
+  # A larger volume (DISK_SIZE) has room for more, and gets it.
+  [[ $n -le 24 || $(df -m --output=size / | tail -1) -gt 1100 ]] && ok journal-size "$n MiB after writing 110 MiB" || bad journal-size "$n MiB on a 1 GiB volume, want 24 at most (journald's minimum is 16)"
+  ;;
 upgrade)
   TO=$2 MIN_FREE=$3
   echo "RESULT to=$TO"
+  # Downloads an interrupted upgrade left behind. The next apt-get update has to delete them.
+  apt-get -y install --download-only htop </dev/null >/dev/null 2>&1
+  check downloaded-before yes "$([[ $(downloads) -gt 0 ]] && echo yes)"
   use_mirror "$TO"
   echo "RESULT free_before=$(free_mib)"
   echo "RESULT old_kernel=$(kernels | tail -1)"
-  space "before the upgrade"
+  kernels > "$TMP/kernels"
   apt update
+  check downloads-deleted 0 "$(downloads)"
+  space "before the upgrade"
   packages > "$TMP/before"
 
   # Lowest free space, sampled every 0.05 s, with dpkg's last action at that moment. sleep and df can fail
@@ -89,6 +111,16 @@ upgrade)
   check running-kernel-kept yes "$([[ -s /boot/vmlinuz-$(uname -r) && -s /boot/initrd.img-$(uname -r) && -d /usr/lib/modules/$(uname -r)/kernel ]] && echo yes)"
   echo "INFO kernels autoremove would remove: $(apt-get -s autoremove | awk '/^Remv linux-image/ {print $2}' | xargs)"
   echo "RESULT kernels=$(kernels | wc -l)"
+  # With three kernels installed, a new one has to push out the oldest that isn't running.
+  removed=$(kernels | comm -23 <(sort "$TMP/kernels") <(sort -) | xargs)
+  echo "INFO kernels removed by the upgrade: ${removed:-none}"
+  echo "RESULT kernels_removed=$(wc -w <<<"$removed")"
+  if [[ $(wc -l < "$TMP/kernels") -ge 3 && $(kernels | tail -1) != "$(tail -1 "$TMP/kernels")" ]]; then
+    [[ -n $removed ]] && ok old-kernel-removed "$removed" || bad old-kernel-removed "none, with $(kernels | wc -l) installed"
+  fi
+  left=$(leftover_modules | xargs)
+  [[ $(wc -w <<<"$left") -le 1 ]] && ok leftover-modules "${left:-none}" || bad leftover-modules "$left"
+  check downloads-left 0 "$(downloads)"
   space "after the upgrade"
   echo "INFO lowest free space: $low MiB, at: ${when:-no dpkg action yet}"
   echo "RESULT upgraded=$(wc -l < "$TMP/upgraded")"
@@ -105,19 +137,19 @@ verify)
   # shellcheck disable=SC2034  # read by content_checks
   MNT=/
   content_checks "$new" "$2" "$3" "$4"
-  # Nothing left to do. Packages Ubuntu phases in gradually may be held back for this machine-id: apt
-  # would upgrade them with phasing off, so those are reported, and any other held-back package fails.
+  # Nothing left to do. Ubuntu phases some updates in, and may not offer them to this machine-id yet: those are
+  # reported. With phasing off apt has to be able to upgrade everything.
   apt update
   check upgrade-again "0 pending" "$(apt-get -s upgrade | grep -c '^Inst') pending"
-  sim=$(apt-get -s dist-upgrade)
-  left=$(grep -oE '[0-9]+ not upgraded' <<<"$sim" | cut -d' ' -f1)
-  phased=$(apt-get -s -o APT::Get::Always-Include-Phased-Updates=true dist-upgrade | awk '/^Inst/ {print $2}' | xargs)
-  check held-back "$(wc -w <<<"$phased") (phased updates)" "${left:-?} (phased updates)"
-  echo "INFO phased updates not offered to this machine: ${phased:-none}"
+  sim=$(apt-get -s -o APT::Get::Always-Include-Phased-Updates=true dist-upgrade)
+  check held-back "0 not upgraded" "$(grep -oE '[0-9]+ not upgraded' <<<"$sim")"
+  echo "INFO phased updates not offered to this machine: $(awk '/^Inst/ {print $2}' <<<"$sim" | xargs)"
   ;;
 autoremove)
   apt -y autoremove --purge
   echo "INFO kernels left after autoremove: $(kernels | xargs)"
+  left=$(leftover_modules | xargs)
+  [[ $(wc -w <<<"$left") -le 1 ]] && ok leftover-modules "${left:-none}" || bad leftover-modules "$left"
   echo "RESULT kernels_autoremove=$(kernels | wc -l)"
   space "after autoremove"
   echo "RESULT free_autoremove=$(free_mib)"
