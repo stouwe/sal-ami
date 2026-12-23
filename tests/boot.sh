@@ -8,14 +8,16 @@
 #    time sync, apt, credentials, root growth, ...).
 #  - Then the guest reboots; the second boot must come up with the same SSH host
 #    keys and pass the checks again. Finally it is powered off.
-#  - UPGRADE=1 upgrades all packages before the reboot, on a disk of the image's own size, checks the
-#    result after it, then runs autoremove (tests/guest-upgrade.sh, doc/upgrade-test.md).
+#  - UPGRADE=1 upgrades all packages before the reboot, on a disk of the image's own size, and checks the
+#    result after it; more than once with UPGRADE_VIA (tests/guest-upgrade.sh, doc/upgrade-test.md).
 #
 # Usage: tests/boot.sh <distro> <release> <arch>
 # Env:   DISK=nvme|virtio (root disk bus, default nvme), DISK_SIZE (overlay size, default 4G),
 #        TIMEOUT (seconds per boot, default 300), KEEP_LOG (copy serial log here),
 #        OUT_DIR (build directory, default out/<distro>-<release>-<arch>),
-#        UPGRADE=1 (default DISK_SIZE is then 1G), UPGRADE_MIN_FREE_MIB (fail when free space drops
+#        MEM (MiB, default 1024), SMP (vCPUs, default up to 4),
+#        UPGRADE=1 (default DISK_SIZE is then 1G and MEM 512), UPGRADE_VIA (snapshots to upgrade to, in
+#        order, before the live mirror), UPGRADE_REBOOT=last (no reboot between upgrades), UPGRADE_MIN_FREE_MIB (fail when free space drops
 #        below this during the upgrade, default 50), UPGRADE_SUMMARY (append a Markdown result table here)
 set -euo pipefail
 
@@ -26,6 +28,7 @@ IMG="$OUT/image.raw"
 UPGRADE=${UPGRADE:-}
 DISK=${DISK:-nvme}
 DISK_SIZE=${DISK_SIZE:-$([[ -n $UPGRADE ]] && echo 1G || echo 4G)}
+MEM=${MEM:-$([[ -n $UPGRADE ]] && echo 512 || echo 1024)}   # 512: the smallest instances (t3.nano, t4g.nano)
 TIMEOUT=${TIMEOUT:-300}
 HOSTNAME_WANT=smoke-host
 IID="i-0123456789abcdef0"
@@ -67,26 +70,43 @@ cleanup() {
   rm -rf "$WORK"
 }
 trap cleanup EXIT
-# upgrade_summary <exit status>: the RESULT lines as one line, and as a table in $UPGRADE_SUMMARY.
+# upgrade_summary <exit status>: the RESULT lines, one line per upgrade, and as a table in $UPGRADE_SUMMARY.
 upgrade_summary() {
-  local -A r=(); local k v kernel result
-  while IFS='=' read -r k v; do r[$k]=$v; done < <(sed -n 's/^RESULT //p' "$WORK/upgrade.log" 2>/dev/null)
-  if [[ -z "${r[new_kernel]:-}" ]]; then kernel="${r[old_kernel]:-?} -> ?"
-  elif [[ "${r[new_kernel]}" == "${r[old_kernel]}" ]]; then kernel="${r[old_kernel]}, no kernel pending: KERNEL UPGRADE NOT TESTED"
-  else kernel="${r[old_kernel]} -> ${r[new_kernel]}"; fi
-  result=$([[ $1 -eq 0 ]] && echo passed || echo FAILED)
-  local snapshot; snapshot=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["snapshot"] or "live mirror")' "$OUT/manifest.json" 2>/dev/null)
-  echo "UPGRADE $result ($DISTRO $RELEASE $ARCH, built from ${snapshot:-?}): ${r[upgraded]:-?} upgraded, ${r[installed]:-?} new; kernel $kernel;" \
-    "free MiB: ${r[free_before]:-?} before, ${r[free_lowest]:-?} lowest, ${r[free_after]:-?} after, ${r[free_autoremove]:-?} after autoremove"
-  [[ -n "${UPGRADE_SUMMARY:-}" ]] || return 0
-  cat >> "$UPGRADE_SUMMARY" <<EOT
-### Upgrade test: $DISTRO $RELEASE $ARCH, $result
-
-| Built from | Packages upgraded | New | Kernel | Free before (MiB) | Lowest | After | After autoremove |
-|---|---|---|---|---|---|---|---|
-| ${snapshot:-?} | ${r[upgraded]:-?} | ${r[installed]:-?} | $kernel | ${r[free_before]:-?} | ${r[free_lowest]:-?} | ${r[free_after]:-?} | ${r[free_autoremove]:-?} |
-
-EOT
+  local result; result=$([[ $1 -eq 0 ]] && echo passed || echo FAILED)
+  python3 - "$OUT/manifest.json" "$WORK/upgrade.log" "$DISTRO $RELEASE $ARCH" "$result" "${UPGRADE_SUMMARY:-}" <<'EOPY'
+import collections, json, os, sys
+manifest, log, image, result, summary = sys.argv[1:]
+steps, end = [], collections.defaultdict(lambda: "?")
+for line in open(log) if os.path.exists(log) else []:
+    if line.startswith("RESULT "):
+        k, v = line[7:].rstrip("\n").split("=", 1)
+        if k == "to":
+            steps.append(collections.defaultdict(lambda: "?"))
+        (end if k.endswith("autoremove") else steps[-1])[k] = v
+built = json.load(open(manifest)).get("snapshot") or "live mirror"
+rows, tested = [], False
+for s in steps:
+    kernel = f"{s['old_kernel']} -> {s['new_kernel']}"
+    if s["old_kernel"] == s["new_kernel"]:
+        kernel = f"{s['old_kernel']}, none pending"
+    elif s["new_kernel"] != "?":
+        tested = True
+    rows.append([s["to"], s["upgraded"], s["installed"], kernel, s["kernels"], s["free_before"], s["free_lowest"], s["free_after"]])
+last = f"After autoremove: {end['kernels_autoremove']} kernels, {end['free_autoremove']} MiB free."
+if not tested:
+    last += " No kernel was pending: KERNEL UPGRADE NOT TESTED."
+print(f"UPGRADE {result}: {image}, built from {built}")
+for r in rows:
+    print("  to {}: {} upgraded, {} new; kernel {}; {} kernels installed; free MiB: {} before, {} lowest, {} after".format(*r))
+print(f"  {last}")
+if summary:
+    with open(summary, "a") as f:
+        f.write(f"### Upgrade test: {image}, {result}\n\nBuilt from {built}. Free space in MiB.\n\n"
+                "| Upgrade to | Upgraded | New | Kernel | Kernels installed | Free before | Lowest | After |\n"
+                "|---|---|---|---|---|---|---|---|\n")
+        f.writelines("| " + " | ".join(r) + " |\n" for r in rows)
+        f.write(f"\n{last}\n\n")
+EOPY
 }
 fail() {
   echo "BOOT TEST FAILED: $*" >&2
@@ -137,7 +157,7 @@ case "$ARCH" in
                  -chardev "file,id=ttyS0,path=$WORK/serial.log" -device "pci-serial,chardev=ttyS0") ;;
 esac
 
-"${QEMU[@]}" "${ACCEL[@]}" -m 1024 -smp "$SMP" -nographic "${SERIAL[@]}" -monitor none \
+"${QEMU[@]}" "${ACCEL[@]}" -m "$MEM" -smp "$SMP" -nographic "${SERIAL[@]}" -monitor none \
   -drive if=pflash,format=raw,readonly=on,file="$FW_CODE" \
   -drive if=pflash,format=raw,file="$WORK/vars.fd" \
   -drive if=none,id=root,format=qcow2,file="$WORK/disk.qcow2" "${DISK_DEV[@]}" \
@@ -184,19 +204,27 @@ T0=$SECONDS
 BOOT1=$(wait_boot "")
 echo "=== first boot: SSH up after $((SECONDS - T0))s ($DISK root disk) ==="
 guest_checks first
-if [[ -n "$UPGRADE" ]]; then
-  echo "=== upgrade, on a $DISK_SIZE disk ==="
-  guest_upgrade upgrade "${UPGRADE_MIN_FREE_MIB:-50}"
-fi
 
-T0=$SECONDS
-gssh 30 sudo -n systemctl reboot || true
-BOOT2=$(wait_boot "$BOOT1")
-echo "=== second boot: SSH up after $((SECONDS - T0))s, host key unchanged ==="
-guest_checks second
-if [[ -n "$UPGRADE" ]]; then
-  echo "=== after the upgrade ==="
-  guest_upgrade verify "${TEST_NO_MODULES:-}" "$([[ ! -f "$ROOT_DIR/distros/$DISTRO/dpkg-kernel-modules.conf" ]] || echo yes)"
+BOOT2=$BOOT1
+reboot_and_check() {
+  local previous=$BOOT2; T0=$SECONDS
+  gssh 30 sudo -n systemctl reboot || true
+  BOOT2=$(wait_boot "$previous")
+  echo "=== rebooted: SSH up after $((SECONDS - T0))s, host key unchanged ==="
+  guest_checks second
+}
+if [[ -z "$UPGRADE" ]]; then
+  reboot_and_check
+else
+  # shellcheck disable=SC2206  # a list of timestamps
+  TARGETS=(${UPGRADE_VIA:-} live)
+  for to in "${TARGETS[@]}"; do
+    echo "=== upgrade to $to, on a $DISK_SIZE disk with $MEM MiB of memory ==="
+    guest_upgrade upgrade "$to" "${UPGRADE_MIN_FREE_MIB:-50}"
+    [[ $to == live || "${UPGRADE_REBOOT:-each}" != last ]] || continue
+    reboot_and_check
+    guest_upgrade verify "${TEST_NO_MODULES:-}" "$([[ ! -f "$ROOT_DIR/distros/$DISTRO/dpkg-kernel-modules.conf" ]] || echo yes)"
+  done
   guest_upgrade autoremove
 fi
 

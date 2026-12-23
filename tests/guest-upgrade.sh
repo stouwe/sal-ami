@@ -1,9 +1,9 @@
 #!/bin/bash
 # The upgrade test's steps inside the guest: tests/boot.sh sends tests/content-checks.sh and this script to
 # a root shell over SSH when UPGRADE=1 (doc/upgrade-test.md). RESULT lines are what boot.sh reports.
-# Usage: bash -s -- upgrade <min-free-mib>                     before the reboot
-#        bash -s -- verify <modules-not-built> <excludes: yes|>   after the reboot
-#        bash -s -- autoremove                                 last
+# Usage: bash -s -- upgrade <live|YYYYMMDDTHHMMSSZ> <min-free-mib>   to the live mirror or a snapshot of it
+#        bash -s -- verify <modules-not-built> <excludes: yes|>      after a reboot
+#        bash -s -- autoremove                                       last
 set -uo pipefail
 STEP=$1
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C
@@ -36,13 +36,31 @@ apt() {
   grep -iE '^W: |warning|not empty so not removed' "$TMP/apt.log" | sort -u | sed 's/^/INFO apt warning: /'
 }
 
+# use_mirror <live|timestamp>: point the sources at a snapshot service, or back at what they were.
+use_mirror() {
+  local saved=/root/sal-upgrade-sources.tar
+  [[ -f $saved ]] || tar -C /etc/apt -cf "$saved" sources.list sources.list.d
+  tar -C /etc/apt -xf "$saved"
+  rm -f "$SNAPSHOT_CONF"
+  [[ $1 != live ]] || return 0
+  # Exact suffixes: debian-security is a different archive from debian.
+  find /etc/apt/sources.list /etc/apt/sources.list.d -type f -exec sed -i -E \
+    -e "s#https?://[a-z0-9.-]*ubuntu\.com/ubuntu(-ports)?/?( |\$)#https://snapshot.ubuntu.com/ubuntu/$1\2#" \
+    -e "s#https?://deb\.debian\.org/(debian|debian-security)/?( |\$)#http://snapshot.debian.org/archive/\1/$1\2#" {} +
+  grep -rhq "snapshot\..*$1" /etc/apt/sources.list /etc/apt/sources.list.d || bad snapshot-sources "no source points at snapshot $1"
+  echo 'Acquire::Check-Valid-Until "false";' > "$SNAPSHOT_CONF"   # a snapshot's indexes expire after a week
+}
+SNAPSHOT_CONF=/etc/apt/apt.conf.d/99sal-upgrade-test
+
 TMP=$(mktemp -d -p /run); trap 'rm -rf "$TMP"' EXIT
 
 case "$STEP" in
 upgrade)
-  MIN_FREE=$2
+  TO=$2 MIN_FREE=$3
+  echo "RESULT to=$TO"
+  use_mirror "$TO"
   echo "RESULT free_before=$(free_mib)"
-  echo "RESULT old_kernel=$(uname -r)"
+  echo "RESULT old_kernel=$(kernels | tail -1)"
   space "before the upgrade"
   apt update
   packages > "$TMP/before"
@@ -67,7 +85,10 @@ upgrade)
   sed 's/^/INFO upgraded: /' "$TMP/upgraded"
   sed 's/^/INFO newly installed: /' "$TMP/new"
   check dpkg-state consistent "$([[ -z $(dpkg --audit 2>&1) ]] && apt-get check >/dev/null 2>&1 && echo consistent)"
-  echo "INFO kernels installed: $(kernels | xargs)"
+  echo "INFO kernels installed: $(kernels | xargs); running $(uname -r)"
+  check running-kernel-kept yes "$([[ -s /boot/vmlinuz-$(uname -r) && -s /boot/initrd.img-$(uname -r) && -d /usr/lib/modules/$(uname -r)/kernel ]] && echo yes)"
+  echo "INFO kernels autoremove would remove: $(apt-get -s autoremove | awk '/^Remv linux-image/ {print $2}' | xargs)"
+  echo "RESULT kernels=$(kernels | wc -l)"
   space "after the upgrade"
   echo "INFO lowest free space: $low MiB, at: ${when:-no dpkg action yet}"
   echo "RESULT upgraded=$(wc -l < "$TMP/upgraded")"
@@ -104,6 +125,7 @@ verify)
 autoremove)
   apt -y autoremove --purge
   echo "INFO kernels left after autoremove: $(kernels | xargs)"
+  echo "RESULT kernels_autoremove=$(kernels | wc -l)"
   space "after autoremove"
   echo "RESULT free_autoremove=$(free_mib)"
   ;;
