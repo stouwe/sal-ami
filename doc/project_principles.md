@@ -30,7 +30,7 @@ sal-ami builds minimal-size AMIs for popular OS images, starting with Ubuntu.
 
 8. **No AMI is published until it has booted.** Every candidate AMI is launched on a real instance and must pass smoke tests: SSH or SSM access, `cloud-init status`, DNS, time sync, size report. A failed AMI is deregistered. A test that couldn't run (no capacity, unreachable, interrupted) is not a failure: it deletes nothing and leaves the AMI untested. The test instance has no public IPv4 address and must always be terminated. QEMU/OVMF boots are a fast local pre-check and never replace the EC2 test.
 
-9. **Builds are reproducible and traceable.** Package sources can be pinned to a dated snapshot mirror. The manifest records the snapshot timestamp, package versions, source commit and image sha256. A weekly scheduled rebuild of `main` (build, test, promote) picks up security updates.
+9. **Builds are reproducible and traceable.** Package sources can be pinned to a dated snapshot mirror. The manifest records the snapshot timestamp, package versions, source commit and image sha256. A weekly scheduled rebuild of `main` (build, test, promote) picks up security updates. Each image goes through the pipeline on its own: one image's failure never holds back another image's update.
 
 10. **Security defaults are part of the image.** No SSH host keys in the image (generated on first boot). IMDSv2 expected. No baked-in credentials or default passwords. No leftover build logs or caches.
 

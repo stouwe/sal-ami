@@ -19,6 +19,9 @@
 #    powers itself off (and so terminates) LIFETIME_MIN minutes after each boot (enabled late in
 #    the first boot).
 #
+# An AMI of this very commit that is already promoted (which needs a passed test) is not tested again:
+# "re-run failed jobs" on main re-runs every smoke-test leg, the promoted images' too.
+#
 # Result, as a tag on the AMI (sal-ami:status is left alone; only promotion changes it):
 #  - checks pass:  sal-ami:smoke-test=passed
 #  - checks fail:  sal-ami:smoke-test=failed, then the AMI is deregistered and its snapshot deleted
@@ -80,12 +83,23 @@ read -ra SUBNETS <<<"${SUBNET_IDS//,/ }"
 read -ra SGS <<<"${SECURITY_GROUP_IDS//,/ }"
 
 # Only candidates published from this ref (the IAM policy enforces the same).
-read -r IMG_STATE IMG_ARCH IMG_STATUS IMG_REF SNAP < <(aws ec2 describe-images --image-ids "$AMI" --output text \
-  --query "Images[0].[State,Architecture,Tags[?Key=='sal-ami:status'].Value|[0],Tags[?Key=='sal-ami:git-ref'].Value|[0],BlockDeviceMappings[0].Ebs.SnapshotId]")
+tag() { printf "Tags[?Key=='sal-ami:%s'].Value|[0]" "$1"; }
+read -r IMG_STATE IMG_ARCH IMG_STATUS IMG_REF SNAP IMG_SMOKE IMG_COMMIT < <(aws ec2 describe-images --image-ids "$AMI" --output text \
+  --query "Images[0].[State,Architecture,$(tag status),$(tag git-ref),BlockDeviceMappings[0].Ebs.SnapshotId,$(tag smoke-test),$(tag source-commit)]")
 [[ "$IMG_STATE" == available ]] || die "$AMI is $IMG_STATE, not available"
 [[ "$IMG_ARCH" == "$EC2_ARCH" ]] || die "$AMI is $IMG_ARCH, not $EC2_ARCH"
-[[ "$IMG_STATUS" == candidate ]] || die "$AMI has sal-ami:status=$IMG_STATUS, not candidate"
 [[ "$IMG_REF" == "$GIT_REF" ]] || die "$AMI was published from $IMG_REF, not $GIT_REF"
+# Decided from the AMI's tags (only the AWS roles set them) and this run's ref and commit.
+if [[ "$IMG_STATUS" == promoted && "$IMG_SMOKE" == passed && "$GIT_REF" == refs/heads/main &&
+      -n "${GITHUB_SHA:-}" && "$IMG_COMMIT" == "$GITHUB_SHA" ]]; then
+  detail="already tested and promoted for this commit; not tested again"
+  echo "$AMI: $detail"
+  [[ -z "${GITHUB_ACTIONS:-}" ]] || echo "::notice title=Already promoted: $DISTRO $RELEASE $ARCH::$AMI was $detail"
+  jq -n --arg image_id "$AMI" --arg detail "$detail" '{image_id: $image_id, result: "already-promoted", detail: $detail}' \
+    >"$OUT/smoke-test.json"
+  exit 0
+fi
+[[ "$IMG_STATUS" == candidate ]] || die "$AMI has sal-ami:status=$IMG_STATUS, not candidate"
 [[ "$SNAP" == snap-* ]] || die "$AMI has no EBS snapshot ($SNAP)"
 # CI's hourly sweep (tests/ec2-smoke-sweep.sh) terminates smoke-test instances older than 90 minutes,
 # whoever launched them: that is an account-wide limit.
