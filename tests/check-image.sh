@@ -1,5 +1,5 @@
 #!/bin/bash
-# Static checks on a built image, no boot: boot config, build leftovers, size budget.
+# Static checks on a built image, no boot: boot config, build leftovers, kernel modules, size budget.
 # The image is attached read-only. Every check runs; exits non-zero if any failed.
 # Usage: tests/check-image.sh <distro> <release> <arch>
 # Env:   MAX_USED_MIB (root fs used, default from distros/<distro>/size-budgets), MIN_FREE_MIB (root fs free, default 300)
@@ -15,14 +15,14 @@ MIN_FREE_MIB=${MIN_FREE_MIB:-300}
 [[ -f "$IMG" ]] || { echo "missing $IMG; run build.sh first" >&2; exit 1; }
 case "$ARCH" in amd64) EFI_BIN=BOOTX64.EFI ;; arm64) EFI_BIN=BOOTAA64.EFI ;; *) exit 1 ;; esac
 
-MNT=$(mktemp -d); LOOP=
+MNT=$(mktemp -d); TMP=$(mktemp -d); LOOP=
 # shellcheck disable=SC2317  # invoked by the EXIT trap
 cleanup() {
   set +e
   mountpoint -q "$MNT/boot/efi" && umount "$MNT/boot/efi"
   mountpoint -q "$MNT" && umount "$MNT"
   [[ -n "$LOOP" ]] && losetup -d "$LOOP"
-  rmdir "$MNT"
+  rmdir "$MNT"; rm -rf "$TMP"
 }
 trap cleanup EXIT
 LOOP=$(losetup --find --show --read-only --partscan "$IMG")
@@ -77,6 +77,8 @@ none tmp "files in /tmp or /var/tmp" tmp var/tmp -mindepth 1
 none apt-cache "apt cache files" var/cache/apt -type f
 none apt-lists "apt lists" var/lib/apt/lists -type f ! -name lock
 none policy-rc "policy-rc.d" usr/sbin -name policy-rc.d
+none tmpfiles-mask "build-time tmpfiles.d mask" etc/tmpfiles.d -name static-nodes-permissions.conf
+none resolv-conf-backup "resolv.conf of the build host" etc -maxdepth 1 -name '.resolv.conf*'
 # Nothing from the build host: /etc/hostname is neutral and neither file names this machine.
 check hostname-file localhost "$(cat "$MNT/etc/hostname" 2>/dev/null)"
 bh=$(hostname -s 2>/dev/null || true)
@@ -93,6 +95,45 @@ mc=$(dpkg-query --root="$MNT" -Wf '${db:Status-Abbrev}${Package}\n' intel-microc
      | awk '/^ii/ {sub(/^ii. ?/, ""); print}' | xargs || true)
 [[ -z "$mc" ]] && ok microcode "no guest microcode packages" || bad microcode "installed: $mc"
 check sshd-password-auth "PasswordAuthentication no" "$(cat "$MNT"/etc/ssh/sshd_config.d/*.conf 2>/dev/null | grep -m1 -i '^PasswordAuthentication')"
+
+# --- kernel modules (see distros/ubuntu/dpkg-kernel-modules.conf) -----------
+KVER=$(find "$MNT/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -1)   # newest
+MODDIR=$MNT/usr/lib/modules/$KVER
+# Required: boot-critical drivers, then a sample of what servers use. --show-depends resolves all
+# dependencies through modules.dep and modules.builtin, for the image's kernel; the files must exist too.
+missing=
+for m in nvme virtio_pci virtio_blk virtio_net virtio_scsi virtio_console ext4 vfat 8250_pci ena \
+         efa mlx5_ib ib_umad overlay squashfs fuse xfs btrfs nfs nfsd cifs isofs udf nls_iso8859_1 \
+         nf_tables ip_tables br_netfilter ip_vs veth vxlan geneve wireguard bonding macvlan ipvlan tun vrf \
+         openvswitch tls sctp dm_crypt dm_thin_pool raid1 loop nbd zram iscsi_tcp ib_iser kvm vhost_net \
+         ipmi_si virtio_rng virtio_balloon virtio_gpu drm_display_helper; do
+  if out=$(modprobe -d "$MNT" -S "$KVER" --show-depends "$m" 2>&1); then
+    while read -r verb file _; do
+      if [[ $verb == insmod && ! -f $file ]]; then missing+=" $m(${file##*/})"; fi
+    done <<<"$out"
+  else missing+=" $m"; fi
+done
+[[ -z "$missing" ]] && ok modules-required "all resolvable for $KVER" || bad modules-required "missing:$missing"
+# Excluded: at least one representative of each class, so an exclusion that stops matching is noticed.
+none modules-excluded "excluded kernel modules" "usr/lib/modules/$KVER" -name '*.ko*' \( \
+  -path '*/drivers/net/wireless/*' -o -path '*/net/mac80211/*' -o -path '*/drivers/net/dsa/*' \
+  -o -path '*/drivers/net/ethernet/intel/*' -o -path '*/drivers/net/ethernet/broadcom/*' \
+  -o -path '*/drivers/media/usb/*' -o -path '*/drivers/media/i2c/*' -o -path '*/drivers/gpu/drm/amd/*' \
+  -o -path '*/drivers/gpu/drm/nouveau/*' -o -path '*/drivers/gpu/drm/panel/*' -o -path '*/drivers/video/fbdev/*' \
+  -o -path '*/drivers/infiniband/hw/irdma/*' -o -path '*/drivers/scsi/qla2xxx/*' -o -path '*/drivers/mtd/*' \
+  -o -path '*/drivers/mmc/*' -o -path '*/drivers/iio/*/*' -o -path '*/drivers/comedi/*' -o -path '*/drivers/staging/*' \
+  -o -path '*/drivers/hid/*' -o -path '*/drivers/usb/gadget/*' -o -path '*/drivers/power/supply/*' \
+  -o -path '*/drivers/clk/*' -o -path '*/drivers/pinctrl/*' -o -path '*/drivers/regulator/*' \)
+none unused-data "excluded data files" usr/lib/udev/hwdb.d usr/lib/grub usr/share boot/grub -type f \( \
+  -name 20-OUI.hwdb -o -path '*/monolithic/*' -o -name unicode.pf2 -o -path '*/coreutils/locales/*/fr-FR.ftl' \
+  -o -path 'usr/share/man/*' \)
+# Kept modules that need an excluded one. Leaf drivers for absent hardware are fine here, so this
+# doesn't fail; anything a server might load is not, and should be fixed in the exclusion list.
+dangling=$(export LC_ALL=C; cd "$MODDIR"; find . -name '*.ko*' -print0 | xargs -0 modinfo -F name | sort -u > "$TMP/have"
+  sed 's|.*/||; s|\.ko.*||; y|-|_|' modules.builtin >> "$TMP/have"; sort -u -o "$TMP/have" "$TMP/have"
+  find . -name '*.ko*' -print0 | xargs -0 modinfo -F depends | tr ',' '\n' | tr - _ | grep . | sort -u | comm -23 - "$TMP/have" | xargs)
+echo "INFO modules: $(find "$MODDIR" -name '*.ko*' | wc -l) files, $(du -sm "$MODDIR" | cut -f1) MiB; excluded modules some kept ones depend on: ${dangling:-none}"
+echo "INFO initrd: $(( $(stat -c %s "$MNT/boot/initrd.img-$KVER") / 1048576 )) MiB"
 
 # --- size budget ------------------------------------------------------------
 read -r used avail < <(df -m --output=used,avail "$MNT" | tail -1)
