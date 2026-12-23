@@ -2,6 +2,6 @@
 # for how the numbers are chosen and when to change them.
 # release  arch   max-used-MiB
 noble      amd64  205   # measured 197
-noble      arm64  250   # estimated 235; set from the first CI build
+noble      arm64  240   # measured 228
 resolute   amd64  225   # measured 213
-resolute   arm64  270   # estimated 255; set from the first CI build
+resolute   arm64  255   # measured 240
