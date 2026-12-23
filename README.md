@@ -58,10 +58,16 @@ was no kernel output on `ttyS0`.
 
 `tests/lint.sh` runs CI's `lint` job: shellcheck on every `*.sh` (settings in `.shellcheckrc`), actionlint on
 the workflow (a pinned container image), syntax checks of `publish/iam/*.json` and every `*.py`, the
-`images.json` check and the size diff tests. It needs `jq`, `python3` and `docker` (shellcheck runs from a
-pinned container image too).
+`images.json` check and the script tests (size diff, upstream leg, publish retries). It needs `jq`, `python3`
+and `docker` (shellcheck runs from a pinned container image too).
 
 ## Publish (CI)
+
+Each image goes through build → publish → smoke test → promote on its own: a failure of one image doesn't
+stop the others, and the run still ends red. A leg whose image failed earlier in the run does nothing and
+stays green, with a "Nothing done for this image" warning on the run page. Each publish, smoke-test and
+promote leg first asks GitHub whether the same image's previous leg did its work in this run attempt
+([publish/upstream-leg.sh](publish/upstream-leg.sh)). A failing `lint` or `plan` job stops all publishing.
 
 On pushes to `main`, manual runs on `main` and pull requests from branches in this repository, after the
 build and boot tests pass, the `publish` job
@@ -75,9 +81,12 @@ merged, the `delete PR candidates` job (on the PR's own `pull_request` `closed` 
 deletes its snapshots (`publish/delete-candidates.sh refs/pull/<n>/merge`), and a new push to a PR cancels that
 PR's run still in progress. GitHub sends no `pull_request` event for a PR with a merge conflict, so the weekly
 run also deletes the candidates of every closed PR (see [retention](#scheduled-rebuilds-and-retention-ci)).
-No instance is launched. If a step fails or the job is cancelled, the script deregisters the AMI and deletes
-the snapshot. Re-running the job for the same image reuses the AMI it already registered, or, if there
-is none, first deletes snapshots an earlier attempt left behind.
+No instance is launched. A failed upload is tried up to three times, with a pause and a new snapshot each
+time. If a step fails or the job is cancelled, the script deregisters the AMI and deletes the snapshot (EC2
+lists a new snapshot only after a delay, so it may look for a few minutes). A snapshot left by a runner that
+died is removed by the next publish of the same image, or by retention. Re-running the job for the same image
+reuses the AMI it already registered, or, if there is none, first deletes snapshots an earlier attempt left
+behind.
 
 Only the publish job can get AWS credentials. It assumes a role over GitHub OIDC and needs two repository
 variables (Settings → Secrets and variables → Actions → Variables); without them, publishing is skipped:
@@ -186,15 +195,15 @@ Locally, after `publish/publish.sh` (it reads `out/<distro>-<release>-<arch>/ami
 
 ## Promotion (CI)
 
-On pushes, manual runs and the weekly scheduled run on `main`, when every `smoke-test` leg passed, the `promote` job runs
-[publish/promote.sh](publish/promote.sh) for each image of the run:
+On pushes, manual runs and the weekly scheduled run on `main`, the `promote` job runs
+[publish/promote.sh](publish/promote.sh) for each image whose `smoke-test` leg of this run passed:
 - It reads the AMI's tags from EC2 (not from the `ami.json` artifact) and refuses unless the AMI is
   available, matches the distro/release/arch, was built from the run's commit, has
   `sal-ami:git-ref=refs/heads/main` and `sal-ami:smoke-test=passed`.
 - It sets `sal-ami:status=promoted` on the AMI only (re-runs are fine). The snapshot stays `candidate`;
   AWS won't delete a snapshot while an AMI uses it.
 - In CI it promotes only the head of `main`: if the run's commit is no longer the head (a re-run of an older
-  push, or a newer push landed), it exits without promoting (`status: superseded` in `promote.json`).
+  push, or a newer push landed), it exits without promoting (`status: superseded` in `promote.json`, and a "Not promoted" warning on the run page).
 - It points the SSM parameter `/sal-ami/<distro>/<release>/<arch>/latest` (data type `aws:ec2:image`, so
   SSM checks the AMI exists) at the newest promoted AMI of that distro/release/arch, by name, which embeds
   the build time. So "latest" never moves backwards when an older run finishes last; the job also runs one
@@ -218,7 +227,7 @@ repository variable `PROMOTE_ROLE_ARN`; without it, the job is skipped. Locally 
 parameter path (the policy's resource must match).
 
 The smoke-test role can tag a `main` candidate `passed`, but only from a `main` run, which runs the workflow
-from `main`. A failed or untested leg blocks promotion of the whole run; the next push, manual or weekly run on `main` promotes again.
+from `main`. A failed or untested leg blocks promotion of that image only; the next push, manual or weekly run on `main` promotes it again.
 
 Locally, after `tests/ec2-smoke.sh` (or with `AMI_ID=ami-...`):
 

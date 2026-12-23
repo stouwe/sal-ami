@@ -64,6 +64,9 @@ if [[ -n "${GITHUB_SHA:-}" ]]; then
   [[ -n "$MAIN_HEAD" ]] || die "cannot read the head of $MAIN_REF"
   if [[ "$GITHUB_SHA" != "$MAIN_HEAD" ]]; then
     echo "$GITHUB_SHA is not the head of main ($MAIN_HEAD); not promoting $AMI"
+    # The job stays green (nothing failed), so say on the run page that nothing was promoted.
+    [[ -z "${GITHUB_ACTIONS:-}" ]] ||
+      echo "::warning title=Not promoted: $DISTRO $RELEASE $ARCH::main moved on from ${GITHUB_SHA:0:12}; $AMI stays a candidate"
     mkdir -p "$OUT"
     jq -n --arg image_id "$AMI" --arg head "$MAIN_HEAD" '{image_id: $image_id, status: "superseded", main_head: $head}' > "$OUT/promote.json"
     cat "$OUT/promote.json"

@@ -155,13 +155,18 @@ jobs:
   # Only this job can get AWS credentials (OIDC -> vars.PUBLISH_ROLE_ARN).
   publish:
     name: publish ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
-    needs: [plan, build-and-boot]
-    if: vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != '' && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+    needs: [plan, lint, build-and-boot]
+    # Also when a build leg failed: the other images still go on. lint is skipped on schedules.
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && (needs.lint.result == 'success' || needs.lint.result == 'skipped') &&
+      vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != '' &&
+      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-24.04
     timeout-minutes: 45   # a cold coldsnap compile is slow; later runs use the cache
     permissions:
       contents: read
       id-token: write
+      actions: read   # publish/upstream-leg.sh
     strategy:
       fail-fast: false
       matrix:
@@ -172,13 +177,22 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Each image on its own: go on only if this image's leg of the previous job did its work.
+      - name: Check the build leg
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: publish/upstream-leg.sh "${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}" "Upload image for publishing"
+
       - uses: actions/download-artifact@v8
+        if: steps.upstream.outputs.ok == 'true'
         with:
           name: image-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
           path: ${{ env.OUT }}
 
       - uses: actions/cache/restore@v6
         id: coldsnap-cache
+        if: steps.upstream.outputs.ok == 'true'
         with:
           path: ~/.cargo/bin/coldsnap
           key: coldsnap-${{ env.COLDSNAP_VERSION }}-${{ runner.os }}-${{ runner.arch }}
@@ -186,32 +200,36 @@ jobs:
       # No prebuilt coldsnap releases exist. Save the binary right away, so a later failure in
       # this job doesn't throw the compile away.
       - name: Install coldsnap
-        if: steps.coldsnap-cache.outputs.cache-hit != 'true'
+        if: steps.upstream.outputs.ok == 'true' && steps.coldsnap-cache.outputs.cache-hit != 'true'
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
           cargo +stable install --locked coldsnap --version "$COLDSNAP_VERSION"
 
       - uses: actions/cache/save@v6
-        if: steps.coldsnap-cache.outputs.cache-hit != 'true'
+        if: steps.upstream.outputs.ok == 'true' && steps.coldsnap-cache.outputs.cache-hit != 'true'
         with:
           path: ~/.cargo/bin/coldsnap
           key: ${{ steps.coldsnap-cache.outputs.cache-primary-key }}
 
       - uses: aws-actions/configure-aws-credentials@v6
+        if: steps.upstream.outputs.ok == 'true'
         with:
           role-to-assume: ${{ vars.PUBLISH_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
       - name: Publish candidate AMI
+        if: steps.upstream.outputs.ok == 'true'
         run: publish/publish.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
 
       - name: Summary
+        if: steps.upstream.outputs.ok == 'true'
         run: |
           { echo "### ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}"
             echo '```'; cat "$OUT/ami.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       # Hand-off to the EC2 smoke test.
       - uses: actions/upload-artifact@v7
+        if: steps.upstream.outputs.ok == 'true'
         with:
           name: ami-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
           path: ${{ env.OUT }}/ami.json
@@ -232,6 +250,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      actions: read   # publish/upstream-leg.sh
     strategy:
       fail-fast: false
       matrix:
@@ -243,18 +262,28 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Each image on its own: go on only if this image's leg of the previous job did its work.
+      - name: Check the publish leg
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: publish/upstream-leg.sh "publish ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}" "Publish candidate AMI"
+
       - uses: actions/download-artifact@v8
+        if: steps.upstream.outputs.ok == 'true'
         with:
           name: ami-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
           path: ${{ env.OUT }}
 
       - uses: aws-actions/configure-aws-credentials@v6
+        if: steps.upstream.outputs.ok == 'true'
         with:
           role-to-assume: ${{ vars.SMOKE_TEST_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
       - name: EC2 smoke test
         id: smoke
+        if: steps.upstream.outputs.ok == 'true'
         env:
           SUBNET_IDS: ${{ vars.SMOKE_TEST_SUBNET_IDS }}
           SECURITY_GROUP_IDS: ${{ vars.SMOKE_TEST_SECURITY_GROUP_IDS }}
@@ -286,13 +315,13 @@ jobs:
 
   # Marks this run's AMIs sal-ami:status=promoted and points the SSM parameter
   # /sal-ami/<distro>/<release>/<arch>/latest at the newest promoted one (publish/promote.sh).
-  # Only pushes, manual and weekly scheduled runs on main, and only when every smoke-test leg passed. Separate role:
+  # Only pushes, manual and weekly scheduled runs on main, and per image only when its smoke-test leg passed. Separate role:
   # only a main run can assume it, and it can only promote main candidates tagged smoke-test=passed.
   promote:
     name: promote ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
     needs: [plan, smoke-test]
     if: >-
-      needs.smoke-test.result == 'success' && github.ref == 'refs/heads/main' &&
+      !cancelled() && needs.smoke-test.result != 'skipped' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.schedule == '17 5 * * 1') &&
       vars.PROMOTE_ROLE_ARN != ''
     runs-on: ubuntu-24.04
@@ -304,6 +333,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      actions: read   # publish/upstream-leg.sh
     strategy:
       fail-fast: false
       matrix:
@@ -313,20 +343,31 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Each image on its own: go on only if this image's leg of the previous job did its work.
+      - name: Check the smoke test leg
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: publish/upstream-leg.sh "EC2 smoke test ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}" "EC2 smoke test"
+
       - uses: actions/download-artifact@v8
+        if: steps.upstream.outputs.ok == 'true'
         with:
           name: ami-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
           path: ${{ env.OUT }}
 
       - uses: aws-actions/configure-aws-credentials@v6
+        if: steps.upstream.outputs.ok == 'true'
         with:
           role-to-assume: ${{ vars.PROMOTE_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
       - name: Promote
+        if: steps.upstream.outputs.ok == 'true'
         run: publish/promote.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
 
       - name: Summary
+        if: steps.upstream.outputs.ok == 'true'
         run: |
           { echo "### ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}"
             echo '```'; cat "$OUT/promote.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
