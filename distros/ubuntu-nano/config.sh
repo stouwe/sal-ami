@@ -44,6 +44,7 @@ PACKAGES=(
 SERVICES+=(sal-init.service sal-init-user-data.service)
 
 TEST_INIT=sal-init
+TEST_NO_PING=1
 
 distro_pre_install() {
   ubuntu_distro_pre_install
