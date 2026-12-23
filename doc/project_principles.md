@@ -2,7 +2,7 @@
 
 sal-ami builds minimal-size AMIs for popular OS images, starting with Ubuntu.
 
-1. **Smallest image that is still a normal server.** Target is a 1 GiB volume (the EBS minimum). Keep a few hundred MB free on the root partition so `apt upgrade` works on a running instance. Never bake in spare space: users grow the volume at launch and the root partition expands on first boot. A smaller flavour may drop what makes the first boot generic, as its own distro next to the standard image and never instead of it: `ubuntu-nano` has no cloud-init and no Python ([nano.md](nano.md)).
+1. **Smallest image that is still a normal server.** Target is a 1 GiB volume (the EBS minimum). Keep a few hundred MB free on the root partition so `apt upgrade` works on a running instance. Never bake in spare space: users grow the volume at launch and the root partition expands on first boot. A smaller flavour may leave out more: what makes the first boot generic, conveniences, and drivers few instances need. It is its own distro next to the standard image and never instead of it, still boots, takes logins and updates by itself, and documents every difference: `ubuntu-nano` ([nano.md](nano.md)).
 
 2. **Size is measured, budgeted and enforced.** Every build emits a manifest (package list, installed sizes, used bytes). CI fails on size regressions. Every size reduction is justified in a comment (e.g. why a kernel module subtree or package is excluded).
 
@@ -34,7 +34,7 @@ sal-ami builds minimal-size AMIs for popular OS images, starting with Ubuntu.
 
 10. **Security defaults are part of the image.** No SSH host keys in the image (generated on first boot). IMDSv2 expected. No baked-in credentials or default passwords. No leftover build logs or caches.
 
-11. **Minimal does not mean broken.** Packages that are only "important" priority upstream but needed for a working server (init, DNS resolution, time sync, `sudo`, journal pager, ...) are listed explicitly, each with a comment explaining why and what breaks without it. Every exclusion is justified the same way.
+11. **Minimal does not mean broken.** Packages that are only "important" priority upstream but needed for a working server (init, DNS resolution, time sync, `sudo`, ...) are listed explicitly, each with a comment explaining why and what breaks without it. The standard images also have what an administrator expects to find (a pager, `ping`, time zones); a smaller flavour may leave that to `apt install`. Every exclusion is justified the same way.
 
 12. **Distro-agnostic structure, Ubuntu first.** Pipeline stages (build raw image, publish, test) are generic. Only the bootstrap step is distro-specific, so Debian and others can be added without restructuring.
 

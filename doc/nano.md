@@ -8,7 +8,7 @@ needs. It is offered next to the standard image (`ubuntu`), not instead of it: `
 **Use the standard image** if anything you use writes `#cloud-config`, or needs EC2 Instance Connect or several
 network interfaces.
 
-## First boot
+## Differences
 
 | | Standard image (cloud-init) | nano (sal-init) |
 |---|---|---|
@@ -16,27 +16,33 @@ network interfaces.
 | EC2 key pair | added to `ubuntu`'s `authorized_keys` | same |
 | Login user | created at boot, name configurable | `ubuntu`, in the image: locked password, sudo without one |
 | Hostname | from instance metadata or user-data | short name from instance metadata; a script can change it |
-| User-data script (`#!`) | runs once per instance, late | same; output in the journal |
+| User-data script (`#!`) | runs once per instance, late | same; output in the journal only, **not in the console output** |
 | `#cloud-config`, `#include`, MIME multipart, gzip | supported | **ignored**, with a warning in the journal and the console output |
 | Root partition and filesystem | grown to the volume on every boot | same, by systemd-repart and systemd-growfs |
+| Network configuration | netplan, from `/etc/netplan` | systemd-networkd, from `/etc/systemd/network/80-sal-ami.network`; **no netplan** |
 | Several network interfaces | addresses, and policy routing from instance metadata | DHCP on each, **no policy routing** |
 | Secondary private IP addresses | configured from instance metadata | not configured |
 | EC2 Instance Connect | yes | no (an Instance Connect *Endpoint* works, with your own key) |
 | apt mirror | Ubuntu's EC2 mirror in the region | `archive.ubuntu.com` / `ports.ubuntu.com` |
 | Metadata unreachable | keeps trying for minutes | sshd starts anyway, after 60 s on the first boot. Later boots don't need it |
 | Data sources | EC2 and many others | EC2, IMDSv2 only |
+| Kernels | any: an initrd has the drivers for the root disk | **only those with these drivers built in**, such as `linux-image-aws`, [not `linux-image-generic`](#kernel-and-bootloader) |
+| Commands and data | | [several left out](#also-left-out) |
 
 ## User-data
 
-- It must start with `#!`. It runs as root, once per instance, after sal-init has finished and
-  `network-online.target` is reached. systemd stops waiting for the network after two minutes, and then the
-  script runs without it. By then port 22 is open: systemd listens on it early in the boot and starts sshd for the
-  first connection. So `ssh.service` may not be running yet when the script starts, and `systemctl reload ssh`
-  can fail: use `try-reload-or-restart`.
+- It must start with `#!`. It runs as root, once per instance, when the rest of the boot is done, as with
+  cloud-init: after sal-init, `network-online.target` and `multi-user.target`. systemd stops waiting for the
+  network after two minutes, and then the script runs without it.
+- You can log in before the script starts and while it runs. Until it ends, `systemctl is-system-running` says
+  `starting`.
+- It can start any unit, also one that is ordered after `multi-user.target`. `ssh.service` may not be running yet:
+  systemd listens on port 22 itself and starts sshd for the first connection. So `systemctl reload ssh` can fail;
+  use `try-reload-or-restart`.
 - It is stored as is, binary content included, in `/var/lib/sal-init/user-data` (readable by root only).
 - "Once" means at most once: it isn't run again if it fails or reboots the machine. A failure leaves
   `sal-init-user-data.service` failed.
-- Anything else is never executed. The warning names the kind of document, not its content.
+- Anything else is never executed. The warning names the kind of document and shows nothing of its content.
 - At most 64 KiB is accepted. (EC2's own limit is 16 KiB.)
 - Logs: `journalctl -u sal-init -u sal-init-user-data`.
 
@@ -70,6 +76,8 @@ one of several key pairs was missing, it also adds the others again, even if you
 limit on purpose: a new instance that could not get its login key has no other way in than a next boot. To cancel
 what is left, empty the file (`sudo truncate -s 0 /var/lib/sal-init/todo`). To have a step done after all, for
 example after enabling the metadata service, add its name: `login-keys`, `user-data`, `placement` or `hostname`.
+Any other name gets a warning. `user-data` does nothing, with a warning, if this instance's script was started before;
+to run it again, also remove `/var/lib/sal-init/user-data`.
 
 **Host keys** are made for a new instance, and on any boot that finds none at all. So you can delete them before
 making an AMI and start the original again (it gets new ones). If you delete only some types, those stay away.
@@ -91,10 +99,22 @@ fixed `grub.cfg`, both made at build time:
 - `/boot/efi/EFI/BOOT/BOOTX64.EFI` (arm64: `BOOTAA64.EFI`), made from the release's own GRUB packages;
 - `/boot/efi/EFI/BOOT/grub.cfg` boots `/boot/vmlinuz`, and has a second entry for `/boot/vmlinuz.old`.
 
-Ubuntu's kernel packages keep those two links current themselves: the kernel installed last, and the one before
-it. If GRUB can't load the first one, it boots the second by itself. To choose the second, set `default=1`
-in `grub.cfg`. Kernel arguments are changed there too. Nothing overwrites the file.
-Installing an *older* kernel makes that one the default.
+The first link is the kernel installed last, also if that is an older one, and the second the one before it. If GRUB
+can't load the first one, it boots the second by itself. To choose the second, set `default=1` in `grub.cfg`. Kernel
+arguments are changed there too. Nothing overwrites the file.
+
+**Only kernels with the drivers for the root disk built in boot here:** NVMe, virtio, GPT and ext4. Ubuntu's aws
+kernels have them, and the kernel finds the root by its partition GUID (`root=PARTUUID=`). `linux-image-generic` has
+NVMe as a module. The standard image has an initrd and takes any kernel.
+
+A kernel hook ([source](../lib/static-boot-links.sh)) makes the two links, in place of Ubuntu's own tool. It checks
+`/boot/config-<version>`, and never links a kernel that lacks a driver: that one can be installed, but isn't booted.
+apt's output and the journal (`journalctl -t sal-ami-boot-links`) then say which driver is missing and which kernel
+boots instead. If you remove the last kernel that boots here, it warns that the instance can't boot again; install
+another one before you reboot. A kernel you build yourself needs its configuration in `/boot/config-<version>`.
+`tests/check-image.sh` fails the build of an image whose kernel lacks a driver.
+
+The root filesystem can't be moved to LVM, RAID, LUKS, or a type that is a module (xfs, btrfs).
 
 **Remove a kernel with its modules:** `apt purge linux-image-X linux-modules-X`. If you name only the image, apt
 installs the unsigned build of the same kernel in its place.
@@ -112,11 +132,6 @@ To rebuild it on an instance (amd64; for arm64 use `grub-efi-arm64-bin`, `arm64-
 
 This also installs Python, which stays: `apt purge python3-minimal` and `apt autoremove` if nothing else needs it.
 
-NVMe, virtio, ext4 and GPT support are built into Ubuntu's aws kernels, and the kernel finds the root by its
-partition GUID (`root=PARTUUID=`). `tests/check-image.sh` fails the build if a kernel makes one of them a module.
-That protects new images, not running ones: a kernel upgrade on an instance has no such check. The root filesystem
-can't be moved to LVM, RAID, LUKS, or a type that is a module (xfs, btrfs).
-
 **Two volumes from the same image or snapshot on one instance**, for example to rescue one, have the same partition
 GUID and filesystem UUID. GRUB and the kernel take the first one they find, which may be the wrong one. Attach the
 second volume after booting, and detach it before a reboot. (The standard image has the same problem: it finds its
@@ -133,9 +148,30 @@ expect, install it with `--install-recommends`.
 
 ## Also left out
 
-`tzdata` (the clock is UTC), `less`, `ping`, `curl`, and the kernel modules for ZFS, sensors, CAN and `kheaders`.
-All but the modules are one `apt install` away; [dpkg-nano.conf](../distros/ubuntu-nano/dpkg-nano.conf) says how to
-restore those. [config.sh](../distros/ubuntu-nano/config.sh) has the size and reason for each package.
+Beyond cloud-init, Python, netplan, EC2 Instance Connect, GRUB's tools and initramfs-tools, compared with the standard
+image:
+
+| Missing | Package |
+|---|---|
+| `curl` | `curl` |
+| `less`; journalctl and systemctl page with `more` | `less` |
+| `ping` | `iputils-ping` |
+| `ethtool` | `ethtool` |
+| `nc` (resolute; the standard noble image has none either) | `netcat-openbsd` |
+| `fdisk`, `sfdisk`, `cfdisk` | `fdisk` |
+| `growpart` ([what to use instead](#kernel-and-bootloader)), `ec2metadata` | `cloud-guest-utils` (brings Python) |
+| `lsb_release`; `/etc/os-release` has the same | `lsb-release` |
+| `envsubst`, `gettext` | `gettext-base` |
+| `cpio` (resolute: `3cpio`), `zstd` | the same |
+| `dhcpcd`; networkd does DHCP | `dhcpcd-base` |
+| Time zones: the clock is UTC, and `TZ=Europe/Amsterdam` has no effect | `tzdata` |
+| `/etc/mime.types` | `media-types` |
+| `/etc/inputrc`: some key bindings in bash | `readline-common` |
+| Ubuntu's list of releases | `distro-info-data` |
+
+`apt install` brings each one back. That is not so for two things excluded from packages that are installed: kernel
+modules for ZFS, sensors and CAN and `kheaders`, and udev's hardware database;
+[dpkg-nano.conf](../distros/ubuntu-nano/dpkg-nano.conf) says how to restore those. [config.sh](../distros/ubuntu-nano/config.sh) has the size and reason for each package.
 
 ## Size
 
