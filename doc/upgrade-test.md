@@ -15,7 +15,7 @@ memory. The images are built from packages of 2026-10-28 and upgraded to 2026-11
 | Image | 1st | 2nd | 3rd | Free after the 3rd | After autoremove |
 |---|---|---|---|---|---|
 | noble, reboot after each | 283 | 192 | 160 | 366 | 474 |
-| noble, no reboot in between | 283 | 188 | 151 | 357 | - |
+| noble, no reboot in between | 283 | 188 | 151 | 357 | 474 |
 | resolute, reboot after each | 239 | 158 | 99 | 329 | 441 |
 | resolute, no reboot in between | 242 | 155 | **94** | 325 | 442 |
 | trixie, reboot after each | 508 | 432 | 437 | 510 | 565 |
@@ -135,7 +135,7 @@ ago and then to today. No other job waits for it. The same locally:
     UPGRADE=1 UPGRADE_VIA=$(date -u -d '28 days ago' +%Y%m%dT000000Z) tests/boot.sh ubuntu resolute amd64
 
 `OUT_DIR` keeps the normal build in `out/<distro>-<release>-<arch>` intact. Expect about 4 minutes for the build and
-4 to 5 for the upgrades, plus a few hundred MB in `TMPDIR`. `UPGRADE_SUMMARY=<file>` appends the result as a Markdown
+4 to 7 for the upgrades, plus a few hundred MB in `TMPDIR`. `UPGRADE_SUMMARY=<file>` appends the result as a Markdown
 table. `DISK_SIZE=4G` shows whether a failure is about space.
 
 The full series, to run after changing any of this and before changing `size-budgets`. CI leaves it out because it
