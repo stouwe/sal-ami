@@ -39,6 +39,7 @@ check sudo ok "$(sudo -n true 2>&1 && echo ok)"
 check password-ubuntu L "$(sudo -n passwd -S ubuntu | awk '{print $2}')"
 check password-root L "$(sudo -n passwd -S root | awk '{print $2}')"
 check sshd-password-auth no "$(sudo -n sshd -T 2>/dev/null | awk '$1 == "passwordauthentication" {print $2}')"
+# shellcheck disable=SC2012  # only counting; host key names are fixed
 n_keys=$(ls /etc/ssh/ssh_host_*_key.pub 2>/dev/null | wc -l)
 [[ $n_keys -ge 1 ]] && ok ssh-host-keys "$n_keys generated" || bad ssh-host-keys "none in /etc/ssh"
 check machine-id ok "$(grep -qE '^[0-9a-f]{32}$' /etc/machine-id && echo ok || cat /etc/machine-id)"
@@ -56,12 +57,28 @@ check default-route present "$(ip -4 route show default | grep -q . && echo pres
 check resolv-conf /run/systemd/resolve/stub-resolv.conf "$(readlink -f /etc/resolv.conf)"
 check dns ok "$(getent ahosts archive.ubuntu.com >/dev/null && echo ok)"
 
+# Unprivileged ping: needs the file capability on ping (kept by the build) or net.ipv4.ping_group_range.
+check ping ok "$(ping -c1 -W5 127.0.0.1 >/dev/null 2>&1 && echo ok)"
+
 # Time sync (systemd-timesyncd) within 90 s, from the expected server (on EC2: Amazon Time Sync).
 for _ in $(seq 90); do
   [[ $(timedatectl show -p NTPSynchronized --value) == yes ]] && break; sleep 1
 done
 check ntp-synchronized yes "$(timedatectl show -p NTPSynchronized --value)"
 check ntp-server "$WANT_NTP" "$(timedatectl show-timesync -p ServerName --value 2>&1)"
+
+# Kernel modules load with all their dependencies (the image leaves out drivers for hardware EC2 doesn't
+# have, see doc/size.md). -a tries all of them; built-in ones succeed too.
+check modules ok "$(sudo -n modprobe -a ena nvme virtio_blk efa xfs btrfs overlay nf_tables ip_vs wireguard \
+  vxlan bridge bonding nfs nfsd cifs dm_crypt raid1 iscsi_tcp zram openvswitch sctp tls kvm vhost_net 2>&1 && echo ok)"
+
+# Packages with man pages outside /usr/share/man (Java, PostgreSQL) link them there with update-alternatives,
+# which fails, and the package install with it, when the section directory is missing.
+alt=sal-ami-check; page=$(mktemp); slaves=()
+for s in {1..8}; do slaves+=(--slave "/usr/share/man/man$s/$alt.$s" "$alt.$s" "$page"); done
+out=$(sudo -n update-alternatives --install "/usr/local/bin/$alt" "$alt" /bin/true 1 "${slaves[@]}" 2>&1) && out=ok
+check man-alternatives ok "$out"
+sudo -n update-alternatives --quiet --remove "$alt" /bin/true; rm -f "$page"
 
 if [[ $BOOT == first ]]; then
   # A normal server can update its package index (sources, keyring, DNS, HTTP all work).
@@ -72,6 +89,7 @@ fi
 
 echo "INFO boot-id: $(cat /proc/sys/kernel/random/boot_id)"
 echo "INFO kernel: $(uname -r)"
+echo "INFO boot time: $(systemd-analyze 2>&1 | head -1)"
 echo "INFO root: $src $((size / 1048576)) MiB, $(df -m --output=avail / | tail -1 | tr -d ' ') MiB free"
 echo "INFO journal errors this boot: $(sudo -n journalctl -b -p err --no-pager -q | wc -l)"
 sudo -n journalctl -b -p err --no-pager -q | sed 's/^/  /' | head -20

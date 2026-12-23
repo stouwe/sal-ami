@@ -34,11 +34,26 @@ env:
   PUBLISH: ${{ vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != '' && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
 
 jobs:
+  lint:
+    if: github.event.action != 'closed' && github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Lint
+        run: tests/lint.sh
+
   build-and-boot:
     name: ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
     if: github.event.action != 'closed' && (github.event_name != 'schedule' || github.event.schedule == '17 5 * * 1')
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read   # size diff: download main's manifest artifact
     strategy:
       fail-fast: false
       matrix:
@@ -54,7 +69,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            debootstrap ubuntu-keyring distro-info-data gdisk dosfstools mtools e2fsprogs qemu-utils openssh-client ${{ matrix.qemu }}
+            debootstrap ubuntu-keyring distro-info-data gdisk dosfstools mtools e2fsprogs qemu-utils openssh-client kmod initramfs-tools-core ${{ matrix.qemu }}
 
       - name: Build raw image
         run: ./build.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
@@ -68,6 +83,14 @@ jobs:
             echo "Largest packages (installed KiB):"
             echo '```'; head -15 $d/packages.tsv; echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Informational only: the script always exits 0, and the budget below is what fails a build.
+      - name: Size diff against main
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tests/size-diff-main.sh ${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }} >> "$GITHUB_STEP_SUMMARY"
 
       - name: Image checks (static, size budget)
         run: tests/check-image.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}

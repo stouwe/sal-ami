@@ -21,7 +21,7 @@ DISK=${DISK:-nvme}
 DISK_SIZE=${DISK_SIZE:-4G}
 TIMEOUT=${TIMEOUT:-300}
 HOSTNAME_WANT=smoke-host
-IID=i-0123456789abcdef0
+IID="i-0123456789abcdef0"
 MAC=02:00:00:00:00:01
 [[ -f "$IMG" ]] || { echo "missing $IMG; run build.sh first" >&2; exit 1; }
 
@@ -37,8 +37,8 @@ case "$ARCH" in
   *) echo "unsupported arch: $ARCH" >&2; exit 1 ;;
 esac
 case "$DISK" in
-  nvme)   DISK_DEV=(-device nvme,drive=root,serial=sal-root,bootindex=0); ROOT_DEV=/dev/nvme0n1p2 ;;
-  virtio) DISK_DEV=(-device virtio-blk-pci,drive=root,bootindex=0);      ROOT_DEV=/dev/vda2 ;;
+  nvme)   DISK_DEV=(-device "nvme,drive=root,serial=sal-root,bootindex=0"); ROOT_DEV=/dev/nvme0n1p2 ;;
+  virtio) DISK_DEV=(-device "virtio-blk-pci,drive=root,bootindex=0");      ROOT_DEV=/dev/vda2 ;;
   *) echo "unsupported DISK: $DISK" >&2; exit 1 ;;
 esac
 if [[ -w /dev/kvm && "$(uname -m)" == "$HOST_ARCH" ]]; then ACCEL=(-enable-kvm -cpu host)
@@ -65,6 +65,7 @@ fail() {
 cp "$FW_VARS" "$WORK/vars.fd"
 qemu-img create -q -f qcow2 -F raw -b "$IMG" "$WORK/disk.qcow2" "$DISK_SIZE"
 # Root must end up >90% of the overlay (the image itself is 1 GiB): proves growpart + resize2fs ran.
+# shellcheck disable=SC2017  # whole MiB first, then 90%
 MIN_ROOT_MIB=$(( $(qemu-img info --output=json "$WORK/disk.qcow2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["virtual-size"])') / 1048576 * 9 / 10 ))
 
 # EC2 IMDSv2 shim: guest reaches 169.254.169.254:80 via slirp guestfwd -> local python server.
@@ -99,7 +100,7 @@ SSH_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)
 case "$ARCH" in
   amd64) SERIAL=(-serial "file:$WORK/serial.log") ;;
   arm64) SERIAL=(-serial "file:$WORK/firmware.log"
-                 -chardev "file,id=ttyS0,path=$WORK/serial.log" -device pci-serial,chardev=ttyS0) ;;
+                 -chardev "file,id=ttyS0,path=$WORK/serial.log" -device "pci-serial,chardev=ttyS0") ;;
 esac
 
 "${QEMU[@]}" "${ACCEL[@]}" -m 1024 -smp "$SMP" -nographic "${SERIAL[@]}" -monitor none \

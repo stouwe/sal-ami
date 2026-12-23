@@ -14,8 +14,11 @@ finalize_cleanup() {
   find "$MNT/var/cache/apt" "$MNT/var/lib/apt/lists" -mindepth 1 -not -path '*/partial' -not -path '*/partial/*' \
        -not -path "$MNT/var/cache/apt/archives" -delete 2>/dev/null || true
   rm -rf "$MNT"/tmp/* "$MNT"/var/tmp/* \
-         "$MNT"/etc/ssh/ssh_host_* "$MNT/usr/sbin/policy-rc.d"
+         "$MNT"/etc/ssh/ssh_host_* "$MNT/usr/sbin/policy-rc.d" \
+         "$MNT/etc/tmpfiles.d/static-nodes-permissions.conf" \
+         "$MNT/etc/.resolv.conf.systemd-resolved.bak"   # the build host's resolv.conf
   find "$MNT/var/log" -type f -delete
+  rm -f "$MNT"/var/cache/debconf/*-old "$MNT"/var/lib/dpkg/*-old   # backups from the last package run
   : > "$MNT/etc/machine-id"          # regenerated on first boot
   rm -f "$MNT/var/lib/dbus/machine-id"
 

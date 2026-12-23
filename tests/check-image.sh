@@ -1,26 +1,28 @@
 #!/bin/bash
-# Static checks on a built image, no boot: boot config, build leftovers, size budget.
+# Static checks on a built image, no boot: boot config, build leftovers, kernel modules, size budget.
 # The image is attached read-only. Every check runs; exits non-zero if any failed.
 # Usage: tests/check-image.sh <distro> <release> <arch>
-# Env:   MAX_USED_MIB (root fs used, default 600), MIN_FREE_MIB (root fs free, default 300)
+# Env:   MAX_USED_MIB (root fs used, default from distros/<distro>/size-budgets), MIN_FREE_MIB (root fs free, default 300)
 set -euo pipefail
 
 DISTRO=${1:?usage: $0 <distro> <release> <arch>}; RELEASE=${2:?}; ARCH=${3:?}
 [[ $EUID -eq 0 ]] || exec sudo MAX_USED_MIB="${MAX_USED_MIB:-}" MIN_FREE_MIB="${MIN_FREE_MIB:-}" "$0" "$@"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMG="$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH/image.raw"
-MAX_USED_MIB=${MAX_USED_MIB:-600}
+MAX_USED_MIB=${MAX_USED_MIB:-}            # empty: the image's line in $BUDGETS
+BUDGETS=distros/$DISTRO/size-budgets
 MIN_FREE_MIB=${MIN_FREE_MIB:-300}
 [[ -f "$IMG" ]] || { echo "missing $IMG; run build.sh first" >&2; exit 1; }
 case "$ARCH" in amd64) EFI_BIN=BOOTX64.EFI ;; arm64) EFI_BIN=BOOTAA64.EFI ;; *) exit 1 ;; esac
 
-MNT=$(mktemp -d); LOOP=
+MNT=$(mktemp -d); TMP=$(mktemp -d); LOOP=
+# shellcheck disable=SC2329  # invoked by the EXIT trap
 cleanup() {
   set +e
   mountpoint -q "$MNT/boot/efi" && umount "$MNT/boot/efi"
   mountpoint -q "$MNT" && umount "$MNT"
   [[ -n "$LOOP" ]] && losetup -d "$LOOP"
-  rmdir "$MNT"
+  rmdir "$MNT"; rm -rf "$TMP"
 }
 trap cleanup EXIT
 LOOP=$(losetup --find --show --read-only --partscan "$IMG")
@@ -36,6 +38,7 @@ check() { [[ "$3" == "$2" ]] && ok "$1" "$3" || bad "$1" "got '$3', want '$2'"; 
 none() {
   local name=$1 what=$2; shift 2
   local hits; hits=$(cd "$MNT" && find "$@" 2>/dev/null | head -5 || true)
+  # shellcheck disable=SC2116,SC2086  # echo joins the hits onto one line
   [[ -z "$hits" ]] && ok "$name" "no $what" || bad "$name" "$what found: $(echo $hits)"
 }
 
@@ -74,6 +77,8 @@ none tmp "files in /tmp or /var/tmp" tmp var/tmp -mindepth 1
 none apt-cache "apt cache files" var/cache/apt -type f
 none apt-lists "apt lists" var/lib/apt/lists -type f ! -name lock
 none policy-rc "policy-rc.d" usr/sbin -name policy-rc.d
+none tmpfiles-mask "build-time tmpfiles.d mask" etc/tmpfiles.d -name static-nodes-permissions.conf
+none resolv-conf-backup "resolv.conf of the build host" etc -maxdepth 1 -name '.resolv.conf*'
 # Nothing from the build host: /etc/hostname is neutral and neither file names this machine.
 check hostname-file localhost "$(cat "$MNT/etc/hostname" 2>/dev/null)"
 bh=$(hostname -s 2>/dev/null || true)
@@ -91,10 +96,86 @@ mc=$(dpkg-query --root="$MNT" -Wf '${db:Status-Abbrev}${Package}\n' intel-microc
 [[ -z "$mc" ]] && ok microcode "no guest microcode packages" || bad microcode "installed: $mc"
 check sshd-password-auth "PasswordAuthentication no" "$(cat "$MNT"/etc/ssh/sshd_config.d/*.conf 2>/dev/null | grep -m1 -i '^PasswordAuthentication')"
 
+# --- kernel modules (see distros/ubuntu/dpkg-kernel-modules.conf) -----------
+KVER=$(find "$MNT/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -1)   # newest
+MODDIR=$MNT/usr/lib/modules/$KVER
+# Required: boot-critical drivers, a sample of what servers use, and what NVIDIA's driver links against. Each
+# must be built in or in depmod's index; modules-files checks that what the index names is really there.
+missing=
+for m in nvme virtio_pci virtio_blk virtio_net virtio_scsi virtio_console ext4 vfat 8250_pci ena \
+         efa mlx5_ib ib_umad overlay squashfs fuse xfs btrfs nfs nfsd cifs isofs udf nls_iso8859_1 \
+         nf_tables ip_tables br_netfilter ip_vs veth vxlan geneve wireguard bonding macvlan ipvlan tun vrf \
+         openvswitch tls sctp dm_crypt dm_thin_pool raid1 loop nbd zram iscsi_tcp ib_iser kvm vhost_net \
+         ipmi_si virtio_rng virtio_balloon virtio_gpu video ecc drm_ttm_helper drm_display_helper \
+         hid_generic usbhid uhid vhci_hcd ftdi_sio; do
+  modprobe -d "$MNT" -S "$KVER" --show-depends "$m" >/dev/null 2>&1 || missing+=" $m"
+done
+[[ -z "$missing" ]] && ok modules-required "all present in $KVER" || bad modules-required "missing:$missing"
+# Every module and dependency in the index. (modprobe --show-depends succeeds even if a dependency's file is gone.)
+missing=$(tr -s ': ' '\n' < "$MODDIR/modules.dep" | sort -u | while read -r f; do
+            [[ -z "$f" || -f "$MODDIR/$f" ]] || echo "$f"; done | xargs || true)
+[[ -z "$missing" ]] && ok modules-files "all files in modules.dep exist" || bad modules-files "missing: $missing"
+# Excluded: at least one representative of each class, so an exclusion that stops matching is noticed.
+none modules-excluded "excluded kernel modules" "usr/lib/modules/$KVER" -name '*.ko*' \( \
+  -path '*/drivers/net/wireless/*' -o -path '*/net/mac80211/*' -o -path '*/drivers/net/dsa/*' \
+  -o -path '*/drivers/net/ethernet/intel/*' -o -path '*/drivers/net/ethernet/broadcom/*' \
+  -o -path '*/drivers/media/usb/*' -o -path '*/drivers/media/i2c/*' -o -path '*/drivers/gpu/drm/amd/*' \
+  -o -path '*/drivers/gpu/drm/nouveau/*' -o -path '*/drivers/gpu/drm/panel/*' -o -path '*/drivers/video/fbdev/*' \
+  -o -path '*/drivers/infiniband/hw/irdma/*' -o -path '*/drivers/scsi/qla2xxx/*' -o -path '*/drivers/mtd/*' \
+  -o -path '*/drivers/mmc/*' -o -path '*/drivers/iio/*/*' -o -path '*/drivers/comedi/*' -o -path '*/drivers/staging/*' \
+  -o -path '*/drivers/hid/hid-logitech*' -o -path '*/drivers/usb/gadget/*' -o -path '*/drivers/power/supply/*' \
+  -o -path '*/drivers/clk/*' -o -path '*/drivers/pinctrl/*' -o -path '*/drivers/regulator/*' \)
+none unused-data "excluded data files" usr/lib/udev/hwdb.d usr/lib/grub usr/share boot/grub \( -type f -o -type l \) \( \
+  -name 20-OUI.hwdb -o -path '*/monolithic/*' -o -name unicode.pf2 -o -path '*/coreutils/locales/*/fr-FR.ftl' \
+  -o -path 'usr/share/man/*' ! -path 'usr/share/man/man[1-8]/.keep' -o -path 'usr/share/locale/*' -o -path 'usr/share/doc/*/changelog*' \)
+# The man section directories stay, for man page links of update-alternatives; .keep protects them (lib/bootstrap.sh).
+missing=
+for s in {1..8}; do [[ -f "$MNT/usr/share/man/man$s/.keep" ]] || missing+=" man$s/.keep"; done
+[[ -z "$missing" ]] && ok man-dirs "man1 to man8 present" || bad man-dirs "missing in usr/share/man:$missing"
+# Exclusions must take the other directories and symlinks along too.
+none empty-dirs "empty directories of excluded files" "usr/lib/modules/$KVER/kernel" usr/lib/grub usr/share/man \
+  usr/share/locale usr/share/coreutils -mindepth 1 -type d -empty
+dangling=   # targets are resolved inside the image, not on this host
+while read -r link; do
+  p=$link
+  while [[ -L "$MNT/$p" ]]; do
+    t=$(readlink "$MNT/$p"); if [[ $t == /* ]]; then p=$t; else p=$(dirname "$p")/$t; fi
+  done
+  [[ -e "$MNT/$p" ]] || dangling+=" $link"
+done < <(cd "$MNT" && find usr/share/{doc,man,locale} usr/lib/modules -type l)
+[[ -z "$dangling" ]] && ok symlinks "none dangling in usr/share/{doc,man,locale} and usr/lib/modules" || bad symlinks "dangling:$dangling"
+# No kept module may need an excluded one.
+ALLOW=distros/$DISTRO/kernel-modules-dangling
+if out=$("$ROOT_DIR/tests/module-deps.sh" "$MODDIR" "$ROOT_DIR/$ALLOW" 2>&1); then
+  ok module-deps "all dependencies present, or listed in $ALLOW"
+else
+  bad module-deps "$(wc -l <<<"$out") kept module(s) need one that isn't installed:"
+  # shellcheck disable=SC2001  # indents every line
+  sed 's/^/  /' <<<"$out"
+  echo "  If a server may load it, re-include what it needs in distros/$DISTRO/dpkg-kernel-modules.conf;"
+  echo "  if it drives hardware EC2 doesn't have, add a line to $ALLOW."
+fi
+# initramfs_config's hook (lib/bootloader.sh) ran. Its disk drivers are built in, so a boot test can't tell.
+lsinitramfs "$MNT/boot/initrd.img-$KVER" > "$TMP/initrd" || true   # unreadable: fails below
+missing=
+for m in ena xfs btrfs; do grep -qE "/$m\.ko(\.|$)" "$TMP/initrd" || missing+=" $m"; done
+[[ -z "$missing" ]] && ok initrd-modules "ena xfs btrfs" || bad initrd-modules "not in the initrd:$missing"
+# MODULES=list took effect: about 10 modules, against 300 or more with initramfs-tools' default (most).
+n=$(grep -cE '\.ko(\.|$)' "$TMP/initrd" || true)
+[[ $n -le 50 ]] && ok initrd-reduced "$n modules <= 50" || bad initrd-reduced "$n modules > 50 (MODULES=list not in effect?)"
+echo "INFO modules: $(find "$MODDIR" -name '*.ko*' | wc -l) files, $(du -sm "$MODDIR" | cut -f1) MiB"
+echo "INFO initrd: $(( $(stat -c %s "$MNT/boot/initrd.img-$KVER") / 1048576 )) MiB"
+
 # --- size budget ------------------------------------------------------------
 read -r used avail < <(df -m --output=used,avail "$MNT" | tail -1)
-[[ $used -le $MAX_USED_MIB ]] && ok root-used "$used MiB <= $MAX_USED_MIB MiB" \
-  || bad root-used "$used MiB > budget $MAX_USED_MIB MiB"
+[[ -n "$MAX_USED_MIB" ]] || MAX_USED_MIB=$(awk -v r="$RELEASE" -v a="$ARCH" '$1 == r && $2 == a {print $3}' "$ROOT_DIR/$BUDGETS" || true)
+if [[ ! $MAX_USED_MIB =~ ^[0-9]+$ ]]; then
+  bad root-used "$used MiB, but no single numeric budget: add one line '$RELEASE $ARCH <max-used-MiB>' to $BUDGETS"
+elif [[ $used -le $MAX_USED_MIB ]]; then
+  ok root-used "$used MiB <= $MAX_USED_MIB MiB"
+else
+  bad root-used "$used MiB > budget $MAX_USED_MIB MiB ($BUDGETS)"
+fi
 [[ $avail -ge $MIN_FREE_MIB ]] && ok root-free "$avail MiB >= $MIN_FREE_MIB MiB" \
   || bad root-free "$avail MiB < $MIN_FREE_MIB MiB needed for apt upgrade"
 
