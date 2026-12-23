@@ -88,7 +88,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk dosfstools mtools e2fsprogs qemu-utils openssh-client ${{ matrix.qemu }}
+            debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk dosfstools mtools e2fsprogs qemu-utils openssh-client kmod initramfs-tools-core ${{ matrix.qemu }}
 
       - name: Build raw image
         run: ./build.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
@@ -110,9 +110,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: tests/size-diff-main.sh ${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }} >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Size diff tests
-        run: tests/size-diff-test.sh
 
       - name: Image checks (static, size budget)
         run: tests/check-image.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}

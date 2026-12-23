@@ -4,7 +4,7 @@ Known gaps
 - Time sync uses Amazon Time Sync over IPv4 only (169.254.169.123); IPv6-only subnets would need
   fd00:ec2::123. The QEMU boot test can't reach it and syncs from ntp.ubuntu.com instead (outbound UDP 123).
 - Boot test covers NVMe and virtio-blk, not ENA (EC2 test only).
-- Size reduction: cloud-init's Python weight. resolute uses ~36 MiB more root fs than noble. What is
+- Size reduction: cloud-init's Python weight. resolute uses ~35 MiB more root fs than noble. What is
   excluded already, and what was looked at and kept, is in doc/size.md.
 - Main candidates have a retention policy (publish/prune-candidates.sh, weekly); closed PRs' candidates are
   deleted on close and by a weekly backstop; old promoted AMIs are retired (publish/retire-promoted.sh). Still open:

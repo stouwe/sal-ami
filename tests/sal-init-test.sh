@@ -8,7 +8,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 AGENT="$ROOT_DIR/distros/ubuntu-nano/sal-init/sal-init"
 IID="i-0123456789abcdef0"   # what tests/imds.py serves
 WORK=$(mktemp -d); PIDS=()
-# shellcheck disable=SC2317  # invoked by the EXIT trap
+# shellcheck disable=SC2329  # invoked by the EXIT trap
 cleanup() { kill "${PIDS[@]}" 2>/dev/null || true; rm -rf "$WORK"; }
 trap cleanup EXIT
 
