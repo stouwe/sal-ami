@@ -102,10 +102,10 @@ Kernel 7.0.0-1021-aws, 2026-12-23, amd64:
 
 | Image | Root used (MiB) | Free (MiB) | Packages |
 |---|---|---|---|
-| ubuntu noble | 322 | 626 | 224 |
-| ubuntu-nano noble | 200 | 747 | 143 |
-| ubuntu resolute | 358 | 590 | 238 |
-| ubuntu-nano resolute | 218 | 730 | 143 |
+| ubuntu noble | 318 | 630 | 224 |
+| ubuntu-nano noble | 197 | 751 | 143 |
+| ubuntu resolute | 353 | 594 | 238 |
+| ubuntu-nano resolute | 213 | 734 | 143 |
 
 Where the difference comes from, in MiB of files on disk (the filesystem itself accounts for 2 more):
 
@@ -115,7 +115,7 @@ Where the difference comes from, in MiB of files on disk (the filesystem itself 
 | cloud-init, netplan and their libraries | 9.2 | 9.5 |
 | initrd, initramfs-tools, zstd | 12.1 | 15.7 |
 | GRUB packages and `/boot/grub` | 21.0 | 25.3 |
-| Kernel modules | 10.1 | 8.2 |
+| Kernel modules | 10.2 | 8.3 |
 | ec2-instance-connect with curl | 2.6 | 2.5 |
 | Everything else (tzdata, hwdb, package database, unused libraries, ...) | 6.4 | 11.9 |
 
