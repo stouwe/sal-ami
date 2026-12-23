@@ -33,7 +33,8 @@ REQUEST_TIMEOUT=5                         # seconds for one request, connecting 
 MAX_BODY=65536                            # bytes. EC2's limit for user-data, by far the largest answer, is 16 KiB
 
 STATE=$ROOT/var/lib/sal-init              # survives reboots; root only, user-data may hold secrets
-RUN=$ROOT/run/sal-init                    # this boot; world-readable
+RUN=$ROOT/run/sal-init                    # this boot; world-readable. `identified` is there once this is known to be
+                                          # the instance in $STATE/instance, so that what $STATE has is its own
 TOKEN=${SAL_INIT_TOKEN:-}                 # set only for the `http` child
 DEADLINE=0
 
@@ -308,6 +309,11 @@ read_todo() {
   save todo "${todo[@]}"
 }
 
+# publish_state: for scripts
+publish_state() {
+  install -m 644 "$STATE/instance" "$RUN/state" || { warn "could not write ${RUN#"$ROOT"}/state"; return 1; }
+}
+
 # give_up <step...>: the steps can't work, now or later
 give_up() { [[ $# -eq 0 ]] || warn "not done, and not tried again: $*"; }
 
@@ -349,9 +355,10 @@ boot() {
       return $failed
     fi
     warn "continuing as the instance recorded earlier: $known"
-    install -m 644 "$STATE/instance" "$RUN/state"
+    publish_state || failed=1
   else
-    install -m 644 "$STATE/instance" "$RUN/state"
+    : > "$RUN/identified" || failed=1
+    publish_state || failed=1
     if [[ ${#todo[@]} -eq 0 ]]; then log "instance $iid, already set up"; return $failed; fi
     if [[ -z $TOKEN ]]; then
       DEADLINE=$(($(now) + budget))   # generating keys took time
@@ -367,17 +374,23 @@ boot() {
       "step_$step"
       case $? in 0) ;; 1) left+=("$step") ;; *) never+=("$step") ;; esac
     done
-    install -m 644 "$STATE/instance" "$RUN/state"      # with what step_placement added
+    publish_state || failed=1      # with what step_placement added
   fi
   give_up "${never[@]}"
   sync
-  save todo "${left[@]}"
+  save todo "${left[@]}" ||
+    { warn "could not update ${STATE#"$ROOT"}/todo: the next boot repeats what is still in there"; failed=1; }
   [[ ${#left[@]} -eq 0 ]] || { warn "not done, the next boot tries again: ${left[*]}"; return 1; }
   return $failed
 }
 
 # At most once: the script stops being pending before it starts, also if it then fails or reboots.
 user_data() {
+  if [[ ! -e $RUN/identified ]]; then
+    warn "user-data not run: without an instance id, the script may be that of the instance this one was copied from." \
+      "It waits for a boot that has the id"
+    return 1
+  fi
   mv "$STATE/user-data.pending" "$STATE/user-data" || return 1
   sync
   log "running user-data"

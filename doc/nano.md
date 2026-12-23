@@ -47,6 +47,8 @@ network interfaces.
 - Logs: `journalctl -u sal-init -u sal-init-user-data`.
 
 `/run/sal-init/state` has `INSTANCE_ID`, `REGION` and `AVAILABILITY_ZONE` as `KEY=value` lines, for scripts.
+Only `INSTANCE_ID` is certain. The other two are missing if the metadata service didn't give them in time, and empty
+if what it gave is unusable. The user-data script runs all the same, and only once, so let it check for them.
 
 ## How sal-init decides
 
@@ -74,10 +76,12 @@ to do, later boots make no request at all; with steps left they wait 10 s. sshd 
 that boot runs the user-data script for the first time, and sets the metadata hostname over one you set by hand. If
 one of several key pairs was missing, it also adds the others again, even if you removed them since. There is no time
 limit on purpose: a new instance that could not get its login key has no other way in than a next boot. To cancel
-what is left, empty the file (`sudo truncate -s 0 /var/lib/sal-init/todo`). To have a step done after all, for
-example after enabling the metadata service, add its name: `login-keys`, `user-data`, `placement` or `hostname`.
-Any other name gets a warning. `user-data` does nothing, with a warning, if this instance's script was started before;
-to run it again, also remove `/var/lib/sal-init/user-data`.
+what is left, empty the file (`sudo truncate -s 0 /var/lib/sal-init/todo`). That doesn't cancel a script that is
+stored already and waits to be run: also remove that (`sudo rm -f /var/lib/sal-init/user-data.pending`).
+
+To have a step done after all, for example after enabling the metadata service, add its name: `login-keys`,
+`user-data`, `placement` or `hostname`. Any other name gets a warning. `user-data` does nothing, with a warning, if
+this instance's script was started before; to run it again, also remove `/var/lib/sal-init/user-data`.
 
 **Host keys** are made for a new instance, and on any boot that finds none at all. So you can delete them before
 making an AMI and start the original again (it gets new ones). If you delete only some types, those stay away.
@@ -87,6 +91,8 @@ sal-init reads and writes `~/.ssh` as `ubuntu`, not as root, so nothing `ubuntu`
 Where the hardware has no instance id (other hypervisors), sal-init asks the metadata service on every boot, 10 s
 at most on an instance that is set up. If there is no answer, it continues as the instance it was before, with a
 warning. Only there, a copy that can't reach the service keeps the original's host keys until a later boot does.
+A stored user-data script doesn't run on such a boot, as it may be the original's: `sal-init-user-data.service` fails
+and the script waits for a boot that has the id. If the instance turns out to be a copy, the script is removed.
 
 sshd waits for sal-init. On both releases systemd listens on port 22 earlier, so a client that connects
 in between waits rather than being refused.

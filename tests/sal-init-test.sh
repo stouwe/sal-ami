@@ -44,11 +44,16 @@ for name in hostname setpriv; do
 done
 # shellcheck disable=SC2016
 echo 'while [[ $1 != -- ]]; do shift; done; shift; exec "$@"' >> "$WORK/bin/setpriv"
+# This one does its work, but not on a file with the text in install.fails.
+# shellcheck disable=SC2016
+printf '#!/bin/bash\n[[ ! -e $0.fails ]] || ! grep -sqf "$0.fails" "${@: -2:1}" || exit 1\nexec %s "$@"\n' "$(type -P install)" \
+  > "$WORK/bin/install"
 chmod +x "$WORK"/bin/*
 
 agent() {  # agent <command>: sets RC and SECS
   local start=$SECONDS
   RC=0
+  if [[ $1 == boot ]]; then rm -rf "$R/run"; fi      # a tmpfs
   PATH=$WORK/bin:$PATH SAL_INIT_ROOT=$R SAL_INIT_USER=tester SAL_INIT_IMDS_HOST=127.0.0.1 SAL_INIT_IMDS_PORT=$PORT \
     SAL_INIT_IMDS_BUDGET=${BUDGET:-10} SAL_INIT_IMDS_BUDGET_KNOWN=2 "$AGENT" "$@" > "$LOG" 2>&1 || RC=$?
   SECS=$((SECONDS - start))
@@ -176,7 +181,7 @@ done
 echo "--- metadata service gone after the instance was set up ---"
 new_case known; imds known; agent boot
 check "set up" 0 "$RC"
-before=$(host_key); rm -r "$R/run"; PORT=$(port_of "$WORK/closed")
+before=$(host_key); PORT=$(port_of "$WORK/closed")
 BUDGET=30 agent boot
 check "agent succeeds" 0 "$RC"
 check "uses the short budget" yes "$([[ $SECS -le 5 ]] && echo yes || echo "${SECS}s")"
@@ -374,6 +379,41 @@ echo "--- the machine dies between storing user-data and noting that ---"
 partial crash; agent boot; agent user-data
 echo user-data > "$R/var/lib/sal-init/todo"; next_boot
 check "the script is not stored again" "0 none" "$RC $(todo)$(pending)"
+
+echo "--- no instance id: a stored script waits, as this may be a copy of the instance it is for ---"
+# ran: which scripts ran
+ran() { xargs 2>/dev/null < "$R/ran" || true; }
+# shellcheck disable=SC2016  # expanded when the script runs
+script() { printf '#!/bin/sh\necho %s >> "$(dirname "$0")/../../../ran"\n' "$1"; }
+for kind in same copy; do
+  new_case "id-$kind"; script original > "$WORK/id-$kind/user-data"; imds "id-$kind"; agent boot
+  check "original: stored" "0 pending" "$RC $(pending)"
+  IMDS=$PORT; PORT=1; agent boot; PORT=$IMDS
+  logged "no id" "continuing as the instance recorded earlier: $IID"
+  agent user-data; check "not run, kept" "1 pending " "$RC $(pending) $(ran)"; logged "warns" "user-data not run: without an instance id"
+  if [[ $kind == copy ]]; then
+    script copy | jq -Rs '{"/user-data": {body: .}, "/meta-data/instance-id": {body: "i-0000000000000000b"}}' | faults
+  fi
+  agent boot; agent user-data
+  check "next boot, with an id: $kind" "0 none ${kind/same/original}" "$RC $(pending) $(ran)"
+done
+
+echo "--- the state file can't be written: fails, and the steps are done ---"
+partial no-state
+for text in INSTANCE_ID AVAILABILITY_ZONE; do      # at all; only the second time, with the placement
+  rm -rf "${R:?}/var" "$R/etc/hostname" "$R/home/tester/.ssh"; echo "$text" > "$WORK/bin/install.fails"; agent boot
+  check "without $text" "1 1 pending ip-10-0-0-1" "$RC $(login_key) $(pending) $(cat "$R/etc/hostname")$(todo)"
+  logged "warns" "could not write /run/sal-init/state"
+done
+echo INSTANCE_ID > "$WORK/bin/install.fails"; agent boot; check "already set up" 1 "$RC"
+IMDS=$PORT; PORT=1; agent boot; PORT=$IMDS; check "no instance id" 1 "$RC"
+rm "$WORK/bin/install.fails"; next_boot
+check "next boot: writes it" "0 AVAILABILITY_ZONE=us-east-1a" "$RC $(tail -1 "$R/run/sal-init/state")"
+
+echo "--- the list of steps can't be written ---"
+partial no-list; agent boot; echo hostname > "$R/var/lib/sal-init/todo"; mkdir "$R/var/lib/sal-init/todo.new"; next_boot
+check "fails" "1 hostname" "$RC $(todo)"; logged "warns" "could not update /var/lib/sal-init/todo"
+rmdir "$R/var/lib/sal-init/todo.new"; next_boot; check "next boot: done" 0 "$RC$(todo)"
 
 echo "--- host keys can't be made ---"
 partial no-keygen; no_keygen agent boot
