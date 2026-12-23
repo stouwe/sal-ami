@@ -1,0 +1,10 @@
+# wget settings for debootstrap (lib/bootstrap.sh). By default wget gives up at once when a mirror refuses the
+# connection, can't be resolved or answers 5xx, and one failed package fails the build. A 404 still fails at once.
+# 10 tries with pauses of 1, 2, 3, ... s: about 45 s per file.
+tries = 10
+waitretry = 10
+retry_connrefused = on
+retry_on_host_error = on
+retry_on_http_error = 429,500,502,503,504
+# Without a limit a stalled connection hangs for 15 minutes.
+timeout = 60
