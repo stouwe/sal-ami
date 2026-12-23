@@ -1,6 +1,8 @@
 #!/bin/bash
 # Upload a built raw image as an EBS snapshot (coldsnap) and register it as a private AMI.
 # Usage: publish/publish.sh <distro> <release> <arch>     e.g. publish/publish.sh ubuntu noble amd64
+#        SWEEP_ONLY=1: only delete this image's snapshots that no AMI uses (CI runs it after a
+#        cancelled or failed publish, which may have been killed before it could clean up).
 # Input:  out/<distro>-<release>-<arch>/{image.raw,manifest.json}   (from build.sh)
 # Output: out/<distro>-<release>-<arch>/ami.json
 # Needs AWS credentials and AWS_REGION. Launches no instances; the AMI is tagged
@@ -17,7 +19,7 @@ IMG="$OUT/image.raw"
 MANIFEST="$OUT/manifest.json"
 : "${AWS_REGION:?set AWS_REGION}"
 RETRY_DELAY=${RETRY_DELAY:-30}   # seconds between upload attempts, times the attempt number
-POLL_DELAY=${POLL_DELAY:-15}     # seconds between looks for a failed upload's snapshot
+POLL_DELAY=${POLL_DELAY:-15}     # seconds between looks for a snapshot not listed yet
 
 die() { echo "$*" >&2; exit 1; }
 [[ -f "$IMG" && -f "$MANIFEST" ]] || die "missing $IMG or $MANIFEST; run build.sh first"
@@ -34,8 +36,10 @@ COMMIT=$(m source_commit)
 BUILT_AT=$(m built_at)
 
 # The image crossed a stage boundary (CI artifact); make sure it is the one the manifest describes.
-echo "Verifying image checksum"
-[[ $(sha256sum "$IMG" | cut -d' ' -f1) == "$SHA" ]] || die "image.raw does not match manifest image_sha256"
+if [[ -z "${SWEEP_ONLY:-}" ]]; then
+  echo "Verifying image checksum"
+  [[ $(sha256sum "$IMG" | cut -d' ' -f1) == "$SHA" ]] || die "image.raw does not match manifest image_sha256"
+fi
 
 # Deterministic, sortable name: one AMI per image (AMI names can't contain ':').
 NAME="sal-ami-$DISTRO-$RELEASE-$ARCH-$(date -u -d "$BUILT_AT" +%Y%m%d-%H%M%S)-${SHA:0:12}"
@@ -58,11 +62,81 @@ write_ami_json() {
   cat "$OUT/ami.json"
 }
 
+# Snapshots of this image (tag Name=$NAME, which includes the image hash). Filtered by the CLI, not with
+# an EC2 tag filter: both lag behind a new snapshot, the tag filter by more (over a minute has been seen).
+own_snapshots() {
+  aws ec2 describe-snapshots --owner-ids self --output text \
+    --query "Snapshots[?Tags[?Key=='Name' && Value=='$NAME']].SnapshotId"
+}
+warn() { echo "::warning title=Snapshot may remain: $DISTRO $RELEASE $ARCH::$*"; }
+DELETED=" "   # snapshot ids already deleted; the listing may go on showing them
+MISSING=0     # failed uploads whose snapshot, if they made one, has not been seen yet
+# A pending snapshot can be deleted. Retried, in case EC2 doesn't know a new one everywhere yet; if it
+# still doesn't, the snapshot is gone already (a stale listing) and WAS_GONE is set.
+delete_snapshot() {
+  local try err
+  WAS_GONE=""
+  [[ "$DELETED" != *" $1 "* ]] || return 0
+  for try in 1 2 3; do
+    if err=$(aws ec2 delete-snapshot --snapshot-id "$1" 2>&1); then DELETED+="$1 "; return 0; fi
+    echo "$err" >&2
+    (( try == 3 )) || sleep "$POLL_DELAY"
+  done
+  if [[ "$err" == *InvalidSnapshot.NotFound* ]]; then WAS_GONE=1; DELETED+="$1 "; return 0; fi
+  warn "could not delete $1 ($NAME)"
+  return 1
+}
+# Deletes every snapshot of this image but $1 (the one its AMI uses): one listing, or up to $2 while a
+# failed upload's snapshot is still missing. Never fails: a leftover must not fail a good publish.
+sweep() {
+  local keep=$1 looks=$2 listed s look
+  for ((look = 1; ; look++)); do
+    if listed=$(own_snapshots); then
+      for s in $listed; do
+        [[ "$s" != "$keep" && "$s" != None && "$DELETED" != *" $s "* ]] || continue
+        echo "Removing snapshot $s, which no AMI uses" >&2
+        if delete_snapshot "$s" && [[ -z "$WAS_GONE" ]] && (( MISSING > 0 )); then MISSING=$((MISSING - 1)); fi
+      done
+    else
+      warn "could not list the snapshots of $NAME"
+    fi
+    (( MISSING > 0 && look < looks )) || break
+    sleep "$POLL_DELAY"
+  done
+}
+# After a failed or interrupted upload: delete the snapshot coldsnap's messages name (the only source
+# without a lag), or note that there may be one still to find.
+failed_upload() {
+  local ids s
+  ids=$(grep -ohwE 'snap-[0-9a-f]{8,17}' "$WORK/coldsnap.log" 2>/dev/null | sort -u || true)   # no match is fine
+  for s in $ids; do delete_snapshot "$s" || true; done
+  # A StartSnapshot that EC2 refused (denied, throttled) created nothing; a lost response may have.
+  [[ -n "$ids" ]] || grep -q 'Failed to start snapshot: service error' "$WORK/coldsnap.log" 2>/dev/null ||
+    MISSING=$((MISSING + 1))
+}
+# The last sweep before exiting: up to $2 listings for a snapshot still missing.
+final_sweep() {
+  sweep "$1" "$2"
+  (( MISSING == 0 )) ||
+    warn "a failed upload of $NAME may have left a snapshot that is not listed yet; the next publish of this image or retention removes it"
+}
+
 # Re-running a publish for the same image (e.g. "re-run failed jobs") reuses the AMI it registered.
 # The name includes the image hash, but the name is public (job summary, artifact): another ref
 # (e.g. a PR run) could register its own AMI under it first. Only reuse what this ref registered.
 EXISTING=$(aws ec2 describe-images --owners self --filters "Name=name,Values=$NAME" --output text \
              --query "Images[0].[ImageId,State,BlockDeviceMappings[0].Ebs.SnapshotId,Tags[?Key=='sal-ami:git-ref'].Value|[0]]")
+
+if [[ -n "${SWEEP_ONLY:-}" ]]; then
+  keep=""
+  [[ "$EXISTING" == None* ]] || read -r _ _ keep _ <<<"$EXISTING"
+  # Whether the publish left anything is unknown: look for 2 minutes, well within the time the runner
+  # gives a cancelled job, until something turns up.
+  MISSING=1
+  sweep "$keep" 9
+  exit 0
+fi
+
 if [[ "$EXISTING" != None* ]]; then
   read -r AMI STATE SNAP EXISTING_REF <<<"$EXISTING"
   [[ "$EXISTING_REF" == "${GITHUB_REF:-local}" ]] ||
@@ -71,57 +145,28 @@ if [[ "$EXISTING" != None* ]]; then
     echo "Already published as $AMI ($STATE)"
     aws ec2 wait image-available --image-ids "$AMI"
     write_ami_json
+    final_sweep "$SNAP" 1
     exit 0
   fi
   echo "Removing $AMI ($STATE) from an earlier attempt"   # e.g. failed; its snapshot goes below
   aws ec2 deregister-image --image-id "$AMI"
 fi
 
-# Snapshots of this image (tag Name=$NAME, which includes the image hash). Filtered by the CLI, not with
-# an EC2 tag filter: both lag behind a new snapshot, the tag filter by more (over a minute has been seen).
-own_snapshots() {
-  aws ec2 describe-snapshots --owner-ids self --output text \
-    --query "Snapshots[?Tags[?Key=='Name' && Value=='$NAME']].SnapshotId"
-}
-# A pending snapshot can be deleted. Retried, in case EC2 doesn't know a new one everywhere yet.
-delete_snapshot() {
-  local try
-  for try in 1 2 3; do
-    aws ec2 delete-snapshot --snapshot-id "$1" >&2 && return
-    (( try == 3 )) || sleep "$POLL_DELAY"
-  done
-  echo "could not delete snapshot $1" >&2
-}
-# The snapshot of a failed upload. coldsnap's messages name it if it got as far as writing blocks, and
-# that is the only source without a lag; without an id, keep looking in the listing for 3 minutes.
-delete_partial_snapshot() {
-  local ids look
-  ids=$(grep -ohE 'snap-[0-9a-f]+' "$WORK/coldsnap.log" 2>/dev/null | sort -u || true)   # no match is fine
-  for look in $(seq 1 12); do
-    [[ -n "$ids" ]] || ids=$(own_snapshots)
-    [[ -z "$ids" ]] || break
-    (( look == 12 )) || sleep "$POLL_DELAY"
-  done
-  [[ -n "$ids" ]] || echo "found no snapshot of the failed upload" >&2
-  for s in $ids; do delete_snapshot "$s"; done
-}
-
 # Leftovers from an earlier attempt whose cleanup didn't finish. Remove them before uploading again.
-for s in $(own_snapshots); do
-  echo "Removing leftover snapshot $s from an earlier attempt"
-  delete_snapshot "$s"
-done
+sweep "" 1
 
 SNAP="" AMI="" DONE="" UPLOADING=""
 WORK=$(mktemp -d)
 cleanup() {
-  local rc=$?
+  local rc=$? looks=12
   [[ -n "$DONE" ]] && return
   DONE=1                           # run once (EXIT fires again after a signal trap exits)
   set +e
   echo "publish failed or was interrupted (rc=$rc); removing what was created" >&2
+  (( rc == 130 || rc == 143 )) && looks=1   # the runner kills soon; CI's follow-up step keeps looking
   [[ -n "$AMI" ]] && aws ec2 deregister-image --image-id "$AMI" >&2
-  if [[ -n "$SNAP" ]]; then delete_snapshot "$SNAP"; elif [[ -n "$UPLOADING" ]]; then delete_partial_snapshot; fi
+  if [[ -n "$SNAP" ]]; then delete_snapshot "$SNAP"; elif [[ -n "$UPLOADING" ]]; then failed_upload; fi
+  final_sweep "" "$looks"
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -145,10 +190,11 @@ for attempt in 1 2 3; do
   fi
   (( attempt < 3 )) || die "upload failed $attempt times"
   echo "Upload attempt $attempt failed; removing its snapshot before trying again" >&2
-  delete_partial_snapshot
+  failed_upload
   UPLOADING=""
   # Jitter, so that legs throttled together don't come back together.
   sleep $(( attempt * RETRY_DELAY + RANDOM % (RETRY_DELAY + 1) ))
+  sweep "" 1   # what has shown up in the listing by now
 done
 SNAP=$(<"$WORK/snapshot-id")
 UPLOADING=""
@@ -175,4 +221,5 @@ aws ec2 wait image-available --image-ids "$AMI"
 
 write_ami_json
 DONE=1
+final_sweep "$SNAP" 12
 rm -rf "$WORK"

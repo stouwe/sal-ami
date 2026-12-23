@@ -218,7 +218,16 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
 
       - name: Publish candidate AMI
+        id: publish
         if: steps.upstream.outputs.ok == 'true'
+        run: publish/publish.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
+
+      # The script removes its partial snapshots itself; this covers a runner that killed it first
+      # (a new push cancels a PR's run), when a new snapshot may not even be listed yet.
+      - name: Remove leftover snapshots
+        if: always() && (steps.publish.outcome == 'failure' || steps.publish.outcome == 'cancelled')
+        env:
+          SWEEP_ONLY: "1"
         run: publish/publish.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
 
       - name: Summary
