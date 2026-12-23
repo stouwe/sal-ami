@@ -2,7 +2,7 @@
 
 **Thinly sliced Linux images.**
 
-**sal** stands for **S**ize-**A**ware **L**inux. sal-ami builds minimal-size AMIs for popular Linux distros, starting with Ubuntu.
+**sal** stands for **S**ize-**A**ware **L**inux. sal-ami builds minimal-size AMIs for popular Linux distros, starting with Ubuntu and Debian ([doc/debian.md](doc/debian.md)).
 
 The goal is the smallest image that is still a normal server: a 1 GiB root volume (the EBS minimum) with enough free space left for `apt upgrade` to work on a running instance. Image size is measured, budgeted and enforced in CI, so it cannot creep up unnoticed.
 
@@ -13,7 +13,10 @@ See [doc/project_principles.md](doc/project_principles.md) for the design rules.
 
 ## Build + boot test (local)
 
-Host needs: `debootstrap qemu-system-x86 qemu-utils ovmf gdisk dosfstools e2fsprogs python3 openssh-client kmod initramfs-tools-core` and sudo.
+[images.json](images.json) lists the images CI builds: one distro, release and arch per entry.
+
+Host needs: `debootstrap ubuntu-keyring debian-archive-keyring qemu-system-x86 qemu-utils ovmf gdisk dosfstools e2fsprogs python3 openssh-client kmod initramfs-tools-core` and sudo.
+Each keyring is needed only for that distro's images; without it, the build refuses to start.
 Read/write access to `/dev/kvm` makes the boot test fast; without it QEMU falls back to TCG.
 
     ./build.sh ubuntu noble amd64              # -> out/ubuntu-noble-amd64/{image.raw,manifest.json,packages.tsv}
@@ -22,14 +25,14 @@ Read/write access to `/dev/kvm` makes the boot test fast; without it QEMU falls 
     DISK=virtio tests/boot.sh ubuntu noble amd64
 
 Set `SNAPSHOT=<YYYYMMDDTHHMMSSZ>` (e.g. `SNAPSHOT=20261201T000000Z ./build.sh ubuntu noble amd64`) to build
-from Ubuntu's snapshot service (snapshot.ubuntu.com) for reproducible package versions. The image's own
+from the distro's snapshot service (snapshot.ubuntu.com or snapshot.debian.org) for reproducible package versions. The image's own
 `sources.list` still points at the live mirror, so instances keep getting updates. `manifest.json` records
 the snapshot (or `null`) and every installed package version.
 
 `tests/check-image.sh` attaches the image read-only and checks:
 - boot config: GPT/ESP, fstab and grub.cfg by UUID, removable EFI loader, `console=ttyS0`;
 - build leftovers: no SSH host keys, machine-id, passwords, authorized_keys, logs, apt caches or cloud-init state;
-- size budget: root used <= the image's line in [distros/ubuntu/size-budgets](distros/ubuntu/size-budgets)
+- size budget: root used <= the image's line in `distros/<distro>/size-budgets`
   (`MAX_USED_MIB` overrides it) and free >= `MIN_FREE_MIB` (300).
 
 In CI the job summary also shows what changed in size since the last `main` build of the same image: root MiB,
@@ -55,10 +58,18 @@ powers off. Finally the test fails if any IMDS request was made without a token 
 was no kernel output on `ttyS0`.
 
 `tests/lint.sh` runs CI's `lint` job: shellcheck on every `*.sh` (settings in `.shellcheckrc`), actionlint on
-the workflow (a pinned container image), and syntax checks of `publish/iam/*.json` and every `*.py`. It needs
+the workflow (a pinned container image), syntax checks of `publish/iam/*.json` and every `*.py`, the
+`images.json` check and the script tests (size diff, upstream leg, publish retries, smoke-test skip). It needs
 `jq`, `python3` and `docker` (shellcheck runs from a pinned container image too).
 
 ## Publish (CI)
+
+Each image goes through build → publish → smoke test → promote on its own: a failure of one image doesn't stop
+the others, and the run still ends red. A leg whose image failed earlier in the run does nothing and stays
+green, with a "Nothing done for this image" warning on the run page. Each publish, smoke-test and promote leg
+first asks GitHub whether the same image's previous leg did its work in this run attempt
+([publish/upstream-leg.sh](publish/upstream-leg.sh)). A failing `lint` job stops publishing, and so the smoke
+test and promotion, but not the build legs; a failing `plan` job stops everything that uses the image list.
 
 On pushes to `main`, manual runs on `main` and pull requests from branches in this repository, after the
 build and boot tests pass, the `publish` job
@@ -72,9 +83,14 @@ merged, the `delete PR candidates` job (on the PR's own `pull_request` `closed` 
 deletes its snapshots (`publish/delete-candidates.sh refs/pull/<n>/merge`), and a new push to a PR cancels that
 PR's run still in progress. GitHub sends no `pull_request` event for a PR with a merge conflict, so the weekly
 run also deletes the candidates of every closed PR (see [retention](#scheduled-rebuilds-and-retention-ci)).
-No instance is launched. If a step fails or the job is cancelled, the script deregisters the AMI and deletes
-the snapshot. Re-running the job for the same image reuses the AMI it already registered, or, if there
-is none, first deletes snapshots an earlier attempt left behind.
+No instance is launched. A failed upload is tried up to three times, with a pause and a new snapshot each
+time. If a step fails, the script deregisters the AMI and deletes the snapshot. It removes every snapshot of
+the image that no AMI uses, also after a successful publish. A cancelled job (e.g. by a new push to the PR)
+may be killed before the script can finish, and coldsnap names its snapshot only at the end, so a follow-up
+step looks for it for two minutes (`SWEEP_ONLY=1`). EC2 lists a new snapshot only after a delay: if one may
+have been missed, the run page says "Snapshot may remain", and the next publish of the same image or retention
+removes it. Re-running the job for the same image reuses the AMI it already registered, or, if there is none,
+first deletes snapshots an earlier attempt left behind.
 
 Only the publish job can get AWS credentials. It assumes a role over GitHub OIDC and needs two repository
 variables (Settings → Secrets and variables → Actions → Variables); without them, publishing is skipped:
@@ -164,6 +180,9 @@ and Graviton without emulation.
   ([tests/ec2-smoke-sweep.sh](tests/ec2-smoke-sweep.sh)). That limit is account-wide: it also ends local
   runs in the same account and region. As a last resort, the instance powers
   itself off (and so terminates) 45 minutes after boot.
+- **Re-runs.** An AMI of the run's own commit that is already promoted is not tested again: "re-run failed
+  jobs" on `main` re-runs every smoke-test leg, those of promoted images too. The promote leg then changes
+  nothing.
 - **Result.** Passed: the AMI is tagged `sal-ami:smoke-test=passed`. Checks failed: tagged `failed`, then
   deregistered and its snapshot deleted (principle 8). The test couldn't run (no capacity, SSH never came up,
   Spot interruption): exit code 2, the AMI is left alone and untested, since that may be the environment and
@@ -204,15 +223,15 @@ Locally, after `publish/publish.sh` (it reads `out/<distro>-<release>-<arch>/ami
 
 ## Promotion (CI)
 
-On pushes, manual runs and the weekly scheduled run on `main`, when every `smoke-test` leg passed, the `promote` job runs
-[publish/promote.sh](publish/promote.sh) for each image of the run:
+On pushes, manual runs and the weekly scheduled run on `main`, the `promote` job runs
+[publish/promote.sh](publish/promote.sh) for each image whose `smoke-test` leg of this run passed:
 - It reads the AMI's tags from EC2 (not from the `ami.json` artifact) and refuses unless the AMI is
   available, matches the distro/release/arch, was built from the run's commit, has
   `sal-ami:git-ref=refs/heads/main` and `sal-ami:smoke-test=passed`.
 - It sets `sal-ami:status=promoted` on the AMI only (re-runs are fine). The snapshot stays `candidate`;
   AWS won't delete a snapshot while an AMI uses it.
 - In CI it promotes only the head of `main`: if the run's commit is no longer the head (a re-run of an older
-  push, or a newer push landed), it exits without promoting (`status: superseded` in `promote.json`).
+  push, or a newer push landed), it exits without promoting (`status: superseded` in `promote.json`, and a "Not promoted" warning on the run page).
 - It points the SSM parameter `/sal-ami/<distro>/<release>/<arch>/latest` (data type `aws:ec2:image`, so
   SSM checks the AMI exists) at the newest promoted AMI of that distro/release/arch, by name, which embeds
   the build time. So "latest" never moves backwards when an older run finishes last; the job also runs one
@@ -236,7 +255,7 @@ repository variable `PROMOTE_ROLE_ARN`; without it, the job is skipped. Locally 
 parameter path (the policy's resource must match).
 
 The smoke-test role can tag a `main` candidate `passed`, but only from a `main` run, which runs the workflow
-from `main`. A failed or untested leg blocks promotion of the whole run; the next push, manual or weekly run on `main` promotes again.
+from `main`. A failed or untested leg blocks promotion of that image only; the next push, manual or weekly run on `main` promotes it again.
 
 Locally, after `tests/ec2-smoke.sh` (or with `AMI_ID=ami-...`):
 

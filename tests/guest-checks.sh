@@ -2,8 +2,12 @@
 # Smoke checks run inside the booted guest (piped over SSH by tests/boot.sh and tests/ec2-smoke.sh).
 # Every check runs; the script exits non-zero if any failed.
 # Usage: bash -s -- <boot: first|second> <hostname> <instance-id> <root-dev> <min-root-mib> [region] [ntp-server]
+# Env (from the distro config's TEST_*, see distros/ubuntu/config.sh; defaults are Ubuntu's):
+#   SAL_USER, SAL_KERNEL, SAL_APT_HOST, SAL_INIT, SAL_NO_MODULES
 set -uo pipefail
 BOOT=$1 WANT_HOST=$2 WANT_IID=$3 WANT_ROOT=$4 MIN_ROOT_MIB=$5 WANT_REGION=${6:-us-east-1} WANT_NTP=${7:-169.254.169.123}
+SAL_USER=${SAL_USER:-ubuntu} SAL_KERNEL=${SAL_KERNEL:--aws$} SAL_APT_HOST=${SAL_APT_HOST:-archive.ubuntu.com}
+SAL_INIT=${SAL_INIT:-cloud-init} SAL_NO_MODULES=${SAL_NO_MODULES:-}
 FAILS=0
 ok()   { echo "PASS $1: $2"; }
 bad()  { echo "FAIL $1: $2"; FAILS=$((FAILS + 1)); }
@@ -15,7 +19,11 @@ state=$(timeout 300 systemctl is-system-running --wait 2>&1)
 check system-state running "$state"
 [[ "$state" == running ]] || systemctl --failed --no-legend | sed 's/^/  failed unit: /'
 
-# cloud-init finished without errors or warnings ("recoverable errors").
+# First-boot system: its own checks, and where to read what it learned from IMDS (iid, region).
+iid='' region=''
+case "$SAL_INIT" in
+cloud-init)
+# Finished without errors or warnings ("recoverable errors").
 ci=$(timeout 300 cloud-init status --wait --format json 2>/dev/null)
 ci_summary=$(python3 - "$ci" <<'EOF'
 import json, sys
@@ -28,15 +36,20 @@ EOF
 check cloud-init "status=done errors=0 recoverable={}" "$ci_summary"
 
 check datasource aws "$(cloud-init query v1.cloud_name 2>&1)"
-check instance-id "$WANT_IID" "$(cloud-init query v1.instance_id 2>&1)"
-check region "$WANT_REGION" "$(cloud-init query v1.region 2>&1)"
+iid=$(cloud-init query v1.instance_id 2>&1)
+region=$(cloud-init query v1.region 2>&1)
+;;
+*) bad init "no checks for SAL_INIT=$SAL_INIT" ;;
+esac
+check instance-id "$WANT_IID" "$iid"
+check region "$WANT_REGION" "$region"
 check hostname "$WANT_HOST" "$(hostname)"
-check kernel-flavour aws "$(uname -r | grep -o 'aws$')"
+[[ $(uname -r) =~ $SAL_KERNEL ]] && ok kernel-flavour "$(uname -r)" || bad kernel-flavour "$(uname -r) does not match $SAL_KERNEL"
 check console-ttyS0 yes "$(grep -qw 'console=ttyS0,115200n8' /proc/cmdline && echo yes || echo no)"
 
 # Access and credentials.
 check sudo ok "$(sudo -n true 2>&1 && echo ok)"
-check password-ubuntu L "$(sudo -n passwd -S ubuntu | awk '{print $2}')"
+check "password-$SAL_USER" L "$(sudo -n passwd -S "$SAL_USER" | awk '{print $2}')"
 check password-root L "$(sudo -n passwd -S root | awk '{print $2}')"
 check sshd-password-auth no "$(sudo -n sshd -T 2>/dev/null | awk '$1 == "passwordauthentication" {print $2}')"
 # shellcheck disable=SC2012  # only counting; host key names are fixed
@@ -51,11 +64,13 @@ check root-fstype ext4 "$fstype"
 [[ $((size / 1048576)) -ge $MIN_ROOT_MIB ]] && ok root-grown "$((size / 1048576)) MiB" \
   || bad root-grown "$((size / 1048576)) MiB < $MIN_ROOT_MIB MiB (growpart/resize2fs did not run?)"
 
-# Networking: cloud-init network config from IMDS, default route, DNS via resolved stub.
-check netplan present "$(ls /etc/netplan/50-cloud-init.yaml >/dev/null 2>&1 && echo present)"
+# Networking: network config from IMDS (written by the first-boot system), default route, DNS via resolved stub.
+if [[ $SAL_INIT == cloud-init ]]; then
+  check netplan present "$(ls /etc/netplan/50-cloud-init.yaml >/dev/null 2>&1 && echo present)"
+fi
 check default-route present "$(ip -4 route show default | grep -q . && echo present)"
 check resolv-conf /run/systemd/resolve/stub-resolv.conf "$(readlink -f /etc/resolv.conf)"
-check dns ok "$(getent ahosts archive.ubuntu.com >/dev/null && echo ok)"
+check dns ok "$(getent ahosts "$SAL_APT_HOST" >/dev/null && echo ok)"
 
 # Unprivileged ping: needs the file capability on ping (kept by the build) or net.ipv4.ping_group_range.
 check ping ok "$(ping -c1 -W5 127.0.0.1 >/dev/null 2>&1 && echo ok)"
@@ -69,8 +84,12 @@ check ntp-server "$WANT_NTP" "$(timedatectl show-timesync -p ServerName --value 
 
 # Kernel modules load with all their dependencies (the image leaves out drivers for hardware EC2 doesn't
 # have, see doc/size.md). -a tries all of them; built-in ones succeed too.
-check modules ok "$(sudo -n modprobe -a ena nvme virtio_blk efa xfs btrfs overlay nf_tables ip_vs wireguard \
-  vxlan bridge bonding nfs nfsd cifs dm_crypt raid1 iscsi_tcp zram openvswitch sctp tls kvm vhost_net 2>&1 && echo ok)"
+mods=()
+for m in ena nvme virtio_blk efa xfs btrfs overlay nf_tables ip_vs wireguard \
+  vxlan bridge bonding nfs nfsd cifs dm_crypt raid1 iscsi_tcp zram openvswitch sctp tls kvm vhost_net; do
+  [[ " $SAL_NO_MODULES " == *" $m "* ]] || mods+=("$m")   # except those the distro's kernel is built without
+done
+check modules ok "$(sudo -n modprobe -a "${mods[@]}" 2>&1 && echo ok)"
 
 # Packages with man pages outside /usr/share/man (Java, PostgreSQL) link them there with update-alternatives,
 # which fails, and the package install with it, when the section directory is missing.
