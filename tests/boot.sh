@@ -24,6 +24,9 @@ HOSTNAME_WANT=smoke-host
 IID="i-0123456789abcdef0"
 MAC=02:00:00:00:00:01
 [[ -f "$IMG" ]] || { echo "missing $IMG; run build.sh first" >&2; exit 1; }
+# Sets TEST_*: what this distro's image is expected to look like.
+# shellcheck source=/dev/null
+source "$ROOT_DIR/distros/$DISTRO/config.sh"
 
 case "$ARCH" in
   amd64) QEMU=(qemu-system-x86_64 -machine q35); TCG_CPU=max
@@ -118,7 +121,7 @@ QPID=$!
 SSH_OPTS=(-i "$WORK/key" -p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=30 -o LogLevel=ERROR
           -o ServerAliveInterval=5 -o ServerAliveCountMax=6
           -o UserKnownHostsFile="$WORK/known_hosts" -o StrictHostKeyChecking=accept-new)
-gssh() { local t=$1; shift; timeout "$t" ssh "${SSH_OPTS[@]}" ubuntu@127.0.0.1 "$@"; }  # gssh <secs> <cmd...>
+gssh() { local t=$1; shift; timeout "$t" ssh "${SSH_OPTS[@]}" "$TEST_USER@127.0.0.1" "$@"; }  # gssh <secs> <cmd...>
 
 # wait_boot <previous boot id or ""> -> prints the new boot id
 wait_boot() {
@@ -134,8 +137,10 @@ wait_boot() {
   fail "no SSH login within ${TIMEOUT}s (last error: $(tail -1 "$WORK/ssh.err"))"
 }
 
+GUEST_ENV=$(printf '%s=%q ' SAL_USER "$TEST_USER" SAL_KERNEL "$TEST_KERNEL" \
+  SAL_APT_HOST "$TEST_APT_HOST" SAL_INIT "$TEST_INIT" SAL_NO_MODULES "${TEST_NO_MODULES:-}")   # quoted for the guest's shell
 guest_checks() {  # guest_checks <first|second>
-  gssh 900 bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$MIN_ROOT_MIB" us-east-1 ntp.ubuntu.com \
+  gssh 900 "$GUEST_ENV" bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$MIN_ROOT_MIB" us-east-1 ntp.ubuntu.com \
     < "$ROOT_DIR/tests/guest-checks.sh" || fail "guest checks failed on $1 boot"
 }
 

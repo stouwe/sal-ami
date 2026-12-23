@@ -121,7 +121,7 @@ bdm=$(jq -cn --arg snap "$SNAP" \
   '[{DeviceName: "/dev/xvda", Ebs: {SnapshotId: $snap, VolumeType: "gp3", DeleteOnTermination: true}}]')
 
 # UEFI only: the image has no BIOS bootloader (so no Xen-era x86 instance types).
-# ENA and NVMe drivers are in linux-image-aws. IMDSv2 is required (principle 10).
+# ENA and NVMe drivers are in every image (tests/check-image.sh). IMDSv2 is required (principle 10).
 echo "Registering $NAME"
 AMI=$(aws ec2 register-image --output text --query ImageId \
         --name "$NAME" --description "$DESC" \

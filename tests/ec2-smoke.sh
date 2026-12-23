@@ -63,6 +63,9 @@ export AWS_PAGER=""
 
 die()  { echo "$*" >&2; exit 2; }   # the test couldn't run; see the header
 [[ -f "$OUT/ami.json" ]] || die "missing $OUT/ami.json; run publish/publish.sh first"
+# Sets TEST_*: what this distro's image is expected to look like.
+# shellcheck source=/dev/null
+source "$ROOT_DIR/distros/$DISTRO/config.sh"
 # Read ami.json once (a new publish could replace it meanwhile); the snapshot to delete on failure
 # comes from the AMI itself (below), not from the file.
 read -r AMI AMI_REGION AMI_NAME < <(jq -er '[.image_id, .region, .name] | @tsv' "$OUT/ami.json") ||
@@ -302,7 +305,7 @@ tunnel="aws ec2-instance-connect open-tunnel --instance-id $IID --max-tunnel-dur
 SSH_OPTS=(-i "$WORK/key" -o BatchMode=yes -o ConnectTimeout=30 -o LogLevel=ERROR
           -o ServerAliveInterval=5 -o ServerAliveCountMax=6 -o "ProxyCommand=$tunnel"
           -o HostKeyAlias="$IID" -o UserKnownHostsFile="$WORK/known_hosts" -o StrictHostKeyChecking=accept-new)
-gssh() { local t=$1; shift; timeout "$t" ssh "${SSH_OPTS[@]}" "ubuntu@$IID" "$@"; }  # gssh <secs> <cmd...>
+gssh() { local t=$1; shift; timeout "$t" ssh "${SSH_OPTS[@]}" "$TEST_USER@$IID" "$@"; }  # gssh <secs> <cmd...>
 
 # Fails the test if the instance went away (e.g. a Spot interruption).
 check_alive() {
@@ -336,9 +339,11 @@ wait_boot() {
   error "no SSH login within ${TIMEOUT}s (last error: $(tail -1 "$WORK/ssh.err")); check the security group, the Instance Connect Endpoint and the console log"
 }
 
+GUEST_ENV=$(printf '%s=%q ' SAL_USER "$TEST_USER" SAL_KERNEL "$TEST_KERNEL" \
+  SAL_APT_HOST "$TEST_APT_HOST" SAL_INIT "$TEST_INIT" SAL_NO_MODULES "${TEST_NO_MODULES:-}")   # quoted for the guest's shell
 guest_checks() {  # guest_checks <first|second>
   local rc=0
-  gssh 900 bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$((VOLUME_SIZE * 1024 * 9 / 10))" "$AWS_REGION" \
+  gssh 900 "$GUEST_ENV" bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$((VOLUME_SIZE * 1024 * 9 / 10))" "$AWS_REGION" \
     < "$ROOT_DIR/tests/guest-checks.sh" || rc=$?
   [[ $rc -eq 0 ]] && return
   check_alive                                           # interrupted: not the image's fault
