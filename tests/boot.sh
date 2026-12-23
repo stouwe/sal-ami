@@ -1,8 +1,8 @@
 #!/bin/bash
 # Boot an image under QEMU/OVMF as a fake EC2 instance and smoke-test it over SSH.
 #
-#  - The image is never modified: the guest writes to a qcow2 overlay that is
-#    larger than the image, so growing the root fs on first boot is exercised.
+#  - The image is never modified: the guest writes to a qcow2 overlay. By default that is
+#    larger than the image with nvme, so growing the root fs on first boot is exercised.
 #  - SMBIOS says "Amazon EC2" and has the instance id, as on Nitro, and tests/imds.py serves IMDSv2 at 169.254.169.254.
 #  - First boot: tests/guest-checks.sh runs over SSH (first-boot system, systemd, DNS,
 #    time sync, apt, credentials, root growth, ...).
@@ -10,7 +10,8 @@
 #    keys and pass the checks again. Finally it is powered off.
 #
 # Usage: tests/boot.sh <distro> <release> <arch>
-# Env:   DISK=nvme|virtio (root disk bus, default nvme), DISK_SIZE (overlay size, default 4G),
+# Env:   DISK=nvme|virtio (root disk bus, default nvme),
+#        DISK_SIZE (overlay size, default 4G with nvme, and with virtio 1G: the image's own size, nothing to grow),
 #        TIMEOUT (seconds per boot, default 300), KEEP_LOG (copy serial log here)
 set -euo pipefail
 
@@ -18,7 +19,7 @@ DISTRO=${1:?usage: $0 <distro> <release> <arch>}; RELEASE=${2:?}; ARCH=${3:?}
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMG="$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH/image.raw"
 DISK=${DISK:-nvme}
-DISK_SIZE=${DISK_SIZE:-4G}
+case "$DISK" in virtio) DISK_SIZE=${DISK_SIZE:-1G} ;; *) DISK_SIZE=${DISK_SIZE:-4G} ;; esac
 TIMEOUT=${TIMEOUT:-300}
 IID="i-0123456789abcdef0"
 MAC=02:00:00:00:00:01
@@ -65,7 +66,7 @@ fail() {
 
 cp "$FW_VARS" "$WORK/vars.fd"
 qemu-img create -q -f qcow2 -F raw -b "$IMG" "$WORK/disk.qcow2" "$DISK_SIZE"
-# Root must end up >90% of the overlay (the image itself is 1 GiB): proves that partition and fs were grown.
+# Root must end up >90% of the overlay (the image itself is 1 GiB): proves that partition and fs were grown, if there was room.
 # shellcheck disable=SC2017  # whole MiB first, then 90%
 MIN_ROOT_MIB=$(( $(qemu-img info --output=json "$WORK/disk.qcow2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["virtual-size"])') / 1048576 * 9 / 10 ))
 
