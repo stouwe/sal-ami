@@ -8,17 +8,24 @@
 #    time sync, apt, credentials, root growth, ...).
 #  - Then the guest reboots; the second boot must come up with the same SSH host
 #    keys and pass the checks again. Finally it is powered off.
+#  - UPGRADE=1 upgrades all packages before the reboot, on a disk of the image's own size, checks the
+#    result after it, then runs autoremove (tests/guest-upgrade.sh, doc/upgrade-test.md).
 #
 # Usage: tests/boot.sh <distro> <release> <arch>
 # Env:   DISK=nvme|virtio (root disk bus, default nvme), DISK_SIZE (overlay size, default 4G),
-#        TIMEOUT (seconds per boot, default 300), KEEP_LOG (copy serial log here)
+#        TIMEOUT (seconds per boot, default 300), KEEP_LOG (copy serial log here),
+#        OUT_DIR (build directory, default out/<distro>-<release>-<arch>),
+#        UPGRADE=1 (default DISK_SIZE is then 1G), UPGRADE_MIN_FREE_MIB (fail when free space drops
+#        below this during the upgrade, default 50), UPGRADE_SUMMARY (append a Markdown result table here)
 set -euo pipefail
 
 DISTRO=${1:?usage: $0 <distro> <release> <arch>}; RELEASE=${2:?}; ARCH=${3:?}
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-IMG="$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH/image.raw"
+OUT=$(realpath -m "${OUT_DIR:-$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH}")
+IMG="$OUT/image.raw"
+UPGRADE=${UPGRADE:-}
 DISK=${DISK:-nvme}
-DISK_SIZE=${DISK_SIZE:-4G}
+DISK_SIZE=${DISK_SIZE:-$([[ -n $UPGRADE ]] && echo 1G || echo 4G)}
 TIMEOUT=${TIMEOUT:-300}
 HOSTNAME_WANT=smoke-host
 IID="i-0123456789abcdef0"
@@ -51,13 +58,36 @@ echo "boot.sh: ${ACCEL[*]} -smp $SMP"
 
 WORK=$(mktemp -d); QPID=; IPID=
 cleanup() {
+  local rc=$?
   set +e
+  if [[ -n "$UPGRADE" ]]; then upgrade_summary "$rc"; fi
   if [[ -n "${KEEP_LOG:-}" ]]; then cat "$WORK"/firmware.log "$WORK"/serial.log > "$KEEP_LOG" 2>/dev/null; fi
   if [[ -n "$QPID" ]]; then kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null; fi
   if [[ -n "$IPID" ]]; then kill "$IPID" 2>/dev/null; fi
   rm -rf "$WORK"
 }
 trap cleanup EXIT
+# upgrade_summary <exit status>: the RESULT lines as one line, and as a table in $UPGRADE_SUMMARY.
+upgrade_summary() {
+  local -A r=(); local k v kernel result
+  while IFS='=' read -r k v; do r[$k]=$v; done < <(sed -n 's/^RESULT //p' "$WORK/upgrade.log" 2>/dev/null)
+  if [[ -z "${r[new_kernel]:-}" ]]; then kernel="${r[old_kernel]:-?} -> ?"
+  elif [[ "${r[new_kernel]}" == "${r[old_kernel]}" ]]; then kernel="${r[old_kernel]}, no kernel pending: KERNEL UPGRADE NOT TESTED"
+  else kernel="${r[old_kernel]} -> ${r[new_kernel]}"; fi
+  result=$([[ $1 -eq 0 ]] && echo passed || echo FAILED)
+  local snapshot; snapshot=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["snapshot"] or "live mirror")' "$OUT/manifest.json" 2>/dev/null)
+  echo "UPGRADE $result ($DISTRO $RELEASE $ARCH, built from ${snapshot:-?}): ${r[upgraded]:-?} upgraded, ${r[installed]:-?} new; kernel $kernel;" \
+    "free MiB: ${r[free_before]:-?} before, ${r[free_lowest]:-?} lowest, ${r[free_after]:-?} after, ${r[free_autoremove]:-?} after autoremove"
+  [[ -n "${UPGRADE_SUMMARY:-}" ]] || return 0
+  cat >> "$UPGRADE_SUMMARY" <<EOT
+### Upgrade test: $DISTRO $RELEASE $ARCH, $result
+
+| Built from | Packages upgraded | New | Kernel | Free before (MiB) | Lowest | After | After autoremove |
+|---|---|---|---|---|---|---|---|
+| ${snapshot:-?} | ${r[upgraded]:-?} | ${r[installed]:-?} | $kernel | ${r[free_before]:-?} | ${r[free_lowest]:-?} | ${r[free_after]:-?} | ${r[free_autoremove]:-?} |
+
+EOT
+}
 fail() {
   echo "BOOT TEST FAILED: $*" >&2
   [[ -s "$WORK/serial.log" ]] || { echo "--- firmware log tail ---" >&2; tail -n 30 "$WORK/firmware.log" >&2 2>/dev/null; }
@@ -67,7 +97,8 @@ fail() {
 
 cp "$FW_VARS" "$WORK/vars.fd"
 qemu-img create -q -f qcow2 -F raw -b "$IMG" "$WORK/disk.qcow2" "$DISK_SIZE"
-# Root must end up >90% of the overlay (the image itself is 1 GiB): proves growpart + resize2fs ran.
+# Root must end up >90% of the overlay: with one larger than the image, proves growpart + resize2fs ran.
+# At the image's own size there is nothing to grow; the guest checks that the filesystem fills its partition.
 # shellcheck disable=SC2017  # whole MiB first, then 90%
 MIN_ROOT_MIB=$(( $(qemu-img info --output=json "$WORK/disk.qcow2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["virtual-size"])') / 1048576 * 9 / 10 ))
 
@@ -144,16 +175,30 @@ guest_checks() {  # guest_checks <first|second>
     < "$ROOT_DIR/tests/guest-checks.sh" || fail "guest checks failed on $1 boot"
 }
 
+guest_upgrade() {  # guest_upgrade <step> <args...>
+  cat "$ROOT_DIR/tests/content-checks.sh" "$ROOT_DIR/tests/guest-upgrade.sh" \
+    | gssh 1800 "sudo -n bash -s -- $(printf '%q ' "$@")" | tee -a "$WORK/upgrade.log" || fail "upgrade step '$1' failed"
+}
+
 T0=$SECONDS
 BOOT1=$(wait_boot "")
 echo "=== first boot: SSH up after $((SECONDS - T0))s ($DISK root disk) ==="
 guest_checks first
+if [[ -n "$UPGRADE" ]]; then
+  echo "=== upgrade, on a $DISK_SIZE disk ==="
+  guest_upgrade upgrade "${UPGRADE_MIN_FREE_MIB:-50}"
+fi
 
 T0=$SECONDS
 gssh 30 sudo -n systemctl reboot || true
 BOOT2=$(wait_boot "$BOOT1")
 echo "=== second boot: SSH up after $((SECONDS - T0))s, host key unchanged ==="
 guest_checks second
+if [[ -n "$UPGRADE" ]]; then
+  echo "=== after the upgrade ==="
+  guest_upgrade verify "${TEST_NO_MODULES:-}" "$([[ ! -f "$ROOT_DIR/distros/$DISTRO/dpkg-kernel-modules.conf" ]] || echo yes)"
+  guest_upgrade autoremove
+fi
 
 gssh 30 sudo -n systemctl poweroff || true
 for ((i=0; i<60; i++)); do kill -0 "$QPID" 2>/dev/null || break; sleep 1; done

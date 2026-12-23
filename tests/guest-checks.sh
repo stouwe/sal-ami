@@ -63,6 +63,9 @@ check root-device "$WANT_ROOT" "$src"
 check root-fstype ext4 "$fstype"
 [[ $((size / 1048576)) -ge $MIN_ROOT_MIB ]] && ok root-grown "$((size / 1048576)) MiB" \
   || bad root-grown "$((size / 1048576)) MiB < $MIN_ROOT_MIB MiB (growpart/resize2fs did not run?)"
+# At any volume size. resize2fs may leave a tail too small to use.
+gap=$(( $(sudo -n blockdev --getsize64 "$src") - $(sudo -n dumpe2fs -h "$src" 2>/dev/null | awk '/^Block count:/ {n=$3} /^Block size:/ {s=$3} END {print n * s}') ))
+[[ $gap -lt 1048576 ]] && ok root-fills-partition "$gap bytes unused" || bad root-fills-partition "$gap bytes of $src unused"
 
 # Networking: network config from IMDS (written by the first-boot system), default route, DNS via resolved stub.
 if [[ $SAL_INIT == cloud-init ]]; then
