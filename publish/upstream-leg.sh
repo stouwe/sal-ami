@@ -5,26 +5,28 @@
 # carried-over jobs too).
 # Usage: publish/upstream-leg.sh <job name> <step name>
 # Env:   GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GH_TOKEN (actions: read)
-#        RETRY_DELAY (default 10)
+#        RETRY_DELAY (default 10): unit of the backoff between tries, about 4 minutes in all
 # Writes ok=true to $GITHUB_OUTPUT when the job and that step succeeded. ok=false (with a warning) when
 # they didn't, so the caller skips its work and stays green: the run is already red from the leg that
-# failed. Exits 1 if that can't be established: the API fails, the job or step doesn't exist (renamed?),
-# or the step didn't run although no job of the run failed.
+# failed. Exits 1 if that can't be established: the API keeps failing, the job doesn't exist (renamed?),
+# the step of a successful job doesn't exist or didn't succeed for another reason than being skipped,
+# or the step was skipped although no job of the run failed.
 set -euo pipefail
 
 JOB=${1:?usage: $0 <job name> <step name>}
 STEP=${2:?}
 die() { echo "::error::$*" >&2; exit 1; }
 
-for attempt in 1 2 3 4; do
+# Rides out a short API outage: it would otherwise fail every leg of a stage.
+for wait in 1 2 4 6 6 6 last; do
   if jobs=$(gh api --paginate --jq '.jobs[]' \
       "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100") &&
      leg=$(jq -cs --arg job "$JOB" 'map(select(.name == $job)) | if length == 1 then .[0] else empty end' <<<"$jobs") &&
      [[ $(jq -r .status <<<"$leg") == completed ]]; then
     break
   fi
-  (( attempt < 4 )) || die "cannot read the result of job '$JOB' of this run"
-  sleep "${RETRY_DELAY:-10}"
+  [[ $wait != last ]] || die "cannot read the result of job '$JOB' of this run"
+  sleep $(( wait * ${RETRY_DELAY:-10} ))
 done
 
 conclusion=$(jq -r .conclusion <<<"$leg")
