@@ -90,3 +90,7 @@ arm64 hosts, reproducible builds and what is tested: [doc/building.md](doc/build
 - [Building and testing locally](doc/building.md)
 - [Pipeline](doc/pipeline.md): publishing, EC2 smoke test, promotion, retention, and the AWS setup
 - [Project principles](doc/project_principles.md): the design rules
+
+## License
+
+[MIT, with a note on AI-assisted work](LICENSE.md). The license covers this repository: the build, publish and test scripts. It does not cover the software inside the images, which stays under the licenses of its Ubuntu and Debian packages.
