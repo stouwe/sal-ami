@@ -12,7 +12,7 @@ network interfaces.
 
 | | Standard image (cloud-init) | nano (sal-init) |
 |---|---|---|
-| SSH host keys | generated per instance | same |
+| SSH host keys | generated per instance, with the fingerprints in the console output | same |
 | EC2 key pair | added to `ubuntu`'s `authorized_keys` | same |
 | Login user | created at boot, name configurable | `ubuntu`, in the image: locked password, sudo without one |
 | Hostname | from instance metadata or user-data | short name from instance metadata; a script can change it |
@@ -23,12 +23,14 @@ network interfaces.
 | Secondary private IP addresses | configured from instance metadata | not configured |
 | EC2 Instance Connect | yes | no (an Instance Connect *Endpoint* works, with your own key) |
 | apt mirror | Ubuntu's EC2 mirror in the region | `archive.ubuntu.com` / `ports.ubuntu.com` |
-| Metadata unreachable | keeps trying for minutes | sshd starts anyway, after 60 s on the first boot and 10 s on later ones |
+| Metadata unreachable | keeps trying for minutes | sshd starts anyway, after 60 s on the first boot. Later boots don't need it |
 | Data sources | EC2 and many others | EC2, IMDSv2 only |
 
 ## User-data
 
-- It must start with `#!`. It runs as root, once per instance, after sshd is up and the network is online.
+- It must start with `#!`. It runs as root, once per instance, after `ssh.service` has started and
+  `network-online.target` is reached. systemd stops waiting for the network after two minutes, and then the
+  script runs without it.
 - It is stored as is, binary content included, in `/var/lib/sal-init/user-data` (readable by root only).
 - "Once" means at most once: it isn't run again if it fails or reboots the machine. A failure leaves
   `sal-init-user-data.service` failed.
@@ -40,14 +42,25 @@ network interfaces.
 ## How sal-init decides
 
 An instance is new if its id differs from the one in `/var/lib/sal-init/instance`, as on an AMI made from a nano
-instance. That file is written last. If any step fails, the others still run and sshd still starts, but
-user-data does not run, `sal-init.service` is left failed, and the next boot does everything again, new host
-keys included.
+instance. On Nitro the id is in `/sys/class/dmi/id/board_asset_tag`, so this needs no network: a copy gets its own
+host keys even if it can't reach the metadata service.
 
-If the metadata service can't be reached at all, sal-init creates only missing host keys and changes nothing
-else. That is after 60 s on an instance that was never set up, and after 10 s on one that was: it continues as the
-instance it was before, with a warning. (So a copy of an instance that can't reach the metadata service on its
-first boot keeps the original's host keys until a later boot does reach it.)
+A new instance first gets its host keys, and is recorded as soon as it has them. Then come four steps: login
+keys, user-data, region and Availability Zone, hostname. They don't depend on each other:
+
+- What can't work is logged as a warning and not tried again: no user `ubuntu`, a hostname that isn't one, or a
+  `~/.ssh` or `authorized_keys` that is a symbolic link (sal-init runs as root and doesn't follow it).
+- What could not be fetched or written stays in `/var/lib/sal-init/todo`. `sal-init.service` is then left failed, and
+  the next boot does only those steps. The host keys stay, and user-data still runs at most once.
+- An answer without a length, or shorter than its length, is never used: a script could be cut off halfway.
+
+A new instance waits up to 60 s for the metadata service to answer, and then up to 15 s per step. With nothing left
+to do, later boots make no request at all; with steps left they wait 10 s. sshd starts in any case.
+sal-init never adds host keys to an instance that is set up, so a key type you delete stays deleted.
+
+Where the hardware has no instance id (other hypervisors), sal-init asks the metadata service on every boot, 10 s
+at most on an instance that is set up. If there is no answer, it continues as the instance it was before, with a
+warning. Only there, a copy that can't reach the service keeps the original's host keys until a later boot does.
 
 sshd waits for sal-init. On both releases systemd listens on port 22 earlier, so a client that connects
 in between waits rather than being refused.
@@ -86,6 +99,16 @@ partition GUID (`root=PARTUUID=`). `tests/check-image.sh` fails the build if a k
 That protects new images, not running ones: a kernel upgrade on an instance has no such check. The root filesystem
 can't be moved to LVM, RAID, LUKS, or a type that is a module (xfs, btrfs).
 
+**Two volumes from the same image or snapshot on one instance**, for example to rescue one, have the same partition
+GUID and filesystem UUID. GRUB and the kernel take the first one they find, which may be the wrong one. Attach the
+second volume after booting, and detach it before a reboot. (The standard image has the same problem: it finds its
+root by filesystem UUID.)
+
+**To grow the root after enlarging the volume** without a reboot (there is no growpart):
+
+    sudo systemd-repart --dry-run=no
+    sudo /usr/lib/systemd/systemd-growfs /
+
 apt doesn't install recommended packages (`/etc/apt/apt.conf.d/90-nano`). The kernel packages recommend GRUB and
 initramfs-tools, so the first kernel upgrade would otherwise bring them back. If a package misses a feature you
 expect, install it with `--install-recommends`.
@@ -120,10 +143,19 @@ Where the difference comes from, in MiB of files on disk (the filesystem itself 
 | Everything else (tzdata, hwdb, package database, unused libraries, ...) | 6.4 | 11.9 |
 
 On the same busy machine under QEMU/KVM, userspace took 3.5 to 7.7 s on nano's first boot and 8 to 14 s on the
-standard image's. Not yet measured on EC2.
+standard image's. On EC2, kernel and userspace together took 4.5 to 4.7 s on the first boot (t3.nano and t4g.nano).
 
-## Not tested
+## Tested on EC2
 
-- arm64 has not been booted. Its kernel configuration has the same drivers built in, and its GRUB has the
-  same modules.
-- IPv6-only subnets: sal-init uses the metadata service's IPv4 address only.
+CI boots every image under QEMU and on EC2, amd64 and arm64. Its EC2 test can't create key pairs, so it logs in with a
+key from user-data. The rest was checked by hand on 2026-12-23, on a t3.nano and a t4g.nano (noble) with a key pair and
+no user-data:
+
+- Logging in with the key pair's key works, and the hostname is the short metadata one (`ip-10-42-0-167`, from
+  `local-hostname` `ip-10-42-0-167.eu-north-1.compute.internal`).
+- `board_asset_tag` is the instance id.
+- The metadata answers have a `Content-Length`.
+- The console output has the host key fingerprints, and they match the key sshd presents. For this one the new
+  sal-init was copied onto the instance, its record removed, and the instance rebooted.
+
+Not tested: IPv6-only subnets. sal-init uses the metadata service's IPv4 address only.

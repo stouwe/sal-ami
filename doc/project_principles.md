@@ -23,12 +23,12 @@ sal-ami builds minimal-size AMIs for popular OS images, starting with Ubuntu.
 6. **One parameterized build, not a copy per release and arch.** Inputs are distro, release and arch. Shared logic lives in `lib/`. Per-distro and per-release differences (package lists, excludes, mirrors) are small config files or hooks. Adding a release or distro means adding config, not forking scripts.
 
 7. **Boot must not depend on device naming or the build host.**
-   - Locate the root filesystem and ESP by UUID.
-   - Install GRUB with `--removable`, no NVRAM entries.
-   - Normalize the generated `grub.cfg` so nothing probed from the build host leaks in.
+   - Locate the root filesystem and ESP by UUID. An image without an initramfs (`STATIC_BOOT`) locates its root by partition GUID, the only stable identifier the kernel itself understands.
+   - Put GRUB at the removable-media path (`EFI/BOOT/BOOT*.EFI`), no NVRAM entries. The standard images use `grub-install --removable`; `STATIC_BOOT` images have a single GRUB binary made from the release's own packages.
+   - Nothing probed from the build host may leak into `grub.cfg`: normalize a generated one, or write a fixed one (`STATIC_BOOT`).
    - The same image must boot on every current Nitro instance type that supports UEFI (x86 and Graviton), from NVMe or virtio disks. The image is UEFI-only: Xen-based types (t2, m4, ...) would need a second, BIOS boot path, which costs size and test effort for legacy hardware.
 
-8. **No AMI is published until it has booted.** Every candidate AMI is launched on a real instance and must pass smoke tests: SSH or SSM access, `cloud-init status`, DNS, time sync, size report. A failed AMI is deregistered. A test that couldn't run (no capacity, unreachable, interrupted) is not a failure: it deletes nothing and leaves the AMI untested. The test instance has no public IPv4 address and must always be terminated. QEMU/OVMF boots are a fast local pre-check and never replace the EC2 test.
+8. **No AMI is published until it has booted.** Every candidate AMI is launched on a real instance and must pass smoke tests: SSH or SSM access, the first-boot system finished without errors (`cloud-init status`, or `sal-init.service` on nano), DNS, time sync, size report. A failed AMI is deregistered. A test that couldn't run (no capacity, unreachable, interrupted) is not a failure: it deletes nothing and leaves the AMI untested. The test instance has no public IPv4 address and must always be terminated. QEMU/OVMF boots are a fast local pre-check and never replace the EC2 test.
 
 9. **Builds are reproducible and traceable.** Package sources can be pinned to a dated snapshot mirror. The manifest records the snapshot timestamp, package versions, source commit and image sha256. A weekly scheduled rebuild of `main` (build, test, promote) picks up security updates.
 
