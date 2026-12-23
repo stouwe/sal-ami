@@ -82,10 +82,17 @@ EOT
 }
 
 # One GRUB binary and a fixed grub.cfg on the ESP, instead of GRUB packages that write a new config for
-# every kernel. The kernel packages keep /boot/vmlinuz (newest installed) and /boot/vmlinuz.old current by
-# themselves (linux-update-symlinks from linux-base), so the config never has to change.
+# every kernel. It boots the links /boot/vmlinuz and /boot/vmlinuz.old, so it never has to change;
+# static-boot-links.sh keeps those on the latest kernels that boot without an initramfs.
 bootloader_install_static() {
-  local dir=/run/grub deb modules bin serial=
+  local d dir=/run/grub deb modules bin serial=
+  # linux-base made the links while the kernel was installed. From here on they are the hook's.
+  echo "do_symlinks = no   # /etc/kernel/postinst.d/00-sal-ami-boot-links makes them" > "$MNT/etc/kernel-img.conf"
+  for d in postinst.d postrm.d; do
+    install -D -m 755 "$ROOT_DIR/lib/static-boot-links.sh" "$MNT/etc/kernel/$d/00-sal-ami-boot-links"
+  done
+  rm -f "$MNT"/boot/initrd.img{,.old}
+
   # The release's own GRUB, never the build host's. Downloaded with every dependency the image lacks and
   # unpacked in the chroot's /run (a tmpfs), not installed: nothing of it stays behind.
   mkdir -p "$MNT$dir/debs/partial" "$MNT$dir/root"

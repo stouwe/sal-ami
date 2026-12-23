@@ -83,19 +83,23 @@ if [[ $ARCH == arm64 ]]; then
 fi
 
 if [[ ${STATIC_BOOT:-0} == 1 ]]; then
-  for l in vmlinuz vmlinuz.old; do   # what the menu entries boot; kept current by linux-base
+  for l in vmlinuz vmlinuz.old; do   # what the menu entries boot
     check "boot-$l" ok "$([[ -f $(readlink -f "$MNT/boot/$l") ]] && grep -q "linux /boot/$l " "$GRUB_CFG" && echo ok)"
   done
   none grub-packages "GRUB packages or leftovers" boot/grub etc/default/grub etc/grub.d usr/lib/grub usr/sbin/update-grub \
     var/lib/dpkg/info etc/kernel -path '*grub*'
   # Kernel packages recommend GRUB and initramfs-tools; an upgrade must not pull them in.
   check apt-no-recommends ok "$(grep -qrx 'APT::Install-Recommends "false";' "$MNT/etc/apt/apt.conf.d" && echo ok)"
-  none initrd "initrd" boot -name 'initrd*' ! -type l   # linux-base makes dangling /boot/initrd.img links
+  none initrd "initrd" boot -name 'initrd*'
+  # Kernels installed later: only the hook makes boot links, and only to kernels that boot here.
+  check boot-links-hook "no ok ok" "$(sed -n 's/^do_symlinks = \([a-z]*\).*/\1/p' "$MNT/etc/kernel-img.conf") $(for d in postinst.d postrm.d; do
+    f=$MNT/etc/kernel/$d/00-sal-ami-boot-links; [[ -x $f ]] && cmp -s "$ROOT_DIR/lib/static-boot-links.sh" "$f" && echo ok; done | xargs)"
   # What the kernel needs to reach the root filesystem before it can load a module from it. If a new
-  # kernel turns one of these into a module, the image doesn't boot: fail here, not on EC2.
+  # kernel turns one of these into a module, the image doesn't boot: fail here, not on EC2. The list is the hook's.
+  needed=$(sed -n 's/^NEEDED="\(.*\)"$/\1/p' "$ROOT_DIR/lib/static-boot-links.sh"); [[ -n $needed ]] || exit 1
   for config in "$MNT"/boot/config-*; do
     missing=
-    for o in PCI ACPI BLK_DEV_NVME VIRTIO_PCI VIRTIO_BLK EFI_PARTITION EXT4_FS DEVTMPFS DEVTMPFS_MOUNT; do
+    for o in $needed; do
       grep -qx "CONFIG_$o=y" "$config" 2>/dev/null || missing+=" $o"
     done
     [[ -z "$missing" ]] && ok kernel-builtin "${config##*/} has the root disk and filesystem drivers" \
