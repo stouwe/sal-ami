@@ -264,7 +264,7 @@ launch() {
   [[ $market == spot ]] && args+=(--instance-market-options \
     '{"MarketType":"spot","SpotOptions":{"SpotInstanceType":"one-time","InstanceInterruptionBehavior":"terminate"}}')
   # Only from INSTANCE_TYPES. Never throttled; the surplus credits of one test cost about a cent at most.
-  [[ $type == t* ]] && args+=(--credit-specification CpuCredits=unlimited)
+  [[ $type =~ ^t[0-9] ]] && args+=(--credit-specification CpuCredits=unlimited)
   aws ec2 run-instances --output text --query 'Instances[0].InstanceId' \
     --image-id "$AMI" --instance-type "$type" --count 1 \
     --network-interfaces "$nic" --block-device-mappings "$bdm" \
@@ -298,13 +298,14 @@ echo "Instance: $IID ($TYPE, $MARKET, ${SUBNET_AZ[$SUBNET]})"
 BOOTS='{}'   # boot times for the metrics history: {first: {ssh_s, kernel_s, userspace_s}, second: {...}}
 # add_boot <first|second> <seconds until SSH>, after its guest_checks. Never fails the test: missing times are null.
 add_boot() {
-  BOOTS=$(jq -c --arg boot "$1" --argjson ssh "$2" --rawfile log "$WORK/guest-$1.log" '
+  local new
+  new=$(jq -c --arg boot "$1" --argjson ssh "$2" --rawfile log "$WORK/guest-$1.log" '
     def usec(name): [$log | scan("(?m)^METRIC \(name)=([0-9]+)$")[0] | tonumber][0] // null;
     usec("UserspaceTimestampMonotonic") as $u | usec("FinishTimestampMonotonic") as $f
     | .[$boot] = {ssh_s: $ssh,
         kernel_s: (if $u then $u / 1000 | round / 1000 else null end),
-        userspace_s: (if $u and $f then ($f - $u) / 1000 | round / 1000 else null end)}' <<<"$BOOTS") ||
-    { echo "could not record the $1 boot's times" >&2; BOOTS='{}'; }
+        userspace_s: (if $u and $f then ($f - $u) / 1000 | round / 1000 else null end)}' <<<"$BOOTS") && BOOTS=$new ||
+    echo "could not record the $1 boot's times" >&2
 }
 
 write_result() {  # write_result <passed|failed|error> <detail>
@@ -417,7 +418,7 @@ GUEST_ENV=$(printf '%s=%q ' SAL_USER "$TEST_USER" SAL_KERNEL "$TEST_KERNEL" \
 guest_checks() {  # guest_checks <first|second>
   local rc=0
   gssh 900 "$GUEST_ENV" bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$((VOLUME_SIZE * 1024 * 9 / 10))" "$AWS_REGION" \
-    < "$ROOT_DIR/tests/guest-checks.sh" | tee "$WORK/guest-$1.log" || rc=$?
+    < "$ROOT_DIR/tests/guest-checks.sh" | tee "$WORK/guest-$1.log" || rc=${PIPESTATUS[0]}   # ssh's status: a tee that can't write is not a failed check
   [[ $rc -eq 0 ]] && return
   # Interrupted: not the image's fault. If that can't be ruled out, don't delete the image.
   check_alive || error "guest checks did not pass on $1 boot (rc=$rc), and the state of $IID is unknown"

@@ -72,12 +72,16 @@ cp -r "$ROOT/metrics" "$ROOT/site" "$TMP/repo/"
 git init -q -b main "$TMP/repo"
 git init -q --bare "$TMP/remote.git"
 git -C "$TMP/repo" remote add origin "$TMP/remote.git"
+git -C "$TMP/repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+git -C "$TMP/repo" push -q origin main
+GITHUB_SHA=$(git -C "$TMP/repo" rev-parse HEAD)   # this run is of main's newest commit
+rm -r "$TMP/a"; artifacts "$TMP/a" amd64 ami-0123456789abcdef0
 update() { RETRY_DELAY=0 "$TMP/repo/metrics/update.sh" "$1" >"$TMP/log" 2>&1 || { echo "update.sh failed:"; cat "$TMP/log"; return 1; }; }
 data() { git -C "$TMP/remote.git" show gh-pages:data/metrics.jsonl | jq -r .image_id | xargs; }
 commits() { git -C "$TMP/remote.git" rev-list --count gh-pages; }
 
 update "$TMP/a"
-check "update: no gh-pages branch, nothing done" "1 0" \
+check "update: no gh-pages branch, nothing done" "1 1" \
   "$(grep -c 'Metrics not recorded' "$TMP/log") $(git -C "$TMP/remote.git" for-each-ref | wc -l)"
 
 git init -q -b gh-pages "$TMP/other"
@@ -125,6 +129,15 @@ check "update: newest complete benchmark with official images, reduced" \
 echo '{"broken' >"$TMP/repo/bench/results/20260105.json"
 n=$(commits); update "$TMP/a"
 check "update: broken benchmark file, the old chart stays" "$n 1" "$(commits) $(grep -c 'Benchmark chart not updated' "$TMP/log")"
+
+# An older run (main has moved on) records its image but leaves the page alone.
+echo changed >>"$TMP/repo/site/index.html"
+old=0123456789abcdef0123456789abcdef01234567
+GITHUB_SHA=$old artifacts "$TMP/c" amd64 ami-0ccccccccccccccc3
+page=$(git -C "$TMP/remote.git" rev-parse gh-pages:index.html)
+GITHUB_SHA=$old update "$TMP/c"
+check "update: an older run adds its record but not its page" "ami-0ccccccccccccccc3 $page" \
+  "$(data | xargs -n1 | tail -1) $(git -C "$TMP/remote.git" rev-parse gh-pages:index.html)"
 
 # --- ec2-smoke.sh's boot times ---
 

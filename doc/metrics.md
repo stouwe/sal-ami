@@ -45,7 +45,7 @@ newest session that includes official images and has at least 3 launches per ima
 
 ## The page
 
-`site/index.html` on `main` is the source: one file, no build step, no dependencies. Every run of the job publishes
+`site/index.html` on `main` is the source: one file, no build step, no dependencies. Every run of the job for `main`'s newest commit publishes
 the current one. To try it, put data next to it and serve the directory:
 
     git fetch origin gh-pages

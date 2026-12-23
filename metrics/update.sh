@@ -7,6 +7,8 @@
 # Does nothing if the branch doesn't exist: creating it is how a repository opts in. Only ever adds a commit
 # on top of the branch (no force push). If another run pushed in the meantime, starts over from the new tip.
 # An image already recorded (same AMI id) is not recorded again, so re-running the job is safe.
+# The page and the benchmark are only published by a run of main's newest commit ($MAIN_BRANCH, default main), so
+# an older run that finishes late or is re-run adds its measurements without putting an old page back.
 set -euo pipefail
 DIR=$(realpath "${1:?usage: $0 <artifacts dir>}")
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -20,6 +22,9 @@ if [[ $rc == 2 ]]; then
   exit 0
 fi
 [[ $rc == 0 ]] || { echo "cannot reach $REMOTE" >&2; exit 1; }
+
+newest=0
+[[ "$(git ls-remote "$REMOTE" "refs/heads/${MAIN_BRANCH:-main}" | cut -f1)" == "$GITHUB_SHA" ]] && newest=1
 
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 metrics/record.sh "$DIR" >"$TMP/new.jsonl"
@@ -57,8 +62,10 @@ for attempt in 1 2 3 4 5; do
     jq -c --slurpfile old data/metrics.jsonl \
       'select(.image_id as $id | any($old[]; .image_id == $id) | not)' "$TMP/new.jsonl" >"$TMP/add.jsonl"
     cat "$TMP/add.jsonl" >>data/metrics.jsonl
-    cp "$ROOT/site/index.html" index.html
-    if [[ -f "$TMP/bench.json" ]]; then cp "$TMP/bench.json" data/bench.json; fi
+    if [[ $newest == 1 ]]; then
+      cp "$ROOT/site/index.html" index.html
+      if [[ -f "$TMP/bench.json" ]]; then cp "$TMP/bench.json" data/bench.json; fi
+    fi
     git add --all .
   )
   tree=$(git write-tree)
