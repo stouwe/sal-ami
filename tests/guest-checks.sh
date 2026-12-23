@@ -84,7 +84,14 @@ if [[ $SAL_INIT == cloud-init ]]; then
 fi
 check default-route present "$(ip -4 route show default | grep -q . && echo present)"
 check resolv-conf /run/systemd/resolve/stub-resolv.conf "$(readlink -f /etc/resolv.conf)"
-check dns ok "$(getent ahosts "$SAL_APT_HOST" >/dev/null && echo ok)"
+# DNS and the package mirror are outside the image, and one that fails its checks on EC2 is deleted. So those
+# two get three tries, 10 and 20 s apart: a hiccup passes, a broken configuration fails all of them.
+for wait in 10 20 0; do
+  dns=$(getent ahosts "$SAL_APT_HOST" >/dev/null && echo ok)
+  [[ $dns != ok && $wait != 0 ]] || break
+  echo "INFO dns: no answer for $SAL_APT_HOST, trying again in $wait s"; sleep "$wait"
+done
+check dns ok "$dns"
 
 # Unprivileged ping: needs the file capability on ping (kept by the build) or net.ipv4.ping_group_range.
 if [[ -z $SAL_NO_PING ]]; then check ping ok "$(ping -c1 -W5 127.0.0.1 >/dev/null 2>&1 && echo ok)"; fi
@@ -145,9 +152,13 @@ check ext4-error-count 0 "$(cat "/sys/fs/ext4/$(basename "$(readlink -f "$(findm
 
 if [[ $BOOT == first ]]; then
   # A normal server can update its package index (sources, keyring, DNS, HTTP all work).
-  out=$(sudo -n apt-get update -q 2>&1); rc=$?
-  if [[ $rc -eq 0 ]] && ! grep -qE '^(W|E|Err):' <<<"$out"; then ok apt-update ok
-  else bad apt-update "rc=$rc"; grep -E '^(W|E|Err):' <<<"$out" | sed 's/^/  /'; fi
+  for wait in 10 20 0; do
+    out=$(sudo -n apt-get update -q 2>&1); rc=$?
+    if [[ $rc -eq 0 ]] && ! grep -qE '^(W|E|Err):' <<<"$out"; then ok apt-update ok; break; fi
+    if [[ $wait == 0 ]]; then bad apt-update "rc=$rc"; else echo "INFO apt-update: rc=$rc, trying again in $wait s"; fi
+    grep -E '^(W|E|Err):' <<<"$out" | sed 's/^/  /'
+    sleep "$wait"
+  done
 fi
 
 echo "INFO boot-id: $(cat /proc/sys/kernel/random/boot_id)"
