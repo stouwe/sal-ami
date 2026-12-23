@@ -13,7 +13,7 @@ none() {
 # content_checks <kernel version> <repo: has tests/module-deps.sh and distros/> <distro> <modules its kernel is built without>
 content_checks() {
   local kver=$1 repo=$2 distro=$3 no_modules=$4 moddir=$MNT/usr/lib/modules/$1
-  local missing dangling allow allow_file m f s p t n link out
+  local missing present dangling allow allow_file excepted m f s p t n link out
   # Required: boot-critical drivers, a sample of what servers use, and what NVIDIA's driver links against. Each
   # must be built in or in depmod's index; modules-files checks that what the index names is really there.
   missing=
@@ -64,9 +64,10 @@ content_checks() {
   [[ -z "$dangling" ]] && ok symlinks "none dangling in usr/share/{doc,man,locale} and usr/lib/modules" || bad symlinks "dangling:$dangling"
   # No kept module may need an excluded one. A distro without an exceptions file has no exceptions.
   allow=distros/$distro/kernel-modules-dangling
-  allow_file=$repo/$allow; [[ -f "$allow_file" ]] || allow_file=/dev/null
+  allow_file=$repo/$allow; excepted=", or listed in $allow"
+  [[ -f "$allow_file" ]] || { allow_file=/dev/null; excepted=; }
   if out=$(bash "$repo/tests/module-deps.sh" "$moddir" "$allow_file" 2>&1); then
-    ok module-deps "all dependencies present, or listed in $allow"
+    ok module-deps "all dependencies present$excepted"
   else
     bad module-deps "$(wc -l <<<"$out") kept module(s) need one that isn't installed:"
     # shellcheck disable=SC2001  # indents every line
@@ -74,11 +75,16 @@ content_checks() {
     echo "  If a server may load it, re-include what it needs in distros/$distro/dpkg-kernel-modules.conf;"
     echo "  if it drives hardware EC2 doesn't have, add a line to $allow."
   fi
-  # initramfs_config's hook (lib/bootloader.sh) ran. Its disk drivers are built in, so a boot test can't tell.
+  # initramfs_config's hook (lib/bootloader.sh) ran: every module it lists is in the initrd, or built in. A boot
+  # test covers only the disk it boots from.
   lsinitramfs "$MNT/boot/initrd.img-$kver" > "$TMP/initrd" || true   # unreadable: fails below
   missing=
-  for m in ena xfs btrfs; do grep -qE "/$m\.ko(\.|$)" "$TMP/initrd" || missing+=" $m"; done
-  [[ -z "$missing" ]] && ok initrd-modules "ena xfs btrfs" || bad initrd-modules "not in the initrd:$missing"
+  present=
+  for m in nvme virtio_pci virtio_blk virtio_scsi ena ext4 xfs btrfs; do
+    if grep -q "/$m\.ko$" "$moddir/modules.builtin"; then continue; fi
+    if grep -qE "/$m\.ko(\.|$)" "$TMP/initrd"; then present+=" $m"; else missing+=" $m"; fi
+  done
+  [[ -z "$missing" ]] && ok initrd-modules "$(xargs <<<"$present") (others built in)" || bad initrd-modules "not in the initrd:$missing"
   # MODULES=list took effect: about 10 modules, against 300 or more with initramfs-tools' default (most).
   n=$(grep -cE '\.ko(\.|$)' "$TMP/initrd" || true)
   [[ $n -le 50 ]] && ok initrd-reduced "$n modules <= 50" || bad initrd-reduced "$n modules > 50 (MODULES=list not in effect?)"

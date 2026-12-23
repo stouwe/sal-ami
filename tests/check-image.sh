@@ -53,6 +53,15 @@ check grub-no-devpath ok "$(grep -q 'root=/dev/' "$MNT/boot/grub/grub.cfg" && ec
 check grub-no-other-uuid ok "$(grep -o 'root=UUID=[^ ]*' "$MNT/boot/grub/grub.cfg" | grep -v "$ROOT_UUID" | head -1 || echo ok)"
 check efi-removable present "$([[ -f "$MNT/boot/efi/EFI/BOOT/$EFI_BIN" ]] && echo present)"
 check efi-grub-search ok "$(grep -q "search .*--fs-uuid --set=root $EFI_UUID" "$MNT/boot/efi/EFI/BOOT/grub.cfg" 2>/dev/null && echo ok)"
+# What the GRUB package does by itself when it is upgraded on an instance (see lib/bootloader.sh). Debian installs
+# the fallback loader if force_efi_extra_removable is true, Ubuntu unless no_efi_extra_removable is.
+debconf() { awk -v n="$1" '$1 == "Name:" {k = ($2 == n)} k && $1 == "Value:" {print $2}' "$MNT/var/cache/debconf/config.dat"; }
+check grub-upgrade-nvram false "$(debconf grub2/update_nvram)"
+if grep -q '^Name: grub2/no_efi_extra_removable$' "$MNT/var/cache/debconf/config.dat"; then
+  check grub-upgrade-fallback updated "$([[ "$(debconf grub2/no_efi_extra_removable)" == true ]] && echo skipped || echo updated)"
+else
+  check grub-upgrade-fallback updated "$([[ "$(debconf grub2/force_efi_extra_removable)" == true ]] && echo updated || echo skipped)"
+fi
 check console-ttyS0 ok "$(grep -q 'console=ttyS0,115200n8' "$MNT/boot/grub/grub.cfg" && echo ok)"
 # GRUB's serial terminal (com0) exists only on x86; arm64 GRUB errors on it at boot.
 if [[ $ARCH == arm64 ]]; then
@@ -79,6 +88,7 @@ none apt-lists "apt lists" var/lib/apt/lists -type f ! -name lock
 none policy-rc "policy-rc.d" usr/sbin -name policy-rc.d
 none tmpfiles-mask "build-time tmpfiles.d mask" etc/tmpfiles.d -name static-nodes-permissions.conf
 none resolv-conf-backup "resolv.conf of the build host" etc -maxdepth 1 -name '.resolv.conf*'
+none config-leftovers "ucf or dpkg copies of config files" etc \( -name '*.ucf-*' -o -name '*.dpkg-*' \)
 # Nothing from the build host: /etc/hostname is neutral and neither file names this machine.
 check hostname-file localhost "$(cat "$MNT/etc/hostname" 2>/dev/null)"
 bh=$(hostname -s 2>/dev/null || true)
