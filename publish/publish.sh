@@ -121,25 +121,27 @@ upload() {
   aws ec2 wait snapshot-completed --snapshot-ids "$SNAP"
 }
 
-# Two thirds of the image is zeros, so leave all-zero 512 KiB blocks out of the snapshot, if EBS
-# didn't encrypt it. On an unencrypted volume, blocks that were never written read as zeros. On an
-# encrypted one they read as random data (the zeros on disk, decrypted):
+# Two thirds of the image is zeros, so leave all-zero 512 KiB blocks out of the snapshot. Omitted
+# blocks read as zeros on an unencrypted volume, but as random data on an encrypted one (the zeros
+# on disk, decrypted), including a volume encrypted only when an unencrypted snapshot is launched or
+# copied:
 #   https://docs.aws.amazon.com/ebs/latest/userguide/data-protection.html (new volumes are "zeroed
 #     or contain cryptographically pseudorandom data"; it doesn't say which applies when)
 #   https://github.com/awslabs/coldsnap/issues/395, https://github.com/awslabs/coldsnap/pull/472
 #     (maintainers; the latter tested it against EBS)
-# The publish role can't ask whether the account encrypts by default, so look at the result.
-# A volume can also be encrypted when an unencrypted snapshot is launched or copied, which this
-# script can't see. For that case the image must not rely on any omitted block being zero: the
-# root filesystem leaves unused inode tables to be zeroed on first boot (lib/disk.sh), and the
-# other omitted blocks are free space.
+# So this needs proof that nothing in use is in an omitted block: tests/check-image.sh records the
+# image's sha256 in the manifest (tests/check-sparse.py). And if EBS encrypted the snapshot, which
+# the publish role can't ask about beforehand, don't rely on it: upload every block.
 if [[ "${FULL_UPLOAD:-}" == 1 ]]; then
+  upload
+elif [[ $(jq -r '.sparse_proof // empty' "$MANIFEST") != "$SHA" ]]; then
+  echo "tests/check-image.sh has not shown this image safe to upload without its zero blocks; uploading all of it"
   upload
 else
   upload --omit-zero-blocks
   encrypted=$(aws ec2 describe-snapshots --snapshot-ids "$SNAP" --query 'Snapshots[0].Encrypted' --output text)
   if [[ "$encrypted" != False ]]; then
-    echo "$SNAP is encrypted, so its omitted blocks would not read as zeros; replacing it with a full upload"
+    echo "$SNAP is encrypted; replacing it with a full upload"
     aws ec2 delete-snapshot --snapshot-id "$SNAP"
     SNAP=""   # an interrupted second upload is found by its Name tag
     upload

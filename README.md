@@ -107,9 +107,13 @@ must carry [publish/iam/oidc-context-provider.json](publish/iam/oidc-context-pro
 `aws iam update-open-id-connect-provider --open-id-connect-provider-arn <arn> --context-provider file://publish/iam/oidc-context-provider.json`
 (AWS CLI 2.43 or later). Promotion requires a `main` run and a separate role (see below; principle 4 in doc/project_principles.md). If the account has EBS encryption by default
 on, snapshots and AMIs come out encrypted (with a customer-managed key, the role also needs KMS
-permissions on it), and AMIs encrypted with the AWS-managed key can't be shared or made public. Omitted
-blocks would not read as zeros there, so the script deletes the encrypted sparse snapshot and uploads every
-block (`FULL_UPLOAD=1` does that from the start). `ami.json` records the snapshot's stored size.
+permissions on it), and AMIs encrypted with the AWS-managed key can't be shared or made public; the script
+then deletes the encrypted sparse snapshot and uploads every block.
+
+Omitted blocks read as random data on any encrypted volume, including one launched from an unencrypted AMI.
+So `tests/check-image.sh` proves per image that nothing in use is in an all-zero block
+([tests/check-sparse.py](tests/check-sparse.py)); without that proof in `manifest.json`, or with
+`FULL_UPLOAD=1`, every block is uploaded. `ami.json` records the snapshot's stored size.
 
 Locally, with AWS credentials and `coldsnap` on the PATH, after `build.sh`:
 

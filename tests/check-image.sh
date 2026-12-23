@@ -67,6 +67,13 @@ check ntp-server FallbackNTP=169.254.169.123 \
 groups=$(dumpe2fs "${LOOP}p2" 2>/dev/null)
 check itable-not-zeroed 0 "$(grep -c '^Group .*ITABLE_ZEROED' <<<"$groups" || true)"
 
+# Nothing in use lies in a block the upload omits. Records the proof publish.sh requires.
+if proof=$(python3 -I "$ROOT_DIR/tests/check-sparse.py" "$IMG" "${LOOP}p2" "${IMG%/*}/manifest.json" 2>&1); then
+  ok sparse-upload "$proof"
+else
+  bad sparse-upload "blocks the upload would omit are in use"; echo "$proof"
+fi
+
 # --- security defaults and build leftovers ----------------------------------
 none ssh-host-keys "SSH host keys" etc/ssh -name 'ssh_host_*'
 check machine-id empty "$([[ -s "$MNT/etc/machine-id" ]] && echo set || echo empty)"
