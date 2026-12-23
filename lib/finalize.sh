@@ -18,6 +18,7 @@ finalize_cleanup() {
          "$MNT/etc/tmpfiles.d/static-nodes-permissions.conf" \
          "$MNT/etc/.resolv.conf.systemd-resolved.bak"   # the build host's resolv.conf
   find "$MNT/var/log" -type f -delete
+  rm -f "$MNT"/var/cache/debconf/*-old "$MNT"/var/lib/dpkg/*-old   # backups from the last package run
   : > "$MNT/etc/machine-id"          # regenerated on first boot
   rm -f "$MNT/var/lib/dbus/machine-id"
 

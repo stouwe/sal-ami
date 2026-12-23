@@ -79,6 +79,11 @@ done
 check ntp-synchronized yes "$(timedatectl show -p NTPSynchronized --value)"
 check ntp-server "$WANT_NTP" "$(timedatectl show-timesync -p ServerName --value 2>&1)"
 
+# Kernel modules load with all their dependencies (the image leaves out drivers for hardware EC2 doesn't
+# have, see doc/size.md). -a tries all of them; built-in ones succeed too.
+check modules ok "$(sudo -n modprobe -a ena nvme virtio_blk efa xfs btrfs overlay nf_tables ip_vs wireguard \
+  vxlan bridge bonding nfs nfsd cifs dm_crypt raid1 iscsi_tcp zram openvswitch sctp tls kvm vhost_net 2>&1 && echo ok)"
+
 if [[ $BOOT == first ]]; then
   # A normal server can update its package index (sources, keyring, DNS, HTTP all work).
   out=$(sudo -n apt-get update -q 2>&1); rc=$?
@@ -88,6 +93,7 @@ fi
 
 echo "INFO boot-id: $(cat /proc/sys/kernel/random/boot_id)"
 echo "INFO kernel: $(uname -r)"
+echo "INFO boot time: $(systemd-analyze 2>&1 | head -1)"
 echo "INFO root: $src $((size / 1048576)) MiB, $(df -m --output=avail / | tail -1 | tr -d ' ') MiB free"
 echo "INFO journal errors this boot: $(sudo -n journalctl -b -p err --no-pager -q | wc -l)"
 sudo -n journalctl -b -p err --no-pager -q | sed 's/^/  /' | head -20
