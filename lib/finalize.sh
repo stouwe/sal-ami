@@ -63,5 +63,6 @@ with open(f"{out}/manifest.json", "w") as f:
     }, f, indent=2)
     f.write("\n")
 EOPY
-  chown -R "${SUDO_UID:-0}:${SUDO_GID:-0}" "$OUT"
+  # Only what this build wrote: OUT_DIR may be a directory with other files in it.
+  chown "${SUDO_UID:-0}:${SUDO_GID:-0}" "$OUT" "$OUT"/{mnt,image.raw,manifest.json,packages.tsv}
 }

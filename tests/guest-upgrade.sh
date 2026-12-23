@@ -35,7 +35,8 @@ apt() {
   apt-get "$@" </dev/null 2>&1 | tee "$TMP/apt.log" | tr '\r' '\n' | grep -vE '^(\(Reading database.*)?$' | sed 's/^/  /'; rc=${PIPESTATUS[0]}
   if grep -qE '^[EW]: (Failed to fetch|Unable to fetch some|Some index files failed)' "$TMP/apt.log" \
     && ! grep -q 'No space left' "$TMP/apt.log"; then
-    echo "COULD NOT RUN: apt-get $name could not download everything"; exit 2
+    echo "COULD NOT RUN: apt-get $name could not download everything"
+    exit $(( FAILS > 0 ? 1 : 2 ))   # a check that failed before this still counts
   fi
   # Hook failures (initramfs, depmod, grub) don't always reach apt's exit status.
   problems=$(grep -E '^E: |^dpkg: error|No space left|FATAL|update-initramfs: failed|grub-install: error|/usr/sbin/grub-(mkconfig|probe): error' "$TMP/apt.log")

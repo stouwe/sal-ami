@@ -267,7 +267,7 @@ lowest point" from a run that tested three kernels. Take the highest you have se
 difference between runs. arm64 numbers come from the log of its CI job.
 
 Exit status 0 is passed and 1 failed. 2 means the test **could not run**, which says nothing about the image: a mirror
-or snapshot service that couldn't be reached, or no space left on the host.
+or snapshot service that couldn't be reached during the build or the upgrade steps, or no space left on the host.
 
 ## Limits
 

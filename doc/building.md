@@ -62,8 +62,8 @@ The guest then reboots, must come back with the same SSH host keys and pass the 
 powers off. Finally the test fails if any IMDS request was made without a token (IMDSv1) or if there
 was no kernel output on `ttyS0`.
 
-Exit status 1 means the image failed. 2 means the test could not run: a mirror it needs was unreachable, or the
-host's disk is full.
+Exit status 1 means the image failed. 2 means the test could not run: the host's disk is full, or, with `UPGRADE=1`, a mirror the upgrade needs was
+unreachable. (In the normal boot test an unreachable mirror fails the `apt-get update` check, after three tries.)
 
 ## Upgrade test
 
