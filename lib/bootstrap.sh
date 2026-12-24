@@ -133,15 +133,11 @@ EOT
   # private subnets without internet access (the distros' default servers need outbound UDP 123).
   # FallbackNTP, not NTP: any server configured elsewhere (an NTP= drop-in such as cloud-init's ntp
   # module writes, or DHCP via networkd) replaces it instead of being listed after it.
-  # The second address is the same service over IPv6 (Nitro only), for when IPv4 doesn't work. EC2 serves the first one
-  # in IPv6-only subnets too. timesyncd uses one server at a time, in this order, and stays with the one that answers.
-  # Measured with the timesyncd of noble, resolute and trixie in network namespaces: without an IPv4 address it goes to
-  # the second at once; if the first is silent, after 10 s. With both it uses the first, unless IPv6 is up before IPv4
-  # at boot (seen on EC2 with cloud-init): then the second, or if that is silent, the first after 10 s.
+  # EC2 serves this address in IPv6-only subnets too (measured, doc/ipv6-only.md).
   mkdir -p "$MNT/etc/systemd/timesyncd.conf.d"
   cat > "$MNT/etc/systemd/timesyncd.conf.d/60-sal-ami.conf" <<EOT
 [Time]
-FallbackNTP=169.254.169.123 fd00:ec2::123
+FallbackNTP=169.254.169.123
 EOT
   bootstrap_upgrade_space
 }

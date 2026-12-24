@@ -21,11 +21,7 @@ umask 022
 # Overridable for tests/sal-init-test.sh.
 ROOT=${SAL_INIT_ROOT:-}
 LOGIN_USER=${SAL_INIT_USER:-ubuntu}
-# The metadata service's IPv4 address, and its IPv6 address for when that one doesn't answer (see request()).
-# With only the first one overridden there is no second one.
 IMDS_HOST=${SAL_INIT_IMDS_HOST:-169.254.169.254}
-IMDS_HOST6=${SAL_INIT_IMDS_HOST6:-}
-[[ -n $IMDS_HOST6 || -n ${SAL_INIT_IMDS_HOST:-} ]] || IMDS_HOST6=fd00:ec2::254
 IMDS_PORT=${SAL_INIT_IMDS_PORT:-80}
 # Seconds one boot waits for the metadata service to answer at all. A new instance is useless without its keys,
 # so it waits long. For one that is set up the answer normally comes within a second or two of networkd
@@ -39,7 +35,7 @@ MAX_BODY=65536                            # bytes. EC2's limit for user-data, by
 STATE=$ROOT/var/lib/sal-init              # survives reboots; root only, user-data may hold secrets
 RUN=$ROOT/run/sal-init                    # this boot; world-readable. `identified` is there once this is known to be
                                           # the instance in $STATE/instance, so that what $STATE has is its own
-TOKEN=${SAL_INIT_TOKEN:-}                 # set only for the `http` child. It is from $IMDS_HOST, and sent nowhere else
+TOKEN=${SAL_INIT_TOKEN:-}                 # set only for the `http` child
 DEADLINE=0
 
 # systemd reads the <n> prefix as the log level.
@@ -48,10 +44,7 @@ warn() { echo "<4>sal-init: $*"; }
 
 # --- Metadata service (IMDSv2 only: no request is ever sent without a token) ---------------------
 
-# url_host <address>: as in a URL and the Host header, where an IPv6 address has brackets
-url_host() { if [[ $1 == *:* ]]; then echo "[$1]"; else echo "$1"; fi; }
-
-# http <method> <path> <body-file>: one request to $IMDS_HOST. Prints the status code; fails on anything that is
+# http <method> <path> <body-file>: one request. Prints the status code; fails on anything that is
 # not a complete response. Runs as a child process, because `timeout` is the only way to bound
 # connect() on bash's /dev/tcp.
 http() {
@@ -63,7 +56,7 @@ http() {
   fi
   exec 3<>"/dev/tcp/$IMDS_HOST/$IMDS_PORT" || return 1
   printf '%s /latest/%s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n%s\r\n\r\n' \
-    "$method" "$path" "$(url_host "$IMDS_HOST")" "$header" >&3 || return 1
+    "$method" "$path" "$IMDS_HOST" "$header" >&3 || return 1
 
   IFS=' ' read -r line status _ <&3 || return 1
   status=${status%$'\r'}
@@ -93,34 +86,13 @@ http() {
 # Monotonic seconds: $SECONDS follows the wall clock, which time sync may step during boot.
 now() { local up; read -r up _ < /proc/uptime; echo "${up%%.*}"; }
 
-# try_http <address> <seconds> <method> <path> <body-file>: `http` to this address, within this time. Prints the
-# status code (or `unframed`), or why there is none.
-try_http() {
-  local host=$1 seconds=$2 status; shift 2
-  status=$(SAL_INIT_TOKEN=$TOKEN SAL_INIT_IMDS_HOST=$host timeout -k 1 "$seconds" \
-    "$BASH" "${BASH_SOURCE[0]}" http "$@" 2>/dev/null)
-  case $? in
-    0) echo "$status" ;;
-    124|137) echo 'timed out' ;;
-    *) echo 'no connection or a broken answer' ;;
-  esac
-}
-
 # request <method> <path> <body-file>: `http` with retries, until DEADLINE.
 # Returns 0 for 200, 1 if there was no usable answer in time, 2 for 404 (absent), 3 for an answer that won't change.
-#
-# The first request of a boot, for the token, also finds out which address to use. IPv4 goes first and keeps its
-# pace: IPv6 is only tried in the pauses between the IPv4 tries. Its turn comes when IPv4 has failed for 1.5 s (before
-# that the network is normally still coming up), or when an IPv4 try timed out.
-# The first address that answers is the only one from then on: IPv4 with any status, IPv6 only with a token.
-# Another IPv6 answer, such as 403, is not final: IPv4 may still come up. (An IPv6 endpoint that is off, EC2's default,
-# doesn't answer at all.) EC2 has a link-local IPv4 address also for instances in IPv6-only subnets, so there too IPv4
-# normally answers: doc/ipv6-only.md.
 request() {
-  local delays=(0.1 0.2 0.4 0.8 1.6) try=0 left status status6='not tried' pause window tried
+  local delays=(0.1 0.2 0.4 0.8 1.6) try=0 left status
   while left=$((DEADLINE - $(now))); (( left > 0 )); do
-    status=$(try_http "$IMDS_HOST" $((left < REQUEST_TIMEOUT ? left : REQUEST_TIMEOUT)) "$@")
-    case $status in [0-9]*|unframed) IMDS_HOST6='' ;; esac
+    status=$(SAL_INIT_TOKEN=$TOKEN timeout -k 1 $((left < REQUEST_TIMEOUT ? left : REQUEST_TIMEOUT)) \
+      "$BASH" "${BASH_SOURCE[0]}" http "$@" 2>/dev/null) || status=none
     case $status in
       200) return 0 ;;
       404) return 2 ;;
@@ -128,28 +100,9 @@ request() {
       unframed) warn "metadata service sent $2 without a usable length (none, several, or over $MAX_BODY): not used"; return 3 ;;
     esac
     # No connection (the network is still coming up), throttling or a server error.
-    pause=${delays[try]:-2}; window=''
-    if [[ -n $IMDS_HOST6 ]]; then
-      if [[ $status == 'timed out' ]]; then window=2; elif (( try >= 4 )); then window=$pause; fi
-    fi
-    left=$((DEADLINE - $(now)))
-    if [[ -n $window ]] && (( left > 0 )); then
-      (( left > 1 )) || window=1
-      status6=$(try_http "$IMDS_HOST6" "$window" "$@")
-      if [[ $status6 == 200 ]]; then
-        log "the metadata service answers on $(url_host "$IMDS_HOST6"), not on $IMDS_HOST ($status)"
-        IMDS_HOST=$IMDS_HOST6; IMDS_HOST6=''
-        return 0
-      fi
-      [[ $status6 != 'timed out' ]] || pause=0      # that was the pause
-    fi
-    sleep "$pause"; try=$((try + 1))
+    sleep "${delays[try]:-2}"; try=$((try + 1))
   done
-  tried="$(url_host "$IMDS_HOST"): ${status:-not tried}"
-  if [[ -n $IMDS_HOST6 ]]; then
-    tried+="; $(url_host "$IMDS_HOST6"): $status6. Over IPv6 it only answers if HttpProtocolIpv6 is enabled for the instance"
-  fi
-  warn "no usable answer from the metadata service for $2 in time ($tried)"
+  warn "no usable answer from the metadata service for $2 in time (last status: ${status:-none})"
   return 1
 }
 

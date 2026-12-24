@@ -2,12 +2,11 @@
 """Minimal EC2 IMDSv2 shim for testing cloud-init's Ec2 datasource and sal-init.
 
 Usage: imds.py <port-file> <user-data-file> <pubkey-file> <request-log> <arch> <mac> [<faults-file>]
-Binds 127.0.0.1 on a free port (written to <port-file>), or what IMDS_BIND and IMDS_PORT say. With "-" as <port-file> it serves
+Binds 127.0.0.1 on a free port (written to <port-file>). With "-" as <port-file> it serves
 one connection, on the socket that is its stdin (tests/boot.sh). Token-gated like
 IMDSv2 with http_tokens=required: any non-token request without a valid
 X-aws-ec2-metadata-token gets 401. Each request is logged as
 "<METHOD> <path> <status>" so the test can assert no client fell back to IMDSv1.
-On an IPv6 address, a request whose Host header has no brackets around the address gets 400.
 An empty user-data or pubkey file means the instance has none: 404, as on EC2.
 <mac> must match the guest NIC so cloud-init's network config applies to it.
 <faults-file> (JSON, read on every request) replaces answers: {"<path after /latest>": {"status": 200,
@@ -15,15 +14,14 @@ An empty user-data or pubkey file means the instance has none: 404, as on EC2.
 short: the connection closes halfway through the body; cut: before the end of the headers; lengths: these
 Content-Length headers (with chunked: as well).
 """
-import json, os, re, socket, sys
+import json, os, socket, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 port_file, ud_file, key_file, log_file, arch, mac = sys.argv[1:7]
 FAULTS = sys.argv[7] if len(sys.argv) > 7 else None
-BIND, PORT = os.environ.get("IMDS_BIND", "127.0.0.1"), int(os.environ.get("IMDS_PORT", "0"))
 USER_DATA = open(ud_file, "rb").read()
 PUBKEY = open(key_file).read().strip()
-TOKEN = os.environ.get("IMDS_TOKEN", "AQAEAFAKE-TOKEN-FOR-TESTS==")
+TOKEN = "AQAEAFAKE-TOKEN-FOR-TESTS=="
 IID, AZ, REGION = "i-0123456789abcdef0", "us-east-1a", "us-east-1"
 ITYPE = {"amd64": "t3.micro", "arm64": "t4g.micro"}[arch]
 IP, CIDR = "10.0.0.1", "10.0.0.0/24"
@@ -122,14 +120,7 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(body)
         self.close_connection = True
         return True
-    def bad_host(self):
-        if ":" in BIND and not re.fullmatch(r"\[[0-9a-f:]+\](:\d+)?", self.headers.get("Host", "")):
-            self.send(400)
-            return True
-        return False
     def do_PUT(self):
-        if self.bad_host():
-            return
         if self.fault():
             return
         if self.path == "/latest/api/token":
@@ -141,8 +132,6 @@ class H(BaseHTTPRequestHandler):
         else:
             self.send(404)
     def do_GET(self):
-        if self.bad_host():
-            return
         if self.headers.get("X-aws-ec2-metadata-token") != TOKEN:
             return self.send(401)
         if self.fault():
@@ -172,8 +161,6 @@ class H(BaseHTTPRequestHandler):
 if port_file == "-":
     H(socket.socket(fileno=0), ("guest", 0), None)
     sys.exit()
-class Server(ThreadingHTTPServer):
-    address_family = socket.AF_INET6 if ":" in BIND else socket.AF_INET
-srv = Server((BIND, PORT), H)
+srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
 open(port_file, "w").write(str(srv.server_address[1]))
 srv.serve_forever()

@@ -55,7 +55,7 @@ agent() {  # agent <command>: sets RC and SECS
   RC=0
   if [[ $1 == boot ]]; then rm -rf "$R/run"; fi      # a tmpfs
   PATH=$WORK/bin:$PATH SAL_INIT_ROOT=$R SAL_INIT_USER=tester SAL_INIT_IMDS_HOST=127.0.0.1 SAL_INIT_IMDS_PORT=$PORT \
-    SAL_INIT_IMDS_HOST6=${HOST6:-} SAL_INIT_IMDS_BUDGET=${BUDGET:-10} SAL_INIT_IMDS_BUDGET_KNOWN=${KNOWN:-2} "$AGENT" "$@" > "$LOG" 2>&1 || RC=$?
+    SAL_INIT_IMDS_BUDGET=${BUDGET:-10} SAL_INIT_IMDS_BUDGET_KNOWN=2 "$AGENT" "$@" > "$LOG" 2>&1 || RC=$?
   SECS=$((SECONDS - start))
 }
 dmi() { echo "$1" > "$R/sys/class/dmi/id/board_asset_tag"; }   # as on Nitro; without it: IMDS only
@@ -419,140 +419,6 @@ echo "--- host keys can't be made ---"
 partial no-keygen; no_keygen agent boot
 check "fails, not recorded, no user-data" "1 none no" "$RC $(pending) $([[ -e $R/var/lib/sal-init/instance ]] && echo yes || echo no)"
 agent boot; check "next boot: starts over" "0 pending" "$RC $(todo)$(pending)"
-
-echo "--- two addresses: IPv4 first, IPv6 if that doesn't answer (these run at the same time) ---"
-# pair <case> <IPv4> <IPv6>: a new instance with a key pair and a script, and 127.0.0.1 and ::1, on one port, as the
-# two addresses. Each is
-#   imds: the service, with a token of its own | late: that, after 3 s
-#   closed: refuses connections, which fails as fast as having no address or route | silent: accepts and never answers
-# $WORK/<case>/{4,6}.log have the requests (silent: the connections), and faults{4,6} replace answers.
-# shellcheck disable=SC2329  # invoked by run
-pair() {
-  new_case "$1"; dmi "$IID"; HOST6=::1
-  echo 'ssh-ed25519 AAAAkey pair' > "$WORK/$1/key.pub"; printf '#!/bin/sh\necho a script\n' > "$WORK/$1/user-data"
-  : > "$WORK/$1/4.log"; : > "$WORK/$1/6.log"
-  # Finds a port that is free on both, and holds it: also with SO_REUSEADDR only the service can share it.
-  python3 - "$WORK/$1" "$2" "$3" <<'PY' & PIDS+=($!)
-import socket, sys, threading, time
-case = sys.argv[1]
-def bound(family, address, port):
-    s = socket.socket(family)
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    s.bind((address, port))
-    return s
-def silent(s, log):
-    kept = []
-    while True:
-        kept.append(s.accept())
-        with open(log, "a") as f:
-            f.write("connection\n")
-while True:
-    four = bound(socket.AF_INET, "127.0.0.1", 0)
-    port = four.getsockname()[1]
-    try:
-        six = bound(socket.AF_INET6, "::1", port)
-        break
-    except OSError:
-        four.close()
-for s, kind, name in (four, sys.argv[2], "4"), (six, sys.argv[3], "6"):
-    if kind == "silent":
-        s.listen(50)
-        threading.Thread(target=silent, args=(s, f"{case}/{name}.log"), daemon=True).start()
-with open(case + "/port", "w") as f:
-    f.write(str(port))
-time.sleep(60)
-PY
-  PORT=$(port_of "$WORK/$1/port")
-  service "$1" 4 127.0.0.1 "$2"; service "$1" 6 ::1 "$3"
-}
-# shellcheck disable=SC2329  # invoked by run
-service() {  # service <case> <4|6> <address> <kind>
-  local wait=0
-  case $4 in imds) ;; late) wait=3 ;; *) return 0 ;; esac
-  (sleep "$wait"; IMDS_BIND=$3 IMDS_PORT=$PORT IMDS_TOKEN=token-of-$2 exec python3 "$ROOT_DIR/tests/imds.py" "$WORK/$1/up$2" \
-    "$WORK/$1/user-data" "$WORK/$1/key.pub" "$WORK/$1/$2.log" amd64 02:00:00:00:00:01 "$WORK/$1/faults$2") & PIDS+=($!)
-  [[ $wait -ne 0 ]] || port_of "$WORK/$1/up$2" >/dev/null
-}
-# shellcheck disable=SC2329  # invoked by run
-requests() { wc -l < "$WORK/$1/$2.log"; }                    # requests <case> <4|6>
-# shellcheck disable=SC2329  # invoked by run
-codes() { sed 's/.* //' "$WORK/$1/$2.log" | sort -u | xargs; }  # the status codes it sent
-# shellcheck disable=SC2329  # invoked by run
-result() { echo "$RC $(todo)$(login_key) $(pending) $(cat "$R/etc/hostname" 2>/dev/null)"; }
-DONE="0 1 pending ip-10-0-0-1"; NOTHING="1 login-keys user-data placement hostname"
-# shellcheck disable=SC2329  # invoked by run
-at_most() { check "$1: in at most $2 s" yes "$([[ $SECS -le $2 ]] && echo yes || echo "${SECS}s")"; }
-
-# shellcheck disable=SC2329  # invoked by run
-case_both() {
-  pair both imds imds; agent boot
-  check "both answer: set up" "$DONE" "$(result)"
-  check "both answer: nothing sent over IPv6" 0 "$(requests both 6)"
-}
-# shellcheck disable=SC2329  # invoked by run
-case_error() {
-  pair error imds imds; echo '{"/api/token": {"status": 503}}' > "$WORK/error/faults4"; BUDGET=6 agent boot
-  check "IPv4 answers with an error: that is an answer, nothing sent over IPv6" "$NOTHING 0" "$RC $(todo) $(requests error 6)"
-  logged "says so" "(127.0.0.1: 503)"
-}
-# shellcheck disable=SC2329  # invoked by run
-case_no-ipv4() {
-  pair no-ipv4 closed imds; agent boot
-  check "no IPv4: set up over IPv6" "$DONE" "$(result)"; at_most "no IPv4" 5
-  check "one token, good for every request, and brackets in the Host header" "1 200" \
-    "$(grep -c '^PUT' "$WORK/no-ipv4/6.log") $(codes no-ipv4 6)"
-  logged "says so" "answers on [::1], not on 127.0.0.1 (no connection"
-}
-# shellcheck disable=SC2329  # invoked by run
-case_hangs() {
-  pair hangs silent imds; agent boot
-  check "IPv4 connects but doesn't answer: set up over IPv6" "$DONE" "$(result)"
-  check "IPv4 is left alone after that" 1 "$(requests hangs 4)"
-  logged "says so" "not on 127.0.0.1 (timed out)"
-  echo hostname > "$R/var/lib/sal-init/todo"; rm "$R/etc/hostname"; KNOWN=10 agent boot
-  check "also within the 10 s of a known instance" "0 ip-10-0-0-1" "$RC $(todo)$(cat "$R/etc/hostname")"
-}
-# shellcheck disable=SC2329  # invoked by run
-neither() {  # neither <IPv4> <IPv6>
-  local name="IPv4 $1, IPv6 $2"
-  local -A text=([closed]='no connection or a broken answer' [silent]='timed out')
-  pair "neither-$1-$2" "$1" "$2"; BUDGET=9 agent boot
-  check "$name: everything still to do" "$NOTHING" "$RC $(todo)"; at_most "$name" 14   # 9 s, and making the host keys
-  logged "says what was tried" \
-    "api/token in time (127.0.0.1: ${text[$1]}; [::1]: ${text[$2]}. Over IPv6 it only answers if HttpProtocolIpv6 is enabled"
-}
-# shellcheck disable=SC2329  # invoked by run
-case_refused() {
-  # EC2 doesn't answer at all if the IPv6 endpoint is off, but that isn't documented.
-  pair refused closed imds; echo '{"/api/token": {"status": 403}}' > "$WORK/refused/faults6"; BUDGET=6 agent boot
-  check "IPv6 refuses (403): not final" "$NOTHING" "$RC $(todo)"; logged "says so" "[::1]: 403."
-}
-# shellcheck disable=SC2329  # invoked by run
-late() {  # late <IPv6>: as while the network comes up. IPv4 is there after 3 s
-  pair "late-$1" late "$1"; echo '{"/api/token": {"status": 403}}' > "$WORK/late-$1/faults6"; agent boot
-  check "IPv4 comes up late, IPv6 $1: set up over IPv4" "$DONE" "$(result)"; at_most "IPv6 $1" 8
-}
-# shellcheck disable=SC2329  # invoked by run
-case_one-address() {
-  pair one-address closed closed; HOST6='' BUDGET=4 agent boot
-  check "only SAL_INIT_IMDS_HOST set: the real IPv6 address isn't tried" "1 1 0" \
-    "$RC $(grep -c '(127.0.0.1: no connection or a broken answer)' "$LOG") $(grep -c fd00 "$LOG" || true)"
-}
-CASES=(); JOBS=()
-run() {  # run <case> [argument...]
-  local out; out=$WORK/out-$(tr ' ' - <<< "$*")
-  # shellcheck disable=SC2030,SC2031  # each has its own variables
-  (PIDS=(); trap 'kill "${PIDS[@]}" 2>/dev/null || true' EXIT; "$@") > "$out" 2>&1 & JOBS+=($!); CASES+=("$out")
-}
-run case_both; run case_error; run case_no-ipv4; run case_hangs; run case_refused; run case_one-address
-run late silent; run late imds
-for four in closed silent; do run neither $four closed; run neither $four silent; done
-for i in "${!JOBS[@]}"; do
-  rc=0; wait "${JOBS[i]}" || rc=$?
-  cat "${CASES[i]}"
-  check "${CASES[i]##*/out-} ran to its end" 0 "$rc"
-  FAILS=$((FAILS + $(grep -c '^FAIL ' "${CASES[i]}" || true)))
-done
 
 [[ $FAILS -eq 0 ]] && echo "SAL-INIT TESTS PASSED" || echo "SAL-INIT TESTS FAILED: $FAILS"
 exit $((FAILS > 0))

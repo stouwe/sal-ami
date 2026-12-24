@@ -104,7 +104,7 @@ if [[ ${STATIC_BOOT:-0} == 1 ]]; then
   done
 fi
 
-check ntp-server "FallbackNTP=169.254.169.123 fd00:ec2::123" \
+check ntp-server FallbackNTP=169.254.169.123 \
   "$(grep -hE '^(Fallback)?NTP=' "$MNT"/etc/systemd/timesyncd.conf{,.d/*.conf} 2>/dev/null | xargs)"
 
 # Inode tables marked as zeroed would be trusted to read as zeros, which omitted snapshot blocks

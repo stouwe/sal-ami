@@ -1,11 +1,11 @@
 #!/bin/bash
 # Smoke checks run inside the booted guest (piped over SSH by tests/boot.sh and tests/ec2-smoke.sh).
 # Every check runs; the script exits non-zero if any failed.
-# Usage: bash -s -- <boot: first|second> <hostname> <instance-id> <root-dev> <min-root-mib> [region] [ntp-servers]
+# Usage: bash -s -- <boot: first|second> <hostname> <instance-id> <root-dev> <min-root-mib> [region] [ntp-server]
 # Env (from the distro config's TEST_*, see distros/ubuntu/config.sh; defaults are Ubuntu's):
 #   SAL_USER, SAL_KERNEL, SAL_APT_HOST, SAL_INIT, SAL_NO_MODULES, SAL_NO_PING; SAL_IPV6_ONLY=1 in an IPv6-only subnet
 set -uo pipefail
-BOOT=$1 WANT_HOST=$2 WANT_IID=$3 WANT_ROOT=$4 MIN_ROOT_MIB=$5 WANT_REGION=${6:-us-east-1} WANT_NTP=${7:-169.254.169.123 fd00:ec2::123}
+BOOT=$1 WANT_HOST=$2 WANT_IID=$3 WANT_ROOT=$4 MIN_ROOT_MIB=$5 WANT_REGION=${6:-us-east-1} WANT_NTP=${7:-169.254.169.123}
 SAL_USER=${SAL_USER:-ubuntu} SAL_KERNEL=${SAL_KERNEL:--aws$} SAL_APT_HOST=${SAL_APT_HOST:-archive.ubuntu.com}
 SAL_INIT=${SAL_INIT:-cloud-init} SAL_NO_MODULES=${SAL_NO_MODULES:-} SAL_NO_PING=${SAL_NO_PING:-} SAL_IPV6_ONLY=${SAL_IPV6_ONLY:-0}
 FAILS=0
@@ -108,13 +108,12 @@ check dns ok "$dns"
 # Unprivileged ping: needs the file capability on ping (kept by the build) or net.ipv4.ping_group_range.
 if [[ -z $SAL_NO_PING ]]; then check ping ok "$(ping -c1 -W5 127.0.0.1 >/dev/null 2>&1 && echo ok)"; fi
 
-# Time sync (systemd-timesyncd) within 90 s, from an expected server (on EC2: Amazon Time Sync, over IPv4 or IPv6).
+# Time sync (systemd-timesyncd) within 90 s, from the expected server (on EC2: Amazon Time Sync).
 for _ in $(seq 90); do
   [[ $(timedatectl show -p NTPSynchronized --value) == yes ]] && break; sleep 1
 done
 check ntp-synchronized yes "$(timedatectl show -p NTPSynchronized --value)"
-ntp=$(timedatectl show-timesync -p ServerName --value 2>&1)
-[[ -n $ntp && " $WANT_NTP " == *" $ntp "* ]] && ok ntp-server "$ntp" || bad ntp-server "got '$ntp', want one of '$WANT_NTP'"
+check ntp-server "$WANT_NTP" "$(timedatectl show-timesync -p ServerName --value 2>&1)"
 
 # Kernel modules load with all their dependencies (the image leaves out drivers for hardware EC2 doesn't
 # have, see doc/size.md). -a tries all of them; built-in ones succeed too.
