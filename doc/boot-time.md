@@ -1,7 +1,7 @@
 # Boot time
 
-What the standard images (Ubuntu and Debian) change to boot faster, what it saves, and how to find out where a boot's
-time goes. The comparison with the official images is in [benchmarks.md](benchmarks.md).
+What the images change to boot faster, what it saves, and how to find out where a boot's time goes. Most of it is about
+the standard images; what applies to `ubuntu-nano` and `debian-nano` is marked. The comparison with the official images is in [benchmarks.md](benchmarks.md).
 
 ## Result
 
@@ -24,7 +24,7 @@ Medians of 6 runs of `tests/ec2-bench.sh`, old and new images interleaved, amd64
 ([raw data](../bench/results/boot-time)). Of a first boot, the first 5 to 6 s are EC2's: the time until the kernel starts. The SSH column
 includes about 1 s of the measurement itself (the tunnel, and one login attempt after the other), so it can be later than
 "finished". The first launches of any new AMI are slower, because its snapshot is; four of each came before this. arm64 was not measured.
-Nor was Debian 12 on EC2: see [below](#debian-12).
+Nor were Debian 12 and `debian-nano` on EC2: see [Debian 12](#debian-12) and [debian-nano](#debian-nano).
 
 ## What was waiting for what
 
@@ -33,9 +33,9 @@ The settings are in `bootstrap_boot_time` in [lib/bootstrap.sh](../lib/bootstrap
 | Wait | Images | Time per boot | Now |
 |---|---|---|---|
 | EC2 Instance Connect sends the SSH host keys to an address that is IPv4 only. Without IPv4 access to the internet it gives up after 5 s. cloud-init's last stage, with the user-data scripts, came after that | Ubuntu | 5.4 s, not before SSH; only without IPv4 internet access | it still sends them, in the background |
-| LLMNR: `systemd-resolved` asks the local network for names without a dot. cloud-init looks up two of those while it searches for the metadata service | Debian 13 | about 5 s | off, as on Ubuntu, and on Debian 12 too ([config.sh](../distros/debian/config.sh)) |
-| IPv6 duplicate address detection, before `systemd-networkd` calls the network up | all, also `ubuntu-nano` | see below | off for EC2's network interfaces |
-| `ldconfig` and the journal's message catalog, which the build had already done | all but Debian 12, also `ubuntu-nano` | 0.2 s, first boot only | done at build time (`finalize_cleanup` in [lib/finalize.sh](../lib/finalize.sh)) |
+| LLMNR: `systemd-resolved` asks the local network for names without a dot. cloud-init looks up two of those while it searches for the metadata service | Debian 13 | about 5 s | off, as on Ubuntu, and on Debian 12 and `debian-nano` too ([config.sh](../distros/debian/config.sh)) |
+| IPv6 duplicate address detection, before `systemd-networkd` calls the network up | all, also nano | see below | off for EC2's network interfaces |
+| `ldconfig` and the journal's message catalog, which the build had already done | all but Debian 12, also nano | 0.2 s, first boot only | done at build time (`finalize_cleanup` in [lib/finalize.sh](../lib/finalize.sh)) |
 
 ### Duplicate address detection
 
@@ -67,10 +67,29 @@ setting, alternating; medians of userspace):
   interfaces if user-data turns that on. With it on, it didn't happen in 12 reboots with the setting, nor in 12 without.
 - **`ldconfig` and the message catalog**: nothing to save. Debian 12's systemd doesn't have the units that redo them.
 
+### debian-nano
+
+It has no cloud-init and no EC2 Instance Connect, so only three of the settings apply. **They were not measured on EC2.** In QEMU
+(KVM, amd64, 2 vCPUs, 2026-12-24): three instances side by side, 12 reboots as shipped and 12 with each setting undone, in turn.
+Seconds of userspace, median (min-max):
+
+| | SSH | Finished |
+|---|---|---|
+| As shipped | 2.6 (2.5-2.9) | 2.6 (2.5-2.9) |
+| Duplicate address detection on | 2.6 (2.5-2.9) | 3.4 (2.8-3.9) |
+| LLMNR on | 2.6 (2.3-2.8) | 2.6 (2.4-2.8) |
+| `ldconfig` and the message catalog redone | 2.8 (2.5-3.0) | 2.8 (2.5-3.1) |
+
+- **Duplicate address detection: 0.8 s** for finished, and so for the user-data script, which waits for the network. None for SSH, which
+  doesn't wait for it. `ubuntu-nano` shows the same on EC2.
+- **LLMNR: nothing at boot**, because sal-init looks up no names. It is off for what comes after: looking up a short name that doesn't
+  exist takes 5 ms instead of 11 s (once on each instance).
+- **`ldconfig` and the message catalog: up to 0.2 s**, within the spread. On the first boot, the only one where it matters, both were skipped.
+
 ## What this changes for you
 
 - **The host keys may reach EC2 Instance Connect a moment after the boot has finished.** Nothing in the image waits for them.
-- **LLMNR names don't resolve on Debian.** A VPC doesn't carry the multicast it needs. To turn it on, delete
+- **LLMNR names don't resolve on Debian**, `debian-nano` included. A VPC doesn't carry the multicast it needs. To turn it on, delete
   `/etc/systemd/resolved.conf.d/60-sal-ami.conf`.
 - **No duplicate address detection on interfaces named `ens*`, `enp*` or `enP*`**, the names of EC2's network interfaces. AWS assigns the
   addresses in a VPC, so there are no duplicates to find. If you make up IPv6 addresses yourself on such an interface, a

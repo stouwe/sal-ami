@@ -280,7 +280,8 @@ standard image's. On EC2, kernel and userspace together took 4.5 to 4.7 s on the
 
 Three first boots of each on 2026-12-24, side by side under QEMU/KVM with 2 vCPUs, kernel and userspace together:
 debian-nano 6.0 to 6.4 s, ubuntu-nano (noble) 5.7 to 6.6 s, the standard Debian image 16.9 to 19.3 s. debian-nano was not
-timed on EC2 yet.
+timed on EC2 yet. These images were from before the settings in [boot-time.md](boot-time.md), which also has what those
+save on [debian-nano](boot-time.md#debian-nano).
 
 ## Tested on EC2
 

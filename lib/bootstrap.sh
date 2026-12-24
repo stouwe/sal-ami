@@ -174,7 +174,7 @@ EOT
 bootstrap_boot_time() {
   # Duplicate address detection: the kernel asks the network whether someone else has the interface's IPv6 address
   # before using it. That takes 1 to 2 s on every boot, and systemd-networkd reports the network as up only afterwards.
-  # cloud-init, and with it SSH, waits for that; on ubuntu-nano the user-data script does. In a VPC it can't find anything:
+  # cloud-init, and with it SSH, waits for that; on nano the user-data script does. In a VPC it can't find anything:
   # AWS assigns the addresses, and an instance's neighbours don't see its packets. The pattern has the names udev gives to
   # network cards on PCI, as EC2's all are: ens5, enp39s0, enP1p2s0. Not "en*": the VPC CNI of Kubernetes calls the
   # interfaces of its pods eni<something>. Those, bridges and containers keep the kernel's default.
