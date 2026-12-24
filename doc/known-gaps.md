@@ -1,6 +1,6 @@
 # Known gaps
 
-- **The AMIs are private, and in one region.** Others can [download the images](releases.md) and register them. Public AMIs and regional copies come later (principle 13 in
+- **The AMIs are private, and in one region.** The images are [public downloads](releases.md) that others can register. Public AMIs and regional copies come later (principle 13 in
   [project_principles.md](project_principles.md)).
 - **Not tested in IPv6-only subnets.** Time sync uses only the IPv4 address of Amazon Time Sync (169.254.169.123, not
   fd00:ec2::123), and nano's `sal-init` only that of the metadata service.

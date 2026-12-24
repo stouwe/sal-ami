@@ -232,8 +232,8 @@ On pushes, manual runs and the weekly scheduled run on `main`, the `promote` job
 Note the role's SSM permission is not tied to a particular AMI: "latest" is only as trustworthy as
 `promote.sh` and the workflow on `main`, which is why only `main` can assume the role.
 
-The parameter lives in the publishing region (regional copies come later). `promote.json` is in the job summary, and an
-artifact for the release job.
+The parameter lives in the publishing region (regional copies come later). `promote.json` is in the job summary. The
+image's sha256, from the AMI's tags, is in an annotation of the job, for the [release job](releases.md#what-is-checked).
 
 Setup: a third role, with [publish/iam/promote-policy.json](../publish/iam/promote-policy.json) and the trust
 policy [publish/iam/promote-trust-policy.json](../publish/iam/promote-trust-policy.json) (same placeholders as
@@ -258,7 +258,7 @@ and so one you published locally without `GITHUB_REF=refs/heads/main`:
 
 After a weekly or manual run on `main`, the `release` job puts the images that were promoted in that run on a GitHub Release,
 compressed, with their manifests, checksums and notes on what changed since the last one. It needs no setup and has no AWS
-credentials. What it checks, and what happens in a re-run: [releases.md](releases.md#a-release).
+credentials. Every run makes a release of its own. What it checks, and what happens in a re-run: [releases.md](releases.md#a-release).
 
 ## Scheduled rebuilds and retention (CI)
 

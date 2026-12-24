@@ -54,15 +54,14 @@ The AMIs are **not public yet**. To have one in your own AWS account, do one of 
 - Build an image locally ([below](#build-and-test-locally)) and register it.
 - Fork this repository and [set up the pipeline](doc/pipeline.md#set-it-up-in-your-own-account).
 
-To register a downloaded image, with AWS credentials and [`coldsnap`](doc/pipeline.md#publish-ci), in a checkout of this repository
-(`<date>` is the release):
+To register a downloaded image, with AWS credentials and [`coldsnap`](doc/pipeline.md#publish-ci), in a checkout of this repository:
 
-    image=ubuntu-noble-arm64 date=<date>
-    gh release download $date --repo stouwe/sal-ami --pattern "sal-ami-$image-$date.*" --pattern SHA256SUMS
+    image=ubuntu-noble-arm64
+    gh release download --repo stouwe/sal-ami --pattern "sal-ami-$image-*" --pattern SHA256SUMS    # the latest release
     sha256sum --check --ignore-missing SHA256SUMS
     mkdir -p out/$image
-    zstd -d sal-ami-$image-$date.raw.zst -o out/$image/image.raw
-    cp sal-ami-$image-$date.manifest.json out/$image/manifest.json
+    zstd -d sal-ami-$image-*.raw.zst -o out/$image/image.raw
+    cp sal-ami-$image-*.manifest.json out/$image/manifest.json
     AWS_REGION=<region> publish/publish.sh ubuntu noble arm64    # prints the AMI id to launch
 
 The commands below work in the account and region of the pipeline. It puts the newest tested image in the SSM parameter `/sal-ami/<distro>/<release>/<arch>/latest`, with

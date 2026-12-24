@@ -17,7 +17,7 @@ sal-ami builds minimal-size AMIs for popular OS images: Ubuntu and Debian so far
    - Promotion (`sal-ami:status=promoted`, the SSM "latest" pointer, later sharing) requires a push, manual or scheduled run on `main`: a separate role only `main` can assume, whose policy also checks the TIP `ref`/`event_name` claims. It promotes only AMIs tagged `sal-ami:git-ref=refs/heads/main` and `sal-ami:smoke-test=passed`, so a PR that tags its own AMI `passed` gains nothing.
    - Retention of old `main` candidates, and of closed PRs' candidates the close event missed, is a separate role too: it can only deregister and delete candidates (`main` or `refs/pull/*`), only from a scheduled or manual run on `main`.
    - Retirement of old promoted AMIs is another role: it can only deprecate, un-deprecate and deregister `promoted` `main` AMIs, only from a scheduled or manual run on `main`. It deprecates first and deregisters only after a grace period, keeps the newest few per image for rollback, and never touches an AMI an SSM "latest" parameter points at.
-   - Two jobs can write to the repository: recording metrics (the `gh-pages` branch) and releasing images (GitHub Releases and their tags). Both have no AWS credentials, run only on `main`, and treat the other jobs' artifacts as untrusted data. GitHub has one permission for all of that, so it is the scripts that keep each to its part. The release job only releases an image whose sha256 is the one in the tags of the AMI that was promoted in the same run, and it only deletes the image files of its own older releases.
+   - Two jobs can write to the repository: recording metrics (the `gh-pages` branch) and releasing images (GitHub Releases and their tags). Both have no AWS credentials, run only on `main`, and treat the other jobs' artifacts as untrusted data. GitHub has one permission for all of that, so it is the scripts that keep each to its part. The release job only releases an image whose sha256 is the one in the tags of the AMI that was promoted in the same run. It never changes a published release, except that it deletes old image files.
 
 5. **Nothing environment-specific in the repo.** No hardcoded account, VPC, subnet, instance profile or region. Everything comes from parameters or environment variables, so anyone can fork and run it.
 
@@ -39,7 +39,7 @@ sal-ami builds minimal-size AMIs for popular OS images: Ubuntu and Debian so far
 
 12. **Distro-agnostic structure, Ubuntu first.** Pipeline stages (build raw image, publish, test) are generic. Only the bootstrap step is distro-specific, so others can be added without restructuring, as Debian was ([how](building.md#add-a-release-or-distro)).
 
-13. **Public AMIs come later, but we design for them.** No private data in images, deterministic naming, regional copies, an SSM parameter for "latest". Nothing is made public until the pipeline, tests and security posture are solid.
+13. **The images are public, the AMIs are not yet.** Every weekly or manual run on `main` puts the images it promoted on a GitHub Release, for anyone to download. So nothing private goes into an image. The AMIs stay private and in one region. Public AMIs and regional copies come later, and we design for them: deterministic naming, an SSM parameter for "latest". They wait until the pipeline, tests and security posture are solid.
 
 ## Layout
 
