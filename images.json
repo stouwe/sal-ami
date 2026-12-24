@@ -8,5 +8,7 @@
   { "distro": "ubuntu-nano", "release": "noble",    "arch": "arm64" },
   { "distro": "ubuntu-nano", "release": "resolute", "arch": "arm64" },
   { "distro": "debian", "release": "trixie",   "arch": "amd64" },
-  { "distro": "debian", "release": "trixie",   "arch": "arm64" }
+  { "distro": "debian", "release": "trixie",   "arch": "arm64" },
+  { "distro": "debian-nano", "release": "trixie",   "arch": "amd64" },
+  { "distro": "debian-nano", "release": "trixie",   "arch": "arm64" }
 ]
