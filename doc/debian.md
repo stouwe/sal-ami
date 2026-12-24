@@ -21,7 +21,7 @@ Debian LTS counts as support here: its updates are free and come through the sam
 | trixie amd64 | 297 | 231 |
 | trixie arm64 | 345 | 231 |
 | bookworm amd64 | 372 | 229 |
-| bookworm arm64 | about 395, not measured yet | 229 |
+| bookworm arm64 | 394 | 229 |
 
 On trixie, arm64 is larger mostly because its kernel image is not compressed (30 MB against 12) and its libraries are
 aligned to 64 KiB pages.
@@ -52,6 +52,9 @@ Both come from the same config and pass the same tests, which use one network in
 - `netbase` (`/etc/services`, `/etc/protocols`) is listed explicitly: on trixie Python brings it.
 - udev's files are packaged under `/lib` instead of `/usr/lib`, so dpkg needs the excludes for the device name database in that
   form too. The build writes them to `/etc/dpkg/dpkg.cfg.d/04-unused-data-lib`.
+- **cloud-init 22.4 doesn't configure interfaces that are attached while the instance runs**, unless user-data turns that on
+  ([boot-time.md](boot-time.md#network-interfaces-attached-while-the-instance-runs)).
+- **Boot time**: bookworm has the same settings as trixie, but what they gain on EC2 was not measured ([boot-time.md](boot-time.md#debian-12)).
 - cloud-init 22.4 also lacks the user-data keys that newer versions added. It brings `isc-dhcp-client`; on trixie `dhcpcd-base`.
 
 On both, the first kernel upgrade on an instance also installs `apparmor`, which the kernel package recommends, and on
@@ -82,6 +85,8 @@ so boot setup, SSH and time sync defaults are the same.
 - **curl** is installed explicitly, because user-data scripts often need it. The Ubuntu images get it through
   `ec2-instance-connect`.
 - **Microcode**: Debian's kernel doesn't depend on it, so no stand-in package is needed.
+- **LLMNR is off** in `systemd-resolved`, as on Ubuntu: it delayed every boot of trixie by 5 s. On bookworm no such delay was found, but
+  it makes looking up unknown short names slow there too ([boot-time.md](boot-time.md#debian-12)).
 - `linux-sysctl-defaults` (trixie) is listed explicitly: without it, only root can use `ping`.
 
 `SNAPSHOT=<YYYYMMDDTHHMMSSZ>` builds from snapshot.debian.org, for both the main and the security archive.

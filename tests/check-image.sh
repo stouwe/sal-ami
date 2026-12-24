@@ -114,6 +114,23 @@ fi
 check ntp-server FallbackNTP=169.254.169.123 \
   "$(grep -hE '^(Fallback)?NTP=' "$MNT"/etc/systemd/timesyncd.conf{,.d/*.conf} 2>/dev/null | xargs)"
 
+# No waits at boot that have no use on EC2 (bootstrap_boot_time in lib/bootstrap.sh). The guest checks look at the network
+# interface's setting. Here only what goes unnoticed in QEMU.
+if [[ $TEST_INIT == cloud-init ]]; then
+  check hotplug-settle 1 "$(grep -c '^ExecStartPre=.*udevadm settle' "$MNT/etc/systemd/system/cloud-init-hotplugd.socket.d/60-sal-ami.conf" 2>/dev/null)"
+fi
+unit=ec2-instance-connect-harvest-hostkeys.service
+[[ ! -f "$MNT/usr/lib/systemd/system/$unit" ]] ||
+  check harvest-hostkeys Type=exec "$(grep -h '^Type=' "$MNT/usr/lib/systemd/system/$unit" "$MNT/etc/systemd/system/$unit.d/"*.conf 2>/dev/null | tail -n 1)"
+# systemd's ConditionNeedsUpdate: a stamp older than the directory /usr makes the first boot redo work of the build
+# (finalize_cleanup in lib/finalize.sh). A build step after it that adds something to /usr does that. Debian 12 has no
+# units that redo such work, nor the program that writes the stamps.
+dirs=(etc var); [[ -x "$MNT/usr/lib/systemd/systemd-update-done" || -f "$MNT/usr/lib/systemd/system/ldconfig.service" ]] || dirs=()
+for dir in "${dirs[@]}"; do
+  check "$dir-up-to-date" ok "$(if [[ ! -f "$MNT/$dir/.updated" ]]; then echo "no /$dir/.updated"
+    elif [[ "$MNT/usr" -nt "$MNT/$dir/.updated" ]]; then echo "/usr is newer than /$dir/.updated"; else echo ok; fi)"
+done
+
 # Inode tables marked as zeroed would be trusted to read as zeros, which omitted snapshot blocks
 # don't on encrypted volumes (lib/disk.sh).
 groups=$(dumpe2fs "${LOOP}p2" 2>/dev/null)

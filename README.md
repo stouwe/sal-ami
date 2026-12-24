@@ -115,6 +115,7 @@ arm64 hosts, reproducible builds and what is tested: [doc/building.md](doc/build
 ## Documentation
 
 - [Benchmarks](doc/benchmarks.md): all measurements, the method and its limits ([raw data](bench/README.md))
+- [Boot time](doc/boot-time.md): what the images change to boot faster, and what those settings cost
 - [ubuntu-nano and debian-nano](doc/nano.md): how they differ from the standard images
 - [Metrics](doc/metrics.md): size, boot time and package changes of every image built from `main`, [charted over time](https://stouwe.github.io/sal-ami/)
 - [Release notes and downloads](doc/releases.md): what changed in each build, where the CVEs come from, and what is in a release

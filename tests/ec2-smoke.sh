@@ -315,15 +315,17 @@ done
 [[ -n "$IID" ]] || die "could not launch an instance (tried: ${markets[*]})"
 echo "Instance: $IID ($TYPE, $MARKET, ${SUBNET_AZ[$SUBNET]})"
 
-BOOTS='{}'   # boot times for the metrics history: {first: {ssh_s, kernel_s, userspace_s}, second: {...}}
+BOOTS='{}'   # boot times for the metrics history: {first: {ssh_s, kernel_s, login_possible_s, userspace_s}, second: {...}}
 # add_boot <first|second> <seconds until SSH>, after its guest_checks. Never fails the test: missing times are null.
 add_boot() {
   local new
   new=$(jq -c --arg boot "$1" --argjson ssh "$2" --rawfile log "$WORK/guest-$1.log" '
     def usec(name): [$log | scan("(?m)^METRIC \(name)=([0-9]+)$")[0] | tonumber][0] // null;
     usec("UserspaceTimestampMonotonic") as $u | usec("FinishTimestampMonotonic") as $f
+    | usec("LoginPossibleTimestampMonotonic") as $r
     | .[$boot] = {ssh_s: $ssh,
         kernel_s: (if $u then $u / 1000 | round / 1000 else null end),
+        login_possible_s: (if $r then $r / 1000 | round / 1000 else null end),
         userspace_s: (if $u and $f then ($f - $u) / 1000 | round / 1000 else null end)}' <<<"$BOOTS") && BOOTS=$new ||
     echo "could not record the $1 boot's times" >&2
 }

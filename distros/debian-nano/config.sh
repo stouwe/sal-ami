@@ -58,4 +58,5 @@ distro_pre_install() {
   install_stand_in sal-ami-no-initramfs linux-initramfs-tool \
     "empty stand-in for initramfs-tools (this image boots without an initramfs)"
   nano_setup Debian
+  debian_llmnr_off
 }

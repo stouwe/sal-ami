@@ -4,4 +4,4 @@
 trixie     amd64  310       224   # measured 297; lowest free 428
 trixie     arm64  365       244   # measured 345; lowest free 360
 bookworm   amd64  390       345   # measured 372; lowest free 231
-bookworm   arm64  415       ~360  # not measured yet: 395 used, computed from the packages' files
+bookworm   arm64  415       324   # measured 394; lowest free 232

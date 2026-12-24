@@ -56,6 +56,7 @@ proved that the all-zero blocks are unused, the overlay is on a copy with random
 - `sudo`, locked passwords, key-only sshd, generated host keys and machine-id;
 - the root device and filesystem, and that the root fs fills the volume;
 - no filesystem errors after reading every file, and packaged files unchanged;
+- the settings that keep the boot short, and, for information, where its time went ([boot-time.md](boot-time.md));
 - networking from IMDS metadata, a default route, DNS via systemd-resolved, NTP sync from the expected server, `apt-get update`.
   The image syncs from Amazon Time Sync (169.254.169.123), which QEMU can't provide, so this test's user-data
   switches the guest to ntp.ubuntu.com; the EC2 smoke test checks the real server.
