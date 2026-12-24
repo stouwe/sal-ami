@@ -107,6 +107,11 @@ The first line of `/usr/lib/sal-init/login-user` names the user who gets the log
 line is blank, it is `ubuntu`, with a warning in the journal; without the file it is `ubuntu` too. sal-init doesn't create users:
 on a customized AMI with another name in the file, that user must exist.
 
+### IPv6-only subnets
+
+nano works there [without any option](ipv6-only.md): EC2 gives the instance a link-local IPv4 address, so the metadata
+service answers over IPv4. sal-init doesn't use the service's IPv6 address.
+
 ## Kernel and bootloader
 
 There is no initramfs and there are no GRUB packages. The EFI system partition holds one GRUB binary and a
@@ -290,4 +295,5 @@ no user-data:
 - The console output has the host key fingerprints, and they match the key sshd presents. For this one the new
   sal-init was copied onto the instance, its record removed, and the instance rebooted.
 
-Not tested: IPv6-only subnets. sal-init uses the metadata service's IPv4 address only.
+In an [IPv6-only subnet](ipv6-only.md), nano noble and resolute were set up over IPv4 at once, with the metadata service's
+IPv6 endpoint on or off (noble; resolute only with it on).

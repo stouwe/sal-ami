@@ -9,6 +9,7 @@ these stages. Each one needs only its own privileges (principle 4 in [project_pr
 | Upgrade test ([upgrade-test.md](upgrade-test.md)) | the same | none | only a result: no other stage waits for it, so [an image can become latest while it fails](upgrade-test.md#when-it-fails-on-main) |
 | [Publish](#publish-ci) | the same on `main`, and PRs from branches in this repository | `PUBLISH_ROLE_ARN` | private candidate AMI |
 | [EC2 smoke test](#ec2-smoke-test-ci) | wherever an image was published | `SMOKE_TEST_ROLE_ARN` | AMI tagged `passed`, or deleted |
+| [IPv6-only smoke test](#ipv6-only-smoke-test) | after the smoke test, if a subnet for it is set | `SMOKE_TEST_ROLE_ARN` | a report only |
 | [Promotion](#promotion-ci) | `main` only | `PROMOTE_ROLE_ARN` | `/sal-ami/<distro>/<release>/<arch>/latest` |
 | [Metrics](metrics.md) | `main` only, after the smoke tests | none | a line per image on the `gh-pages` branch |
 | [Retention](#scheduled-rebuilds-and-retention-ci) | weekly and manual runs on `main` | `RETENTION_ROLE_ARN`, `RETIRE_ROLE_ARN` | old AMIs and snapshots removed |
@@ -185,6 +186,36 @@ and Graviton without emulation.
   whatever the result, cleanup didn't finish (an instance, or a failed AMI or snapshot, may remain); the
   workflow then runs its own cleanup.
 
+### IPv6-only smoke test
+
+If the variable `SMOKE_TEST_IPV6_ONLY_SUBNET_IDS` is set, the `smoke-test-ipv6` job runs the same test in that subnet
+(`IPV6_ONLY=1`), with the metadata service's IPv6 endpoint on ([why](ipv6-only.md)). It starts after all the normal smoke
+tests, because of the account's limit on Spot vCPUs, and tests only images that passed theirs.
+
+- **A red one means "look at it", not "image withdrawn".** No other job waits for it or looks at it, and it never tags,
+  deregisters or deletes an AMI. An image that fails it is promoted all the same.
+- **It also tests promoted images.** On `main` promotion starts at the same moment and is usually quicker. The role may
+  launch a promoted image, but not tag or delete it. The weekly rebuild is where a package update could break this.
+
+| What happens | Job | AMI |
+|---|---|---|
+| The checks pass | green | untouched |
+| The checks fail | red, exit code 1 | untouched |
+| The test couldn't run: no capacity, no login, or the AMI is gone or neither candidate nor promoted | red, exit code 2 | untouched |
+| The instance may still run | red, exit code 3, and the workflow cleans up | untouched |
+| The AMI is promoted or removed after the launch | the test goes on | as that left it |
+
+- The checks differ in two things: the default route must be IPv6 only, and cloud-init's warnings about its token requests
+  to the metadata service are accepted.
+- The tunnel goes to the instance's IPv6 address, given explicitly: older versions of the AWS CLI look up only the IPv4 one.
+  If the CLI refuses that, the test "couldn't run" (exit code 2), and says why.
+- It takes a minute or two per image, on a Spot instance of about $0.01 per hour.
+- Its result is in `smoke-test-ipv6.json` and `console-ipv6.log`, in an artifact of its own. The metrics don't use it.
+
+Locally: `IPV6_ONLY=1 SUBNET_IDS=<IPv6-only subnet> INSTANCE_CONNECT_ENDPOINT_ID=<endpoint> ...`, as below.
+
+### Setup
+
 One-time setup in the account (all free):
 1. A VPC with an IPv6 CIDR, one or more private subnets (one per AZ for more Spot choices) with an IPv6 CIDR,
    and an egress-only internet gateway with a `::/0` route in their route table.
@@ -200,7 +231,7 @@ One-time setup in the account (all free):
    Nor is `DeleteOnTermination` (IAM has no condition key for it); every launched volume must carry the
    `sal-ami:role=smoke-test` tag, and the sweep also deletes detached volumes with it. Likewise termination
    protection: the sweep may clear it (that attribute only, only to false) before terminating.
-   It can launch only candidate AMIs published from the run's own git ref (TIP `ref` claim), tag instances
+   It can launch only candidate and promoted AMIs published from the run's own git ref (TIP `ref` claim), tag instances
    and volumes `sal-ami:role=smoke-test`, terminate and read the console of only those, set only the
    `sal-ami:smoke-test` tag on its own candidate AMIs, and deregister/delete only those. A PR can change the
    workflow and tag its own AMI `passed`; that is harmless
@@ -209,6 +240,10 @@ One-time setup in the account (all free):
 4. Repository variables: `SMOKE_TEST_ROLE_ARN`, `SMOKE_TEST_SUBNET_IDS` (comma-separated),
    `SMOKE_TEST_SECURITY_GROUP_IDS`, and optionally `SMOKE_TEST_INSTANCE_CONNECT_ENDPOINT_ID` (default: the
    CLI finds the VPC's endpoint). Without the first three, the job is skipped.
+5. Optional, for the [IPv6-only smoke test](#ipv6-only-smoke-test): one or more IPv6-only subnets in the same VPC (one per
+   AZ for more Spot choices), with the same `::/0` route, in the variable `SMOKE_TEST_IPV6_ONLY_SUBNET_IDS`
+   (comma-separated). It needs `SMOKE_TEST_INSTANCE_CONNECT_ENDPOINT_ID` too, and that endpoint must be dual-stack: the
+   normal test uses it over IPv4.
 
 Locally, after `publish/publish.sh` (it reads `out/<distro>-<release>-<arch>/ami.json`):
 

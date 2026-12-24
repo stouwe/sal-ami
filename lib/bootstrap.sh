@@ -160,6 +160,7 @@ EOT
   # private subnets without internet access (the distros' default servers need outbound UDP 123).
   # FallbackNTP, not NTP: any server configured elsewhere (an NTP= drop-in such as cloud-init's ntp
   # module writes, or DHCP via networkd) replaces it instead of being listed after it.
+  # EC2 serves this address in IPv6-only subnets too (measured, doc/ipv6-only.md).
   mkdir -p "$MNT/etc/systemd/timesyncd.conf.d"
   cat > "$MNT/etc/systemd/timesyncd.conf.d/60-sal-ami.conf" <<EOT
 [Time]
