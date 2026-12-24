@@ -1,5 +1,5 @@
 #!/bin/bash
-# Lint, as CI's `lint` job runs it. Needs jq, python3 and docker.
+# Lint, as CI's `lint` job runs it. Needs jq, python3, dpkg, zstd and docker.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -42,5 +42,8 @@ tests/ec2-smoke-skip-test.sh
 tests/ec2-smoke-launch-test.sh
 tests/boot-links-test.sh
 tests/metrics-test.sh
+tests/changes-test.sh
+tests/release-test.sh
+tests/promote-test.sh
 
 echo "LINT PASSED"

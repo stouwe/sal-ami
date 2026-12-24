@@ -99,7 +99,7 @@ jobs:
           d=out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
           {
             echo "### ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}"
-            echo '```'; jq 'del(.packages)' $d/manifest.json; echo '```'
+            echo '```'; jq 'del(.packages, .sources)' $d/manifest.json; echo '```'
             echo "Largest packages (installed KiB):"
             echo '```'; head -15 $d/packages.tsv; echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -513,10 +513,40 @@ jobs:
           { echo "### ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}"
             echo '```'; cat "$OUT/promote.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
-  # Appends this run's size and boot-time measurements to the gh-pages branch and refreshes the page that
-  # charts them (metrics/update.sh, doc/metrics.md). Only runs on main; does nothing if the repository has no
-  # gh-pages branch. The only job that can write to the repository, and it gets no AWS credentials; it only
-  # reads checked fields from the artifacts. No concurrency group: GitHub would cancel a waiting run and lose
+  # Puts the images promoted in this run on a GitHub Release, to download, with notes on what changed since the
+  # last one (publish/release.py, doc/releases.md). Weekly and manual runs only, not every push. It can write to
+  # the repository, but gets no AWS credentials and no OIDC token. The other jobs' artifacts are untrusted data: it
+  # releases an image only if its sha256 is the one that promote.sh read from the promoted AMI and put in an
+  # annotation of its own job. No other job's token can write there (checks: write), while any job can upload an
+  # artifact with any name.
+  # No concurrency group: GitHub would cancel a waiting run and lose its release. Each run writes to its own.
+  release:
+    name: release images
+    needs: promote
+    # Also when another promote leg failed: the promoted images are still released.
+    if: >-
+      !cancelled() && needs.promote.result != 'skipped' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event.schedule == '17 5 * * 1')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45   # per image half a minute to compress, plus the transfers
+    permissions:
+      contents: write
+      actions: read   # the promote jobs, and the image artifacts: one at a time, together they are 10 GB unpacked
+      checks: read    # the promote jobs' annotations
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Release images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I publish/release.py
+
+  # Appends this run's size and boot-time measurements, and what changed in each image, to the gh-pages branch and
+  # refreshes the page that shows them (metrics/update.sh, doc/metrics.md). Only runs on main; does nothing if the
+  # repository has no gh-pages branch. Besides release the only job that can write to the repository, and it gets no
+  # AWS credentials; it only reads checked fields from the artifacts. No concurrency group: GitHub would cancel a waiting run and lose
   # its measurements. The script retries when another run pushes first.
   metrics:
     name: record metrics
@@ -528,13 +558,15 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read   # the artifacts
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: "{ami,smoke-test}-*"
-          path: artifacts
+      # Not actions/download-artifact: it takes artifacts of any size.
+      - name: Download the measurements
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I metrics/download.py artifacts
 
       - name: Record metrics
         run: metrics/update.sh artifacts

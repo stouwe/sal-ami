@@ -17,7 +17,7 @@ sal-ami builds minimal-size AMIs for popular OS images: Ubuntu and Debian so far
    - Promotion (`sal-ami:status=promoted`, the SSM "latest" pointer, later sharing) requires a push, manual or scheduled run on `main`: a separate role only `main` can assume, whose policy also checks the TIP `ref`/`event_name` claims. It promotes only AMIs tagged `sal-ami:git-ref=refs/heads/main` and `sal-ami:smoke-test=passed`, so a PR that tags its own AMI `passed` gains nothing.
    - Retention of old `main` candidates, and of closed PRs' candidates the close event missed, is a separate role too: it can only deregister and delete candidates (`main` or `refs/pull/*`), only from a scheduled or manual run on `main`.
    - Retirement of old promoted AMIs is another role: it can only deprecate, un-deprecate and deregister `promoted` `main` AMIs, only from a scheduled or manual run on `main`. It deprecates first and deregisters only after a grace period, keeps the newest few per image for rollback, and never touches an AMI an SSM "latest" parameter points at.
-   - Recording metrics is the only job that can write to the repository (the `gh-pages` branch). It has no AWS credentials, runs only on `main`, and treats the other jobs' artifacts as untrusted data.
+   - Two jobs can write to the repository: recording metrics (the `gh-pages` branch) and releasing images (GitHub Releases and their tags). Both have no AWS credentials, run only on `main`, and treat the other jobs' artifacts as untrusted data. GitHub has one permission for all of that, so it is the scripts that keep each to its part. The release job only releases an image file whose sha256 is the one in the tags of the AMI that was promoted in the same run. The manifest and the notes made from it come from the build job and are not checked against anything else yet ([what is and isn't checked](releases.md#what-is-checked)). It never changes a published release, except that it deletes old image files.
 
 5. **Nothing environment-specific in the repo.** No hardcoded account, VPC, subnet, instance profile or region. Everything comes from parameters or environment variables, so anyone can fork and run it.
 
@@ -31,7 +31,7 @@ sal-ami builds minimal-size AMIs for popular OS images: Ubuntu and Debian so far
 
 8. **No AMI is promoted until it has booted.** Every candidate AMI is launched on a real instance and must pass smoke tests: SSH access, the first-boot system finished without errors (`cloud-init status`, or `sal-init.service` on nano), DNS, time sync, size report. A failed AMI is deregistered. A test that couldn't run (no capacity, unreachable, interrupted) is not a failure: it deletes nothing and leaves the AMI untested. The test instance has no public IPv4 address and must always be terminated. QEMU/OVMF boots are a fast local pre-check and never replace the EC2 test.
 
-9. **Builds are reproducible and traceable.** Package sources can be pinned to a dated snapshot mirror. The manifest records the snapshot timestamp, package versions, source commit and image sha256. A weekly scheduled rebuild of `main` (build, test, promote) picks up security updates. Each image goes through the pipeline on its own: one image's failure never holds back another image's update. An image is no longer built once upstream stops supporting its release for free: a rebuild without fixes would only look fresh ([pipeline.md](pipeline.md#when-an-image-reaches-its-end-of-life)).
+9. **Builds are reproducible and traceable.** Package sources can be pinned to a dated snapshot mirror. The manifest records the snapshot timestamp, package versions and their recent CVE fixes, source commit and image sha256. A weekly scheduled rebuild of `main` (build, test, promote) picks up security updates. Each image goes through the pipeline on its own: one image's failure never holds back another image's update. An image is no longer built once upstream stops supporting its release for free: a rebuild without fixes would only look fresh ([pipeline.md](pipeline.md#when-an-image-reaches-its-end-of-life)).
 
 10. **Security defaults are part of the image.** No SSH host keys in the image (generated on first boot). IMDSv2 expected. No baked-in credentials or default passwords. No leftover build logs or caches.
 
@@ -39,7 +39,7 @@ sal-ami builds minimal-size AMIs for popular OS images: Ubuntu and Debian so far
 
 12. **Distro-agnostic structure, Ubuntu first.** Pipeline stages (build raw image, publish, test) are generic. Only the bootstrap step is distro-specific, so others can be added without restructuring, as Debian was ([how](building.md#add-a-release-or-distro)).
 
-13. **Public AMIs come later, but we design for them.** No private data in images, deterministic naming, regional copies, an SSM parameter for "latest". Nothing is made public until the pipeline, tests and security posture are solid.
+13. **The images are public, the AMIs are not yet.** Every weekly or manual run on `main` puts the images it promoted on a GitHub Release, for anyone to download. So nothing private goes into an image. The AMIs stay private and in one region. Public AMIs and regional copies come later, and we design for them: deterministic naming, an SSM parameter for "latest". They wait until the pipeline, tests and security posture are solid.
 
 ## Layout
 
@@ -48,9 +48,9 @@ images.json                 the images CI builds, and until when
 build.sh                    <distro> <release> <arch> -> out/<image>/{image.raw,manifest.json,packages.tsv}
 lib/                        shared build steps (disk, bootstrap, nano, bootloader, finalize)
 distros/<distro>/           config.sh (packages, mirrors, what tests expect), excluded files, size budgets
-publish/                    raw image -> snapshot -> AMI, promotion, retention; the IAM policies are in iam/
+publish/                    raw image -> snapshot -> AMI, promotion, GitHub Release, retention; the IAM policies are in iam/
 tests/                      image checks, QEMU boot test, EC2 smoke test and benchmark, lint, script tests
 bench/                      benchmark results, and the script that makes the docs from them
-metrics/, site/             size and boot time of every main build, and the page that charts them
+metrics/, site/             size, boot time and package changes of every main build, and the page that shows them
 .github/workflows/build.yml the pipeline (pipeline.md)
 ```

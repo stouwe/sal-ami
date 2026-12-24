@@ -244,8 +244,9 @@ the SSM parameter at the image before it (the newest three are kept):
 4. Reboots (in CI only after the last upgrade: files still in use stay on the disk, so that takes the most space) and
    runs the usual second-boot checks. The newest installed kernel must be running and pass the module,
    data file and initrd checks of `tests/check-image.sh` ([tests/content-checks.sh](../tests/content-checks.sh)).
-   Another update must find nothing left to do; updates that Ubuntu phases in and doesn't offer this machine
-   yet are listed, not failed.
+   Another upgrade must find nothing left to do, with the package lists the upgrade used; updates that Ubuntu
+   phases in and doesn't offer this machine yet are listed, not failed, and so are packages that reached the
+   mirror after the upgrade.
 5. After the last upgrade, runs `apt-get autoremove --purge` and reports free space again.
 
 The result says how many of the upgrades had a new kernel, as in `Kernel upgrades tested: 3 of 3`. With fewer than
@@ -280,7 +281,8 @@ or snapshot service that couldn't be reached during the build or the upgrade ste
 - QEMU, not EC2.
 - CI's arm64 runners have no KVM. The test takes 25 minutes (trixie, nano noble) to an hour (resolute) there and takes fewer samples of
   the free space.
-- The result depends on what is pending that day. A mirror that changes or fails during the run can fail it.
+- The result depends on what is pending that day. A mirror that changes during `apt-get dist-upgrade` or fails
+  during the run can fail it.
 - Very short dips in free space can fall between two samples.
 - A reboot can hang in QEMU's firmware, before anything of the image runs: the last line in the serial log is
   `reboot: machine restart` and one CPU stays busy. Seen on one machine, with OVMF 2025.11 and KVM, in 4 of about 35
