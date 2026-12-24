@@ -43,5 +43,6 @@ tests/boot-links-test.sh
 tests/metrics-test.sh
 tests/changes-test.sh
 tests/release-test.sh
+tests/promote-test.sh
 
 echo "LINT PASSED"

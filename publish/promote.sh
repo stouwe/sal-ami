@@ -3,7 +3,9 @@
 # stays "candidate": AWS won't delete a snapshot an AMI uses), and point the SSM "latest" parameter for its distro/release/arch at the newest promoted AMI.
 # Usage: publish/promote.sh <distro> <release> <arch>     e.g. publish/promote.sh ubuntu noble amd64
 # Input:  out/<distro>-<release>-<arch>/ami.json   (from publish/publish.sh), or AMI_ID=ami-...
-# Output: out/<distro>-<release>-<arch>/promote.json   (publish/release.py releases what it calls promoted)
+# Output: out/<distro>-<release>-<arch>/promote.json
+#         In GitHub Actions also an annotation "Promoted <distro> <release> <arch>" with the AMI id, its name and the
+#         image's sha256: publish/release.py releases the images that have one.
 # Env:    AWS_REGION, SSM_PREFIX (default /sal-ami; the promote policy allows only parameter/sal-ami/*).
 #         The parameter is $SSM_PREFIX/<distro>/<release>/<arch>/latest (data type aws:ec2:image).
 #
@@ -130,3 +132,4 @@ jq -n --arg image_id "$AMI" --arg name "$NAME" --arg region "$AWS_REGION" --arg 
   --arg latest "$NEWEST_AMI" --arg sha "$IMG_SHA" '{image_id: $image_id, name: $name, region: $region, status: "promoted",
   image_sha256: $sha, latest_parameter: $parameter, latest: $latest}' > "$OUT/promote.json"
 cat "$OUT/promote.json"
+[[ -z "${GITHUB_ACTIONS:-}" ]] || echo "::notice title=Promoted $DISTRO $RELEASE $ARCH::$AMI $NAME sha256 $IMG_SHA"
