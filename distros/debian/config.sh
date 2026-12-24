@@ -21,12 +21,14 @@ fi
 
 # Everything beyond minbase must be listed; --no-install-recommends is used.
 #  linux-image-cloud-*    Debian's kernel for cloud VMs (ENA, NVMe, virtio), as in its official EC2 images;
-#                         35 MB installed instead of 106
+#                         35 MB installed instead of 106 on trixie, 106 instead of 401 on bookworm, whose
+#                         modules are not compressed
 #  systemd-sysv           provides /sbin/init
 #  netplan.io             renderer cloud-init drives (-> systemd-networkd). cloud-init could write networkd
 #                         files itself (~6 MB less), but calls that renderer experimental and only sets up
 #                         EC2's policy routing for secondary network interfaces through netplan; without it
-#                         replies from those interfaces' addresses leave through the wrong one
+#                         replies from those interfaces' addresses leave through the wrong one. bookworm's
+#                         cloud-init (22.4) doesn't set that up at all: doc/known-gaps.md
 #  systemd-resolved       /etc/resolv.conf points at its stub
 #  systemd-timesyncd      time sync (from Amazon Time Sync, see lib/bootstrap.sh)
 #  cloud-guest-utils      growpart, so the root fs grows to the launched volume size

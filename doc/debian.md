@@ -36,8 +36,11 @@ On bookworm they are 92, because its kernel packages don't compress them. It fit
 
 ## Debian 12 and 13 compared
 
-Same package list, settings and tests. What differs on bookworm, and why:
+Both come from the same config and pass the same tests, which use one network interface. What differs on bookworm, and why:
 
+- **A second network interface doesn't work by itself.** cloud-init 22.4 gives it an address but, unlike 25.1 on trixie, no
+  policy routing: replies from its address leave through the first interface, and EC2 drops them. Use trixie for that, or
+  add the routing rules yourself.
 - **Kernel modules are not compressed** (Linux 6.1). That is nearly all of the difference in size, and it makes each extra
   kernel take 125 MiB instead of 55 during an upgrade ([upgrade-test.md](upgrade-test.md)).
 - `virtio-pci` is a module too, not built in. It is in the initrd, like virtio-blk.
@@ -46,7 +49,7 @@ Same package list, settings and tests. What differs on bookworm, and why:
 - `netbase` (`/etc/services`, `/etc/protocols`) is listed explicitly: on trixie Python brings it.
 - udev's files are packaged under `/lib` instead of `/usr/lib`, so dpkg needs the excludes for the device name database in that
   form too. The build writes them to `/etc/dpkg/dpkg.cfg.d/04-unused-data-lib`.
-- cloud-init is 22.4 instead of 25.1, so newer user-data keys are not there. It brings `isc-dhcp-client`; on trixie `dhcpcd-base`.
+- cloud-init 22.4 also lacks the user-data keys that newer versions added. It brings `isc-dhcp-client`; on trixie `dhcpcd-base`.
 
 On both, the first kernel upgrade on an instance also installs `apparmor`, which the kernel package recommends, and on
 bookworm `firmware-linux-free` (small).
@@ -67,7 +70,7 @@ so boot setup, SSH and time sync defaults are the same.
   - USB, so also usbip (USB over the network), and on arm64 HID.
 - **Network**: cloud-init, netplan, systemd-networkd, as on Ubuntu. cloud-init can write networkd files without
   netplan (about 6 MiB less), but calls that renderer experimental, and it sets up policy routing for secondary
-  network interfaces only through netplan.
+  network interfaces only through netplan, and only [on trixie](#debian-12-and-13-compared).
 - **apt sources**: `deb.debian.org`, `main` only, without `deb-src` and backports. Debian's cloud-init leaves the
   image's `/etc/apt/sources.list` alone; for user-data to replace it, set `apt: {preserve_sources_list: false}`.
 - **Not in Debian**: `ec2-instance-connect`. SSH keys come from the launch key pair or user-data. An EC2 Instance
