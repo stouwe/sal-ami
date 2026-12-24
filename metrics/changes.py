@@ -86,6 +86,10 @@ def state(manifest):
                            for s in items(manifest["sources"], list, "sources")]}
     if (n := sum(len(s["packages"]) for s in checked["sources"])) > MAX_PACKAGES:
         raise Invalid(f"{n} packages, more than {MAX_PACKAGES}")
+    # The packages whose own version is not their source package's, such as Debian's rebuilds: 1.0-1+b1 of 1.0-1.
+    versions = need(isinstance(value := manifest.get("packages", {}), dict), "packages", value)
+    checked["versions"] = {p: text(versions[p], VERSION, "version") for s in checked["sources"] for p in s["packages"]
+                           if versions.get(p, s["version"]) != s["version"]}
     return checked
 
 
@@ -142,10 +146,11 @@ def diff(old, new):
             u["cves"] = None if cves is None else sorted(set(cves), key=cve_key)
         upgraded.append(u)
 
-    def only(a, b):
-        return [{"package": p, "version": s["version"]} for p, s in sorted((v for n, v in a.items() if n not in b), key=lambda v: v[0])]
+    def only(a, b, versions):
+        return [{"package": p, "version": versions.get(p, s["version"])}
+                for p, s in sorted((v for n, v in a.items() if n not in b), key=lambda v: v[0])]
     changes = {"used_bytes_change": new["used_bytes"] - old["used_bytes"], "upgraded": upgraded,
-               "added": only(after, before), "removed": only(before, after)}
+               "added": only(after, before, new["versions"]), "removed": only(before, after, old["versions"])}
     if (size := len(json.dumps(changes))) > MAX_CHANGES:
         raise Invalid(f"the changes take {size} bytes, more than {MAX_CHANGES}")
     return changes
@@ -187,7 +192,8 @@ def last_build(path, image):
         return None
     try:
         f = load(path)
-        old = state({"built_at": f.get("time"), "root_used_bytes": f.get("used_bytes"), "sources": f.get("sources")})
+        old = state({"built_at": f.get("time"), "root_used_bytes": f.get("used_bytes"), "sources": f.get("sources"),
+                     "packages": f.get("packages", {})})
         return need(old, "file: no source packages", old) | {"image_id": text(f.get("image_id"), AMI, "image_id")}
     except Invalid as e:
         warn(f"No comparison: {image}", f"its last build can't be read, starting anew: {e}")
@@ -224,7 +230,7 @@ def record(artifacts, records, data):
             # One source per line, for readable commits; without the changelogs.
             sources = ",\n".join(json.dumps({k: s[k] for k in ("source", "version", "packages")}) for s in new["sources"])
             files[path] = (f'{{"image_id": "{build["image_id"]}", "time": "{new["time"]}", "used_bytes": {new["used_bytes"]}, '
-                           f'"sources": [\n{sources}\n]}}\n')
+                           f'"packages": {json.dumps(new["versions"])}, "sources": [\n{sources}\n]}}\n')
             line = {k: build[k] for k in ("time", "commit", "run", "distro", "release", "arch", "image_id")}
             line["previous"] = old["image_id"] if old else None   # null: nothing to compare with
             if old:

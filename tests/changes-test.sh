@@ -79,11 +79,11 @@ source_() {
   jq -nc --arg s "$1" --arg v "$2" --arg p "$3" '{source: $s, version: $v, packages: ($p / ","),
     changelog: (if $ARGS.positional == [] then null else $ARGS.positional end)}' --args -- "${@:4}"
 }
-# manifest <file> <built_at> <used bytes>, sources on stdin
+# manifest <file> <built_at> <used bytes> [packages: {name: version}], sources on stdin
 manifest() {
   mkdir -p "$(dirname "$1")"
-  jq -s --arg t "$2" --argjson used "$3" '{distro: "d", release: "r", arch: "amd64", built_at: $t, root_used_bytes: $used,
-    package_count: 200, packages: {}, source_commit: env.GITHUB_SHA, sources: .}' >"$1"
+  jq -s --arg t "$2" --argjson used "$3" --argjson packages "${4:-{\}}" '{distro: "d", release: "r", arch: "amd64", built_at: $t, root_used_bytes: $used,
+    package_count: 200, packages: ($ARGS.named.packages // {}), source_commit: env.GITHUB_SHA, sources: .}' >"$1"
 }
 D() { python3 -I "$ROOT/metrics/changes.py" diff "$TMP/old.json" "$TMP/new.json"; }
 
@@ -103,7 +103,7 @@ D() { python3 -I "$ROOT/metrics/changes.py" diff "$TMP/old.json" "$TMP/new.json"
   source_ linux-signed-aws 7.0.0-1021.21 linux-image-7.0.0-1021-aws
   source_ linux-aws-7.0 7.0.0-1021.21 linux-tools-7.0.0-1021-aws
   source_ linux-signed-amd64 6.12.115+1 linux-image-6.12.115+deb13-cloud-amd64,linux-image-cloud-amd64
-} | manifest "$TMP/old.json" 2026-01-01T00:00:00Z 300000000
+} | manifest "$TMP/old.json" 2026-01-01T00:00:00Z 300000000 '{"gone": "1+b2", "gone-data": "1", "sudo": "1.9-3+b1"}'
 { source_ openssl 3.0.13-0ubuntu3.10 libssl3t64,openssl "3.0.13-0ubuntu3.10 CVE-2026-0010 CVE-2026-10000" \
     "3.0.13-0ubuntu3.10~pre CVE-2025-0001" "3.0.13-0ubuntu3.9 CVE-2026-0009" "3.0.13-0ubuntu3.8 CVE-2026-0008"
   source_ sudo 1.9-3 sudo "1.9-3 CVE-2026-0003"
@@ -122,7 +122,7 @@ D() { python3 -I "$ROOT/metrics/changes.py" diff "$TMP/old.json" "$TMP/new.json"
   source_ linux-aws-7.3 7.3.0-1001.1 linux-tools-7.3.0-1001-aws "7.3.0-1001.1 CVE-2026-0073" "7.0.0-1021.21 CVE-2026-0021"
   source_ linux-signed-amd64 6.12.122+1 linux-image-6.12.122+deb13-cloud-amd64,linux-image-cloud-amd64 "6.12.122+1 CVE-2026-0122" \
     "6.12.116+1 CVE-2026-0116" "6.12.115+2 CVE-2026-0115" "6.12.115+1 CVE-2026-0111"
-} | manifest "$TMP/new.json" 2026-01-02T00:00:00Z 301000000
+} | manifest "$TMP/new.json" 2026-01-02T00:00:00Z 301000000 '{"curl": "1:8+b1", "sudo": "1.9-3+b1"}'
 D >"$TMP/diff.json"
 u() { jq -c --arg s "$1" '.upgraded[] | select(.source == $s) | del(.source)' "$TMP/diff.json"; }
 check "diff: CVEs of the entries above the old version, newest first" \
@@ -142,9 +142,9 @@ check "diff: so is Debian's, with the uploads in between" \
 check "diff: a kernel from another source package: CVEs unknown" \
   '{"from":"7.0.0-1021.21","to":"7.3.0-1001.1","from_source":"linux-aws-7.0","cves":null}' "$(u linux-aws-7.3)"
 check "diff: nothing about unchanged packages, nor about linux-meta and linux-signed" 11 "$(jq '.upgraded | length' "$TMP/diff.json")"
-check "diff: added, also from a source package that was there" '[{"package":"curl","version":"8"},{"package":"libpam-systemd","version":"257"}]' \
+check "diff: added, with its own version, also from a source package that was there" '[{"package":"curl","version":"1:8+b1"},{"package":"libpam-systemd","version":"257"}]' \
   "$(jq -c .added "$TMP/diff.json")"
-check "diff: removed" '[{"package":"gone","version":"1"},{"package":"gone-data","version":"1"}]' "$(jq -c .removed "$TMP/diff.json")"
+check "diff: removed, with its own version" '[{"package":"gone","version":"1+b2"},{"package":"gone-data","version":"1"}]' "$(jq -c .removed "$TMP/diff.json")"
 check "diff: size" 1000000 "$(jq .used_bytes_change "$TMP/diff.json")"
 cp "$TMP/new.json" "$TMP/old.json"
 check "diff: nothing changed" '{"used_bytes_change":0,"upgraded":[],"added":[],"removed":[]}' "$(D | jq -c .)"
@@ -177,6 +177,8 @@ build 3 04 3 '.sources[0].source = "<img src=x>"';    unchanged "record: HTML in
 build 3 04 3 '.sources[0].version = "3\n::error::x"'; unchanged "record: a line break in a version" 1
 check "record: hostile text is quoted in the log" 1 "$(wc -l <"$TMP/log")"
 build 3 04 3 '.sources[0].version = "-3"';            unchanged "record: a version that looks like an option" 1
+build 3 04 3 '.packages = {"foo": "<img src=x>"}';     unchanged "record: HTML in a package's own version" 1
+build 3 04 3 '.packages = ["foo"]';                   unchanged "record: the wrong type of packages" 1
 build 3 04 3 '.sources[0].packages = {"a": 1}';       unchanged "record: the wrong type" 1
 build 3 04 3 '.sources[0].changelog[0] = "2 CVE-2026-0002)](http://x"'; unchanged "record: more than a CVE id" 1
 build 3 04 3 '.sources[0].changelog = {"oldest": "1", "cves": {}}'; unchanged "record: the wrong kind of changelog" 1
@@ -216,10 +218,23 @@ build 7 08 3
 check "record: and then it goes on" "$((n + 2)) ami-00000006 0" "$(wc -l <"$DATA/changes.jsonl") $(tail -1 "$DATA/changes.jsonl" | jq -r .previous) $(grep -c '::warning' "$TMP/log")"
 build 3 09 3
 check "record: a build without changes is a record too" '[]' "$(tail -1 "$DATA/changes.jsonl" | jq -c .upgraded)"
+
+# The packages of the last build have the versions that are not their source package's.
+build 8 10 3 '.packages = {foo: "3", bar: "1+b1", baz: "1"} | .sources += [{source: "bar", version: "1", packages: ["bar", "baz"], changelog: null}]'
+check "record: only the versions that differ are kept" '{"bar":"1+b1"}' "$(jq -c .packages "$DATA/packages/d-r-amd64.json")"
+cp -r "$DATA" "$TMP/data2"
+build 9 11 3
+check "record: a removed package has its own version" '[{"package":"bar","version":"1+b1"},{"package":"baz","version":"1"}]' \
+  "$(tail -1 "$DATA/changes.jsonl" | jq -c .removed)"
+rm -r "$DATA"; mv "$TMP/data2" "$DATA"
+jq -c 'del(.packages)' "$DATA/packages/d-r-amd64.json" >"$TMP/m"; mv "$TMP/m" "$DATA/packages/d-r-amd64.json"
+build 9 11 3
+check "record: a last build from before that was kept can be compared with too" 'ami-00000008 ["bar","baz"] 0' \
+  "$(tail -1 "$DATA/changes.jsonl" | jq -r '"\(.previous) \(.removed | map(.package))"') $(grep -c '::warning' "$TMP/log" || true)"
 jq -nc '{distro: "d", release: "other", arch: "amd64", image_id: "ami-0000000other"}' >"$TMP/m"
 for n in $(seq 40); do jq -c --arg id "ami-0000000$n" '.image_id = $id' <(tail -1 "$DATA/changes.jsonl"); done >>"$TMP/m"
 mv "$TMP/m" "$DATA/changes.jsonl"
-build 50 10 2
+build 50 12 2
 check "record: the newest 30 per image are kept" "other $(seq -s' ' 12 40) 50" "$(ids)"
 
 [[ $FAILS == 0 ]] || { echo "$FAILS test(s) failed"; exit 1; }

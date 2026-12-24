@@ -13,7 +13,8 @@ Two places say what changed in the images, from the same comparison ([metrics/ch
 - **Upgrades, per source package.** A kernel upgrade is one line, `linux-aws 7.0.0-1021.21 → 7.0.0-1022.22`, although its
   package names contain the version. Ubuntu's `linux-meta-*` and `linux-signed-*` are left out when they are for that same
   kernel.
-- **Added and removed packages**, by the name you install them with.
+- **Added and removed packages**, by the name you install them with, and with the package's own version. That can differ from
+  its source package's, which the upgrades show: Debian's rebuild `1.0-1+b1` is of source `1.0-1`.
 - **The CVEs each upgrade fixes**, and the change in disk use.
 
 ### Where the CVEs come from

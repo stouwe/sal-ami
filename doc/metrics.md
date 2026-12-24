@@ -23,7 +23,7 @@ One JSON object per line, one line per AMI:
 `data/changes.jsonl` says what changed: one line per build with the packages it upgraded, added and removed, the CVEs that
 fixes, and the change in used space ([releases.md](releases.md#what-the-notes-say)). `previous` is the AMI it was compared
 with, null if there was nothing to compare with: an image's first record, or one after a damaged file. It keeps the newest 30 builds of each image. To compare with, `data/packages/<image>.json` has the packages of
-the image's newest build only (14 KB). These start with the first build whose manifest lists source packages.
+the image's newest build only (14 KB); under `packages`, the versions of those whose version is not their source package's. These start with the first build whose manifest lists source packages.
 
 Times that were not measured are null. Not recorded: account, subnet, instance ids, or anything else about the AWS setup.
 
