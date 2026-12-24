@@ -103,8 +103,11 @@ def fixed(source, old_version, same_source):
     log = source["changelog"]
     if log is None:
         return None, True
-    cves = {c for version, ids in log["cves"].items() if newer(version, old_version) for c in ids}
-    complete = same_source and not newer(log["oldest"], old_version)
+    try:
+        cves = {c for version, ids in log["cves"].items() if newer(version, old_version) for c in ids}
+        complete = same_source and not newer(log["oldest"], old_version)
+    except Invalid:   # an entry with a version that dpkg doesn't accept
+        return None, True
     return (sorted(cves, key=cve_key) if cves or complete else None), complete
 
 
@@ -123,6 +126,9 @@ def diff(old, new):
             upgrades.setdefault((b["source"], b["version"], a["source"], a["version"]), b)
     upgraded = []
     for (source, to, old_source, version), s in sorted(upgrades.items()):
+        # Ubuntu builds a kernel from three source packages (linux-aws, linux-meta-aws, linux-signed-aws): one line.
+        if (main := re.sub("^linux-(meta|signed)-", "linux-", source)) != source and any(k[:2] == (main, to) for k in upgrades):
+            continue
         u = {"source": source, "from": version, "to": to}
         if old_source != source:   # Ubuntu's kernel for 24.04 moves from linux-aws-7.0 to linux-aws-7.3, for example
             u["from_source"] = old_source

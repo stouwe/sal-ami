@@ -115,6 +115,7 @@ mkdir "$TMP/dl"
 for f in $(assets 05); do file "$f" >"$TMP/dl/$f"; done
 check "first release: SHA256SUMS covers every other file" "5 0" "$(wc -l <"$TMP/dl/SHA256SUMS") $(cd "$TMP/dl" && sha256sum --quiet -c SHA256SUMS >&2; echo $?)"
 check "first release: notes" "1 1" "$(grep -c '^The first release of this image' "$FAKE/notes.md") $(grep -c 'zstd -d sal-ami-ubuntu-r-amd64-2026-01-05.raw.zst' "$FAKE/notes.md")"
+check "first release: notes without line breaks inside paragraphs" 0 "$(grep -A1 -E '^[A-Z].*[a-z,]$' "$FAKE/notes.md" | grep -c '^[a-z]' || true)"
 check "re-run: nothing written" "0 " "$(release 05) $(writes)"
 
 # --- The next week, with an upgrade ---

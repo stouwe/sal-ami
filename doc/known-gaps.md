@@ -1,6 +1,6 @@
 # Known gaps
 
-- **The AMIs are private, and in one region.** Public AMIs and regional copies come later (principle 13 in
+- **The AMIs are private, and in one region.** Others can [download the images](releases.md) and register them. Public AMIs and regional copies come later (principle 13 in
   [project_principles.md](project_principles.md)).
 - **Not tested in IPv6-only subnets.** Time sync uses only the IPv4 address of Amazon Time Sync (169.254.169.123, not
   fd00:ec2::123), and nano's `sal-init` only that of the metadata service.
@@ -10,5 +10,7 @@
 - **arm64 boots in CI are emulated**: GitHub's arm runners have no KVM. The QEMU test also doesn't cover ENA, on either
   architecture. Only the EC2 smoke test covers both, so a pull request from a fork, which gets none, is tested less.
 - **Upgrades are tested in QEMU only**, not on EC2 ([limits](upgrade-test.md#limits)).
+- **The release notes don't name every fixed CVE**, and of the kernel's only a part
+  ([how many](releases.md#where-the-cves-come-from)).
 - **Untested `main` candidates are pruned like any other.** If the smoke test couldn't run (exit 2), its AMI may be
   gone before somebody runs the test again. A new run is then the only way.

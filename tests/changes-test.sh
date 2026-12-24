@@ -37,6 +37,7 @@ entry() { printf '%s (%s) stable; urgency=medium\n\n  * %s\n\n -- T <t@t>  Thu, 
 package openssl 1:3.0-2+b1 "openssl (1:3.0-2)"   # the smaller file, without a changelog
 entry native 5 "CVE-2025-0005" | package native 5 "" changelog.gz
 echo "Changes in 9.9: CVE-2020-0001" | package upstream-only 9.9 "" changelog.gz
+package broken 1 ""; echo "not a package" >"$R/var/cache/apt/archives/broken_1_amd64.deb"
 for n in $(seq 25 -1 1); do entry long "$n" "CVE-2026-00$((n + 10))"; done | package long 25 "" changelog.Debian.gz
 sources() { python3 "$ROOT/lib/sources.py" "$R" "$TMP/sources.json" >"$TMP/log"; }
 sources
@@ -46,6 +47,7 @@ check "sources: packages grouped, source version, CVE ids per changelog entry" \
   "$(s openssl '[.version, .packages, .changelog]')"
 check "sources: a package without a Debian revision" '{"oldest":"5","cves":{"5":["CVE-2025-0005"]}}' "$(s native .changelog)"
 check "sources: upstream's changelog is not the package's" null "$(s upstream-only .changelog)"
+check "sources: a broken package is no error" null "$(s broken .changelog)"
 check "sources: the newest 20 entries" '["6",20]' "$(s long '[.changelog.oldest, (.changelog.cves | length)]')"
 rm "$R"/var/cache/apt/archives/{native,libssl3}_*
 entry upstream-only 9.9 "CVE-2020-0001" | package upstream-only 9.9 "" changelog.Debian.gz
@@ -75,9 +77,11 @@ D() { python3 -I "$ROOT/metrics/changes.py" diff "$TMP/old.json" "$TMP/new.json"
   source_ short 1.0-1 short 1.0-1
   source_ shorter 1.0-1 shorter 1.0-1
   source_ back 2 back 1
+  source_ odd 1 odd 1
   source_ gone 1 gone,gone-data null
   source_ systemd 257 systemd 1
   source_ linux-aws 7.0.0-1021.21 linux-modules-7.0.0-1021-aws,linux-modules-extra 7.0.0-1001.1
+  source_ linux-meta-aws 7.0.0-1021.21 linux-aws 7.0.0-1001.1
   source_ linux-aws-7.0 7.0.0-1021.21 linux-tools-7.0.0-1021-aws 7.0.0-1001.1
   source_ linux-signed-amd64 6.12.121+1 linux-image-6.12.121+deb13-cloud-amd64,linux-image-cloud-amd64 6.12.1-1
 } | manifest "$TMP/old.json" 2026-01-01T00:00:00Z 300000000
@@ -88,10 +92,12 @@ D() { python3 -I "$ROOT/metrics/changes.py" diff "$TMP/old.json" "$TMP/new.json"
   source_ nolog 2 nolog null
   source_ short 1.0-5 short 1.0-3 '{"1.0-4": ["CVE-2026-0004"]}'
   source_ shorter 1.0-5 shorter 1.0-3
+  source_ odd 2 odd 1 '{"2:": ["CVE-2026-0006"]}'
   source_ back 1 back 0 '{"1": ["CVE-2026-0005"]}'
   source_ systemd 257 systemd,libpam-systemd 1
   source_ curl 8 curl null
   source_ linux-aws 7.0.0-1022.22 linux-modules-7.0.0-1022-aws,linux-modules-extra 7.0.0-1001.1 '{"7.0.0-1022.22": ["CVE-2026-0022"]}'
+  source_ linux-meta-aws 7.0.0-1022.22 linux-aws 7.0.0-1001.1
   source_ linux-aws-7.3 7.3.0-1001.1 linux-tools-7.3.0-1001-aws 7.0.0-1001.1 '{"7.3.0-1001.1": ["CVE-2026-0073"], "7.0.0-1021.21": ["CVE-2026-0021"]}'
   source_ linux-signed-amd64 6.12.122+1 linux-image-6.12.122+deb13-cloud-amd64,linux-image-cloud-amd64 6.12.1-1
 } | manifest "$TMP/new.json" 2026-01-02T00:00:00Z 301000000
@@ -103,12 +109,13 @@ check "diff: an upgrade that names no CVEs" '{"from":"2026a","to":"2026b","cves"
 check "diff: no changelog, CVEs unknown" '{"from":"1","to":"2","cves":null}' "$(u nolog)"
 check "diff: a changelog that starts after the old version may miss some" '{"from":"1.0-1","to":"1.0-5","cves":["CVE-2026-0004"],"more":true}' "$(u short)"
 check "diff: and when it names none, they are unknown" '{"from":"1.0-1","to":"1.0-5","cves":null}' "$(u shorter)"
+check "diff: a changelog entry with a version dpkg can't compare" '{"from":"1","to":"2","cves":null}' "$(u odd)"
 check "diff: a downgrade fixes nothing" '{"from":"2","to":"1","downgraded":true,"cves":null}' "$(u back)"
 check "diff: Ubuntu's kernel is one upgrade" '{"from":"7.0.0-1021.21","to":"7.0.0-1022.22","cves":["CVE-2026-0022"]}' "$(u linux-aws)"
 check "diff: so is Debian's" '{"from":"6.12.121+1","to":"6.12.122+1","cves":[]}' "$(u linux-signed-amd64)"
 check "diff: a kernel from another source package" \
   '{"from":"7.0.0-1021.21","to":"7.3.0-1001.1","from_source":"linux-aws-7.0","cves":["CVE-2026-0073"],"more":true}' "$(u linux-aws-7.3)"
-check "diff: nothing about unchanged packages" 9 "$(jq '.upgraded | length' "$TMP/diff.json")"
+check "diff: nothing about unchanged packages" 10 "$(jq '.upgraded | length' "$TMP/diff.json")"
 check "diff: added, also from a source package that was there" '[{"package":"curl","version":"8"},{"package":"libpam-systemd","version":"257"}]' \
   "$(jq -c .added "$TMP/diff.json")"
 check "diff: removed" '[{"package":"gone","version":"1"},{"package":"gone-data","version":"1"}]' "$(jq -c .removed "$TMP/diff.json")"

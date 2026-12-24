@@ -20,6 +20,11 @@ One JSON object per line, one line per AMI:
 | `boot.kernel_s`, `boot.userspace_s` | systemd's boot times (kernel includes the initrd) | `smoke-test.json` |
 | `reboot.*` | the same for the reboot; `ssh_s` counts from the reboot command | `smoke-test.json` |
 
+`data/changes.jsonl` says what changed: one line per build with the packages it upgraded, added and removed, the CVEs that
+fixes, and the change in used space ([releases.md](releases.md#what-the-notes-say)). `previous` is the AMI it was compared
+with, null for an image's first record. It keeps the newest 30 builds of each image. To compare with, `data/packages/<image>.json` has the packages of
+the image's newest build only (14 KB). These start with the first build whose manifest lists source packages.
+
 Times that were not measured are null. Not recorded: account, subnet, instance ids, or anything else about the AWS setup.
 
 **Boot times are noisy.** It is one boot per image, on the Spot type that is cheapest at that moment, and the smoke test
@@ -37,8 +42,11 @@ The `metrics` job in `build.yml` runs after the smoke tests of all images, on `m
    pattern and drops everything else. An image that failed is left out; so is one with unexpected content, with a warning.
 2. `metrics/update.sh` adds the new lines, copies `site/index.html` and commits to `gh-pages`. If another run pushed
    first, it starts again from the new tip. It never force-pushes.
+3. As part of that, `metrics/changes.py` compares each image's packages with those of its last recorded build, with the same kind
+   of checks. A build that is not newer than that one, such as an older run that finished late, gets no change record. If the
+   comparison fails, that is a warning, and the measurements are still recorded.
 
-It is the only job with `contents: write`, and it has no AWS credentials.
+It has `contents: write`, which only the [release job](releases.md#a-release) has too, and no AWS credentials.
 
 If [bench/results](../bench/README.md) has benchmark sessions, the page also compares with the official images. It shows the
 newest session that includes official images and has at least 3 launches per image, reduced to `data/bench.json`.
@@ -50,7 +58,7 @@ the current one. To try it, put data next to it and serve the directory:
 
     git fetch origin gh-pages
     mkdir -p out/site/data && cp site/index.html out/site/
-    git show origin/gh-pages:data/metrics.jsonl > out/site/data/metrics.jsonl
+    for f in metrics changes; do git show origin/gh-pages:data/$f.jsonl > out/site/data/$f.jsonl; done
     python3 -m http.server --directory out/site
 
 ## Adding a metric

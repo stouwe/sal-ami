@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>sal-ami: image size and boot time</title>
 <link rel="icon" href="data:,">
-<!-- Reads data/metrics.jsonl and data/bench.json next to it (doc/metrics.md). No build step, no dependencies.
+<!-- Reads data/metrics.jsonl, data/changes.jsonl and data/bench.json next to it (doc/metrics.md). No build step, no dependencies.
      Data only reaches the page through textContent and attributes set by svg() and el(). -->
 <style>
 :root {
@@ -51,6 +51,13 @@ details .scroll { max-height: 480px; overflow-y: auto; }
 .track { display: flex; align-items: center; gap: 6px; padding-right: 6em; }
 .track i { height: 14px; min-width: 2px; border-radius: 0 4px 4px 0; flex: none; }
 .track b { font-weight: 500; white-space: nowrap; }
+.build { margin-top: 12px; }
+.build p { font-size: 13px; }
+.build ul { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
+.build li { margin-top: 4px; overflow-wrap: anywhere; }
+.build li p { display: inline; }
+.build a { white-space: nowrap; }
+.build summary { color: var(--ink-2); }
 #tip { position: fixed; pointer-events: none; background: var(--surface); color: var(--ink); border: 1px solid var(--axis); border-radius: 6px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, .15); padding: 8px 10px; font-size: 12px; max-width: 260px; z-index: 1; }
 #tip div:first-child { font-weight: 600; }
@@ -66,6 +73,12 @@ details .scroll { max-height: 480px; overflow-y: auto; }
   <section id="latest" hidden>
     <h2>Latest images</h2>
     <div class="scroll"><table></table></div>
+  </section>
+
+  <section id="changes" hidden>
+    <div class="head"><h2>What changed</h2><select aria-label="Image"></select></div>
+    <p>The newest builds, each compared with the one before. The CVEs are those the distribution's changelog names for the new versions. One that is fixed without being named is missing, which is common for the kernel.</p>
+    <div></div>
   </section>
 
   <section id="size" hidden>
@@ -272,6 +285,43 @@ function bench(b) {
   section.hidden = false;
 }
 
+// What changed in the newest builds of one image. Data from metrics/changes.py; `cves` null means unknown.
+const BUILDS = 10, CVES = 10;
+function cveList(u, distro) {
+  if (u.downgraded) return ["an older version"];
+  if (!u.cves) return ["CVEs unknown"];
+  if (!u.cves.length) return ["names no CVEs"];
+  const site = distro.startsWith("debian") ? "https://security-tracker.debian.org/tracker/" : "https://ubuntu.com/security/";
+  const links = list => list.flatMap((c, i) => [i ? ", " : "", el("a", { href: site + c }, c)]);
+  const rest = u.cves.slice(CVES);
+  return [...links(u.cves.slice(0, CVES)), u.more ? " and possibly more" : "",
+    ...(rest.length ? [el("details", {}, el("summary", {}, `${rest.length} more`), ...links(rest))] : [])];
+}
+function build(r) {
+  const size = mib(r.used_bytes_change ?? 0);
+  const head = el("h3", {}, `${r.time.slice(0, 16).replace("T", " ")} UTC`);
+  const about = el("p", {}, `${r.image_id}, `, link(`commit/${r.commit}`, `commit ${r.commit.slice(0, 8)}`),
+    r.previous && Math.abs(size) >= .05 ? `, disk used ${size > 0 ? "+" : "−"}${fmt(Math.abs(size), "MiB", 1)}` : "");
+  const items = [
+    ...(r.upgraded ?? []).map(u => el("li", {}, el("b", {}, u.source),
+      ` ${u.from_source ? u.from_source + " " : ""}${u.from} → ${u.from_source ? u.source + " " : ""}${u.to}: `, el("p", {}, ...cveList(u, r.distro)))),
+    ...[["Added", r.added], ["Removed", r.removed]].filter(([, list]) => list?.length).map(([word, list]) =>
+      el("li", {}, `${word}: ${list.map(p => `${p.package} ${p.version}`).join(", ")}`)),
+  ];
+  return el("div", { className: "card build" }, head, about,
+    items.length ? el("ul", {}, ...items) : el("p", {}, r.previous ? "No package changes." : "The first recorded build of this image."));
+}
+function changes(rows) {
+  const section = $("#changes"), select = section.querySelector("select");
+  const images = new Map([...groupBy(rows, r => `${family(r)} ${r.arch}`)].sort());
+  select.append(...[...images.keys()].map(name => el("option", {}, name)));
+  const draw = () => section.lastElementChild.replaceChildren(...images.get(select.value).slice(-BUILDS).reverse().map(build));
+  select.onchange = draw;
+  draw();
+  if (repo) section.querySelector("p").append(" The ", link("releases", "weekly releases"), " have the images to download.");
+  section.hidden = false;
+}
+
 async function load(path) {
   const r = await fetch(path, { cache: "no-cache" });
   if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
@@ -299,6 +349,11 @@ load("data/metrics.jsonl").then(text => {
   table($("#all table"), rows.toReversed(), COLUMNS);
   $("#all").hidden = false;
 }).catch(e => fail(`Could not load the measurements (${e.message}).`));
+// Not there before the first build that recorded its source packages.
+load("data/changes.jsonl").then(text => {
+  const rows = text.split("\n").filter(Boolean).map(l => JSON.parse(l));
+  if (rows.length) changes(rows);
+}).catch(e => console.warn(e));
 load("data/bench.json").then(text => { const b = JSON.parse(text); if (b) bench(b); }).catch(e => console.warn(e));
 </script>
 </body>

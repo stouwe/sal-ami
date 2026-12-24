@@ -124,7 +124,7 @@ tests there before it was released.
 ## What changed
 
 Since the last release that has the same image. The CVEs are the ones that the distribution's changelog names for the
-new versions; one that is fixed without being named is missing here.""")
+new versions. One that is fixed without being named is missing here; kernels fix many more than their changelogs name.""")
 
     families = {}
     for r in images:
@@ -164,7 +164,8 @@ In the account that builds the AMIs, the newest one of an image is in an SSM par
     aws ssm get-parameter --name /sal-ami/{r['distro']}/{r['release']}/{r['arch']}/latest --query Parameter.Value --output text
 
 Only the newest {KEEP_IMAGES} releases keep their image files. The notes, manifests and checksums stay.""")
-    text = "\n".join(out) + "\n"
+    # GitHub shows a line break in a release's text as one: undo those inside the paragraphs above.
+    text = re.sub(r"(?<=[^\n|])\n(?=[\w`(\[])", " ", "\n".join(out)) + "\n"
     if len(text) <= MAX_BODY:
         return text
     if max_cves:

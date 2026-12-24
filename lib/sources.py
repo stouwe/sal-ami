@@ -14,12 +14,13 @@ import re
 import subprocess
 import sys
 import tarfile
+import zlib
 
 # The newest uploads only: Debian's kernel has hundreds, with thousands of CVEs. Weekly builds are 1 or 2 apart.
 # (Ubuntu cuts the changelogs in its packages at 10.)
 MAX_ENTRIES = 20
 FIELDS = "${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\t${source:Package}\t${source:Version}\n"
-ENTRY = re.compile(r"^[a-z0-9][a-z0-9+.-]* \(([^\s()]+)\) .*;.*urgency=", re.IGNORECASE)
+ENTRY = re.compile(r"^[a-z0-9][a-z0-9+.-]* \(([A-Za-z0-9][A-Za-z0-9.+:~-]{0,127})\) .*;.*urgency=", re.IGNORECASE)
 CVE = re.compile(r"\bCVE-[12][0-9]{3}-[0-9]{4,7}\b")
 
 
@@ -79,7 +80,10 @@ def main():
         for deb in sorted(files, key=os.path.getsize):
             if sources[key]["changelog"]:
                 break
-            sources[key]["changelog"] = parse(read_changelog(deb) or "")
+            try:
+                sources[key]["changelog"] = parse(read_changelog(deb) or "")
+            except (tarfile.TarError, OSError, EOFError, zlib.error) as e:   # release notes must not fail a build
+                print(f"no changelog from {os.path.basename(deb)}: {e}", file=sys.stderr)
 
     with open(output, "w", encoding="utf-8") as f:
         json.dump([sources[key] for key in sorted(sources)], f)
