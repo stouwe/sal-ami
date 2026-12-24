@@ -115,7 +115,8 @@ service answers over IPv4. sal-init doesn't use the service's IPv6 address.
 ## Kernel and bootloader
 
 There is no initramfs and there are no GRUB packages. The EFI system partition holds one GRUB binary and a
-fixed `grub.cfg`, both made at build time:
+fixed `grub.cfg`, both made at build time. On amd64 there is a second GRUB, for the types that boot by legacy BIOS
+([disk layout](building.md#disk-layout)); it reads the same `grub.cfg`.
 
 - `/boot/efi/EFI/BOOT/BOOTX64.EFI` (arm64: `BOOTAA64.EFI`), made from the release's own GRUB packages;
 - `/boot/efi/EFI/BOOT/grub.cfg` boots `/boot/vmlinuz`, and has a second entry for `/boot/vmlinuz.old`.
@@ -154,6 +155,19 @@ To rebuild it on an instance (amd64; for arm64 use `grub-efi-arm64-bin`, `arm64-
     sudo grub-mkimage -O x86_64-efi -p /EFI/BOOT -o /boot/efi/EFI/BOOT/BOOTX64.EFI \
       normal part_gpt fat ext2 search search_fs_uuid linux gzio echo ls cat test reboot halt serial terminal
     sudo apt-get purge --autoremove grub-efi-amd64-bin grub2-common grub-common
+
+And the one for legacy BIOS (amd64 only), which matters on instance types that boot by that:
+
+    sudo apt-get install grub-pc-bin grub2-common
+    sudo mkdir /var/tmp/grub
+    sudo cp /usr/lib/grub/i386-pc/boot.img /var/tmp/grub
+    sudo grub-mkimage -O i386-pc -p '(,gpt1)/EFI/BOOT' -o /var/tmp/grub/core.img biosdisk \
+      normal part_gpt fat ext2 search search_fs_uuid linux gzio echo ls cat test reboot halt serial terminal
+    sudo /usr/lib/grub/i386-pc/grub-bios-setup -d /var/tmp/grub /dev/nvme0n1
+    sudo rm -r /var/tmp/grub
+    sudo apt-get purge --autoremove grub-pc-bin grub2-common grub-common
+
+The warning that the BIOS boot partition is under 1 MiB is harmless. Tested in QEMU on `ubuntu-nano` 24.04 and `debian-nano`.
 
 This also installs Python, which stays: `apt purge python3-minimal` and `apt autoremove` if nothing else needs it.
 

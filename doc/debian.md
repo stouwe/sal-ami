@@ -69,8 +69,11 @@ so boot setup, SSH and time sync defaults are the same.
   architectures. It is built without some drivers the Ubuntu kernel has:
   - `efa` (and IPoIB, iSER): **no Elastic Fabric Adapter RDMA**. This matters for HPC and multi-node ML; install AWS's EFA
     driver or `linux-image-amd64`/`linux-image-arm64` there. Normal networking on EFA-capable instances uses ENA.
-  - `ipmi_si`: no IPMI. Only a Graviton `.metal` instance could use it; x86 `.metal` types boot legacy BIOS only, so
-    they can't run this UEFI image at all.
+  - `ipmi_si`: no IPMI. Only bare metal could use it, and there none was found that works ([size.md](size.md#kernel-modules)).
+  - EDAC and hwmon: on bare metal no reports of memory errors from the memory controller, and no temperature sensors. On c5n.metal
+    the Ubuntu image has both. Power limits (RAPL) and thermal zones are there. On bookworm also no `intel_idle`, no machine-check
+    handling (`CONFIG_X86_MCE`) and no loading of CPU microcode. The generic kernel (`linux-image-amd64`)
+    was not tested on bare metal.
   - The whole graphics layer (`CONFIG_DRM`), including the helpers NVIDIA's display module links against. On GPU
     instances, install the generic kernel (`linux-image-amd64`/`linux-image-arm64`) before NVIDIA's driver. Not tested.
   - USB, so also usbip (USB over the network), and on arm64 HID.
@@ -98,7 +101,8 @@ Compared with the package manifests of `debian-13-ec2-amd64` (337 packages) and 
 official images also have:
 
 - `unattended-upgrades`: **this image does not install security updates by itself**, like our Ubuntu images;
-- the signed shim and GRUB (UEFI Secure Boot) and BIOS GRUB (Xen and x86 `.metal` types): ours is UEFI only, without Secure Boot;
+- the signed shim and GRUB (UEFI Secure Boot), and BIOS GRUB as an installed package. Ours boots by BIOS too, but
+  [no update reaches that GRUB](known-gaps.md#grub-for-legacy-bios);
 - `apparmor`, `polkitd` and `libpam-systemd`: without the last, SSH logins get no logind session, so
   `systemctl --user` and rootless containers need it installed;
 - `awscli`, `amazon-ec2-utils` (`/dev/xvd*` and `/dev/sd*` names for NVMe volumes), editors (`vim`, `nano`),

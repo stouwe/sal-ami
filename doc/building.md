@@ -17,16 +17,37 @@ Read/write access to `/dev/kvm` makes the boot test fast; without it QEMU falls 
     tests/check-image.sh ubuntu noble amd64    # static checks, no boot (uses sudo)
     tests/boot.sh ubuntu noble amd64           # boots in QEMU/OVMF, NVMe root disk
     DISK=grow tests/boot.sh ubuntu noble amd64 # the same on a 4 GiB disk (virtio, if the image boots from that)
+    FIRMWARE=bios DISK_SIZE=4G tests/boot.sh ubuntu noble amd64   # by legacy BIOS, as x86 bare metal does (amd64 only)
 
 Set `SNAPSHOT=<YYYYMMDDTHHMMSSZ>` (e.g. `SNAPSHOT=20261201T000000Z ./build.sh ubuntu noble amd64`) to build
 from the distro's snapshot service (snapshot.ubuntu.com or snapshot.debian.org) for reproducible package versions. The image's own
 `sources.list` still points at the live mirror, so instances keep getting updates. `manifest.json` records
-the snapshot (or `null`), every installed package version and the version of the GRUB binary on the ESP.
+the snapshot (or `null`), every installed package version, the version of the GRUB binary on the ESP (`esp_grub_version`), and on amd64 that of GRUB for
+legacy BIOS (`bios_grub_version`; `null` on arm64).
+
+## Disk layout
+
+A GPT disk of 1 GiB:
+
+| Partition | Sectors | What |
+|---|---|---|
+| (MBR) | 0 | amd64: GRUB's boot code for legacy BIOS, in the first 440 bytes |
+| 3, BIOS boot (`EF02`), amd64 only | 34-1023 | GRUB's core image for legacy BIOS |
+| 1, ESP | from 2048 | `EFI/BOOT/BOOT*.EFI` |
+| 2, root | the rest | ext4; grows to the volume on the first boot |
+
+A BIOS starts the boot code, that loads the core image, and that reads `grub.cfg`: the same file as under UEFI, `/boot/grub/grub.cfg` on the
+root filesystem, or on the ESP on nano. [lib/bootloader.sh](../lib/bootloader.sh) makes the core image from the
+release's `grub-pc-bin`, which it doesn't install, with every module it needs built in: 171 to 182 kB, 335 to 357 of the 990 sectors.
+So BIOS boot adds nothing to the root filesystem or the ESP, and [no update on an instance reaches it](known-gaps.md#grub-for-legacy-bios).
+Partition 3 lies in the gap before the ESP that would be empty otherwise. It is numbered last so that the other two have the same number on both
+architectures. It ends at 1023 because the first 512 KiB of a disk are always uploaded ([why that matters](pipeline.md#publish-ci)).
 
 ## Static checks
 
 `tests/check-image.sh` attaches the image read-only and checks:
-- boot config: GPT/ESP, fstab and grub.cfg by UUID, removable EFI loader, `console=ttyS0`;
+- boot config: GPT/ESP, fstab and grub.cfg by UUID, removable EFI loader, `console=ttyS0`; on amd64 GRUB for legacy BIOS (partition 3, the boot
+  code in the MBR, and that each part points at the next), on arm64 that there are only two partitions;
 - kernel modules: what servers use is there, no module needs one that is missing (except those listed in
   [kernel-modules-dangling](../distros/ubuntu/kernel-modules-dangling)), and on Ubuntu a sample of the
   [excluded ones](size.md#kernel-modules) is not there;
@@ -50,9 +71,10 @@ IMDSv2 (token-required) metadata service on 169.254.169.254. The guest boots fro
 (the image itself is never modified): 1 GiB on NVMe (the default), as large as the image, or 4 GiB with
 `DISK=grow`, where the first boot must grow the root filesystem. That disk is virtio-blk, which `DISK=virtio` also gives,
 or NVMe for an image that boots only from that (`debian-nano`). If `check-image.sh` ran before and
-proved that the all-zero blocks are unused, the overlay is on a copy with random data in them. Over SSH,
+proved that the all-zero blocks are unused, the overlay is on a copy with random data in them. The firmware is UEFI, or with `FIRMWARE=bios`
+QEMU's SeaBIOS; CI does both for every amd64 image. Over SSH,
 `tests/guest-checks.sh` then checks:
-- systemd reports `running` (no failed units);
+- systemd reports `running` (no failed units), and the firmware that booted it is the one asked for;
 - the first-boot system finished without errors: `cloud-init status`, or `sal-init.service` on nano;
 - it got the instance id, region and hostname from IMDS and user-data;
 - `sudo`, locked passwords, key-only sshd, generated host keys and machine-id;
@@ -64,8 +86,8 @@ proved that the all-zero blocks are unused, the overlay is on a copy with random
   switches the guest to ntp.ubuntu.com; the EC2 smoke test checks the real server.
 
 The guest then reboots, must come back with the same SSH host keys and pass the checks again, and
-powers off. Finally the test fails if any IMDS request was made without a token (IMDSv1) or if there
-was no kernel output on `ttyS0`.
+powers off. Finally the test fails if any IMDS request was made without a token (IMDSv1), if there
+was no kernel output on `ttyS0`, or if GRUB printed an error there (amd64: after an error GRUB may go on by itself, 10 s later).
 
 Exit status 1 means the image failed. 2 means the test could not run: the host's disk is full, or, with `UPGRADE=1`, a mirror the upgrade needs was
 unreachable. (In the normal boot test an unreachable mirror fails the `apt-get update` check, after three tries.)
@@ -74,7 +96,7 @@ unreachable. (In the normal boot test an unreachable mirror fails the `apt-get u
 
 `UPGRADE=1 tests/boot.sh` does the same on a 1 GiB disk with 512 MiB of memory, and upgrades all packages between the two
 boots, new kernels included. It fails if free space drops below 50 MiB, or if the upgraded system doesn't boot its
-newest kernel and pass the checks again. CI's `upgrade-test` job does that for every image, with one built from old
+newest kernel and pass the checks again. On amd64 it then also has to boot by legacy BIOS. CI's `upgrade-test` job does that for every image, with one built from old
 packages (`SNAPSHOT`) and three upgrades in a row; publishing doesn't wait for it. [upgrade-test.md](upgrade-test.md) has the results, the commands to run it
 locally, and its limits.
 
