@@ -58,8 +58,8 @@ add 7.0.0-9-aws; touch "$WORK/boot/vmlinuz-6.1"; hook 6.1
 links "is not used" "7.0.0-9-aws 7.0.0-9-aws"; warned "lacks: a readable .*config-6.1"
 
 new_case "an image that does without some of the drivers (debian-nano)"
-printf "WITHOUT=VIRTIO_BLK DEVTMPFS_MOUNT\nKERNEL=linux-image-cloud-amd64\n" > "$WORK/conf"
-add 6.12.1-cloud VIRTIO_BLK DEVTMPFS_MOUNT; links "a kernel without those is used" "6.12.1-cloud 6.12.1-cloud"
+printf "WITHOUT=VIRTIO_BLK VIRTIO_PCI DEVTMPFS_MOUNT\nKERNEL=linux-image-cloud-amd64\n" > "$WORK/conf"
+add 6.12.1-cloud VIRTIO_BLK VIRTIO_PCI DEVTMPFS_MOUNT; links "a kernel without those is used" "6.12.1-cloud 6.12.1-cloud"
 check "no warnings" "" "$(grep '^W:' "$WORK/log" || true)"
 add 6.12.2 VIRTIO_BLK BLK_DEV_NVME; links "one that lacks another is not" "6.12.1-cloud 6.12.1-cloud"
 warned "lacks: CONFIG_BLK_DEV_NVME=y$"

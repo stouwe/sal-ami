@@ -198,8 +198,11 @@ modules for ZFS, sensors and CAN and `kheaders`, and udev's hardware database;
 Debian 13 (trixie), amd64 and arm64. Log in as `admin`. All of the above holds, except for this:
 
 - **It boots from NVMe disks only**, because `virtio_blk` is a module in Debian's cloud kernel. Every Nitro instance
-  presents its disks as NVMe, so on EC2 this makes no difference. In QEMU, give it an NVMe disk. The kernel hook leaves
-  this driver out of its demands here (`/etc/kernel/sal-ami-boot-links.conf`), and only here.
+  presents its disks as NVMe, so on EC2 this makes no difference. In QEMU, give it an NVMe disk.
+- **The kernel hook demands three options less** than on ubuntu-nano (`WITHOUT=` in
+  `/etc/kernel/sal-ami-boot-links.conf`): `VIRTIO_BLK`, for the reason above; `VIRTIO_PCI`, which only a virtio root disk
+  needs built in (it is, and QEMU's network card would work with the module too); and `DEVTMPFS_MOUNT`, which is off in
+  Debian's kernel. `devtmpfs.mount=1` in `grub.cfg` does the same: `/dev` is there before systemd starts. Keep it when you edit that file.
 - **Kernels that boot**: `linux-image-cloud-amd64` and `linux-image-cloud-arm64`, not `linux-image-amd64`: that one has NVMe
   and ext4 as modules. [debian.md](debian.md) says which drivers the cloud kernel doesn't have at all.
 - **An empty package, `sal-ami-no-initramfs`**, stands in for initramfs-tools, on which Debian's kernels depend. Leave it

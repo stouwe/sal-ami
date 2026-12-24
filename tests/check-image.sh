@@ -105,6 +105,9 @@ if [[ ${STATIC_BOOT:-0} == 1 ]]; then
     done
     [[ -z "$missing" ]] && ok kernel-builtin "${config##*/} has the root disk and filesystem drivers" \
       || bad kernel-builtin "not =y in ${config##*/}:$missing"
+    # systemd needs a /dev when it starts. A kernel that doesn't mount it by itself has to be told to, in every entry.
+    grep -qx CONFIG_DEVTMPFS_MOUNT=y "$config" 2>/dev/null ||
+      check devtmpfs-mount-arg "" "$(awk '$1 == "linux" && !/ devtmpfs\.mount=1( |$)/' "$GRUB_CFG")"
   done
 fi
 

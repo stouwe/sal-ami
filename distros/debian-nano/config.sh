@@ -11,10 +11,12 @@ BOOTSTRAP_EXTRA+=(--exclude=tzdata)
 
 # No initramfs and no GRUB packages, as on ubuntu-nano (lib/bootloader.sh, doc/nano.md).
 STATIC_BOOT=1
-# What Debian's cloud kernel lacks of the drivers ubuntu-nano demands (lib/static-boot-links.sh):
-#  VIRTIO_BLK      is a module. So this image boots from NVMe only, which is how every Nitro instance presents its disks
+# What the kernel hook (lib/static-boot-links.sh) demands on ubuntu-nano, and not here:
+#  VIRTIO_BLK      is a module in Debian's cloud kernel. So this image boots from NVMe only, which is how every Nitro
+#                  instance presents its disks
+#  VIRTIO_PCI      is built in, but only a virtio root disk needs that. For QEMU's network card, udev can load it
 #  DEVTMPFS_MOUNT  is off, but STATIC_BOOT_ARGS asks the kernel for the same: /dev is there before systemd starts
-STATIC_BOOT_CONF="WITHOUT=VIRTIO_BLK DEVTMPFS_MOUNT
+STATIC_BOOT_CONF="WITHOUT=VIRTIO_BLK VIRTIO_PCI DEVTMPFS_MOUNT
 KERNEL=linux-image-cloud-$ARCH"
 STATIC_BOOT_ARGS=devtmpfs.mount=1
 
