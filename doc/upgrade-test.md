@@ -4,7 +4,8 @@
 `apt-get dist-upgrade` can install one kernel upgrade after another, without `clean` or `autoremove`, whether or not
 they reboot in between.
 
-**Tested**: three kernel upgrades in a row with a full journal, in QEMU, for all ten images (2026-12-23). CI repeats
+**Tested**: three kernel upgrades in a row with a full journal, in QEMU, for all images (2026-12-23 and 24), except
+bookworm arm64, whose first CI run is still to come. CI repeats
 that on every run that builds them, with as many new kernels as came out in the 12 weeks it covers; it warns when that
 is fewer than three.
 
@@ -31,7 +32,8 @@ of them for a while. If you store anything, use a larger volume. 2 GiB is plenty
 
 Lowest free space of the root filesystem during each upgrade, in MiB as `df` shows it. 1 GiB disk, 512 MiB of
 memory, a journal filled to its limit first. The images are built from packages of 2026-09-30 and upgraded to
-2026-10-28, 2026-11-25 and 2026-12-23, each time with a new kernel. This is what CI runs: no reboot until the end.
+2026-10-28, 2026-11-25 and 2026-12-23 (bookworm: a day later each), each time with a new kernel. This is what CI runs: no
+reboot until the end.
 
 | Image | 1st | 2nd | 3rd | Free after the 3rd | After autoremove | Lowest, worst month |
 |---|---|---|---|---|---|---|
@@ -41,12 +43,13 @@ memory, a journal filled to its limit first. The images are built from packages 
 | resolute arm64 | 185 | 124 | **76** | 280 | 407 | **26** |
 | trixie amd64 | 525 | 428 | 436 | 491 | 558 | 371 |
 | trixie arm64 | 459 | 360 | 362 | 417 | 494 | 303 |
+| bookworm amd64 | 338 | 245 | 231 | 289 | 413 | 170 |
 | nano noble amd64 | 430 | 340 | 327 | 507 | 614 | 291 |
 | nano noble arm64 | 385 | 294 | 277 | 469 | 575 | 241 |
 | nano resolute amd64 | 405 | 328 | 281 | 487 | 600 | 231 |
 | nano resolute arm64 | 369 | 295 | 250 | 460 | 569 | 200 |
 
-With a reboot after each upgrade (amd64 only, run locally):
+With a reboot after each upgrade (amd64 only, run locally; not done for bookworm):
 
 | Image | 1st | 2nd | 3rd | Free after the 3rd | After autoremove |
 |---|---|---|---|---|---|
@@ -77,6 +80,7 @@ then on only the size of the month's updates changes the lowest point, not the n
 The third upgrade is the largest: a month of updates plus a kernel. About 25 to 28 MiB of its download is other
 packages. If all of them were updated at once, that would be 61 (noble), 70 (resolute) and 74 MiB (trixie), so
 the worst month takes 36, 42 and 49 MiB more. nano has fewer packages, so Ubuntu's numbers are an upper bound for it.
+On bookworm it was 14 of 75 MiB, so 61 more, and the journal had its maximum already.
 The journal took 25 MiB, its maximum here, in the noble runs of both flavours, and 17 in the others, where it can take 8
 more. The last column is the lowest value minus both: computed, not measured. Root, and so dpkg, has 10 MiB beyond
 what `df` shows.
@@ -178,7 +182,7 @@ is needed for that: of 1013 (running), 1014 and 1018 it removes 1014. After a re
 - `apt-get upgrade`, which otherwise never removes a package, does it too.
 - After that two kernels are left: the running one and the newest, or if those are the same, one older one to go back to.
 
-On a volume with room for it (110 MiB each on Ubuntu, 55 on Debian), to have
+On a volume with room for it (110 MiB each on Ubuntu, 55 on trixie, 125 on bookworm), to have
 
 - one specific kernel stay, mark all its packages, not only the image (on Ubuntu 26.04, `linux-main-modules-zfs-<version>`
   is removed otherwise). For the running one:

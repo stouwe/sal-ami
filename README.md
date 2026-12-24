@@ -1,6 +1,6 @@
 # sal-ami
 
-**Thinly sliced Linux images.** Ubuntu 24.04, Ubuntu 26.04 and Debian 13 as AMIs that fit a **1 GiB** root volume, the
+**Thinly sliced Linux images.** Ubuntu 24.04 and 26.04, and Debian 12 and 13, as AMIs that fit a **1 GiB** root volume, the
 smallest EBS offers. The official images need 8 GiB. For amd64 and arm64 (Graviton).
 
 They are still servers you know: the distro's own kernel and packages, `apt`, cloud-init, systemd and SSH.
@@ -67,8 +67,20 @@ To register a downloaded image, with AWS credentials and [`coldsnap`](doc/pipeli
 If that downloads only `SHA256SUMS`, the latest release doesn't have this image, because it failed in that run. Look up the newest one that has it on the
 [releases page](https://github.com/stouwe/sal-ami/releases) and use `gh release download <its tag> --clobber` with the same options.
 
-The commands below work in the account and region of the pipeline. It puts the newest tested image in the SSM parameter `/sal-ami/<distro>/<release>/<arch>/latest`, with
-`ubuntu/noble` (24.04), `ubuntu/resolute` (26.04), the same two under `ubuntu-nano`, or `debian/trixie` (13), and `amd64` or `arm64`:
+The commands below work in the account and region of the pipeline. It puts the newest tested image in the SSM parameter
+`/sal-ami/<distro>/<release>/<arch>/latest`, with
+`amd64` or `arm64` as the arch and one of these:
+
+| `<distro>/<release>` | Image | Supported until |
+| --- | --- | --- |
+| `ubuntu/noble`, `ubuntu-nano/noble` | Ubuntu 24.04 | 2029-05-31 |
+| `ubuntu/resolute`, `ubuntu-nano/resolute` | Ubuntu 26.04 | 2031-05-29 |
+| `debian/bookworm` | Debian 12 | 2028-06-30 (LTS) |
+| `debian/trixie` | Debian 13 | 2030-06-30 (LTS) |
+
+That is the last day upstream publishes free updates for the release (for Debian including LTS). After it there are no new
+AMIs, and a maintainer [removes the "latest" parameter](doc/pipeline.md#when-an-image-reaches-its-end-of-life): launches
+through `resolve:ssm:` then fail, so move to a newer release before that day.
 
     aws ssm get-parameter --name /sal-ami/ubuntu/noble/arm64/latest --query Parameter.Value --output text
 

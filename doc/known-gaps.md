@@ -4,6 +4,8 @@
   [project_principles.md](project_principles.md)).
 - **Not tested in IPv6-only subnets.** Time sync uses only the IPv4 address of Amazon Time Sync (169.254.169.123, not
   fd00:ec2::123), and nano's `sal-init` only that of the metadata service.
+- **On Debian 12 a second network interface doesn't work by itself**: its cloud-init sets up no policy routing for it
+  ([more](debian.md#debian-12-and-13-compared)).
 - **Never launched on an encrypted volume.** That the images work there is proven only by static checks and in QEMU
   ([more](pipeline.md#publish-ci)).
 - **Not tested on Graviton `.metal`** ([more](size.md#kernel-modules)).

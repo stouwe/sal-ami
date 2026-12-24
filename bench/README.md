@@ -9,7 +9,7 @@ these files. `tests/lint.sh` fails if they are out of date.
 
 ## Add a session
 
-It launches On-Demand instances in your account: the full set below is 190 launches, about an hour and a half, and
+It launches On-Demand instances in your account: the full set below is 226 launches, about an hour and three quarters, and
 costs well under a dollar. It needs AWS credentials that may launch instances, `jq`, and the network of the [EC2 smoke test](../doc/pipeline.md#ec2-smoke-test-ci).
 
     export AWS_REGION=eu-north-1 SUBNET_IDS=subnet-x SECURITY_GROUP_IDS=sg-x INSTANCE_CONNECT_ENDPOINT_ID=eice-x SAVE=1
@@ -21,8 +21,10 @@ costs well under a dollar. It needs AWS credentials that may launch instances, `
                  "canonical-minimal-${v%:*},$c/server-minimal/${v%:*}/stable/current/$arch/$h"
                  "canonical-server-${v%:*},$c/server/${v%:*}/stable/current/$arch/$h")
       done
-      images+=("sal-ami-debian-13,/sal-ami/debian/trixie/$arch/latest,admin"
-               "debian-official-13,/aws/service/debian/release/13/latest/$arch,admin")
+      for v in 12:bookworm 13:trixie; do
+        images+=("sal-ami-debian-${v%:*},/sal-ami/debian/${v#*:}/$arch/latest,admin"
+                 "debian-official-${v%:*},/aws/service/debian/release/${v%:*}/latest/$arch,admin")
+      done
     done
     RUNS=4 REBOOT=0 MEMORY_AFTER=0 tests/ec2-bench.sh "${images[@]}"   # first launches; also warms the snapshots
     RUNS=5 tests/ec2-bench.sh "${images[@]}" sal-ami-24.04-8gib,/sal-ami/ubuntu/noble/{amd64,arm64}/latest,,,8   # the session the docs use

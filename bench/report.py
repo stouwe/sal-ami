@@ -20,6 +20,7 @@ README = ROOT / "README.md"
 ARCHES = ["x86_64", "arm64"]
 OFFICIAL = {"24.04": ["canonical-minimal-24.04", "canonical-server-24.04"],
             "26.04": ["canonical-minimal-26.04", "canonical-server-26.04"],
+            "12": ["debian-official-12"],
             "13": ["debian-official-13"]}
 
 
