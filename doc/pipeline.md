@@ -40,13 +40,14 @@ The build and upgrade-test jobs run on `ubuntu-26.04` and `ubuntu-26.04-arm`: `r
 
 What differs on 26.04:
 - Its `mkfs.ext4` turns on two more ext4 features. [lib/disk.sh](../lib/disk.sh) turns them off, so the images' filesystem
-  is the same from either host.
+  has the same features from either host, and [tests/check-image.sh](../tests/check-image.sh) checks the list. Not every
+  block is the same: 1.47.2 also writes the block bitmaps of the groups that hold a backup superblock.
+- Its debootstrap installs `usr-is-merged` only on Debian 12; 24.04's also did on Debian 13. So Debian 13 and
+  `debian-nano` have one package fewer than before, an empty one that nothing depends on.
 - `sudo` is sudo-rs, which ignores `-E`, and coreutils is uutils. The scripts work with both.
 - Its OVMF can hang on a reboot ([more](upgrade-test.md#limits)). Then the boot test fails and that image isn't published.
   Run the job again.
-- x86 runners take packages built for x86-64-v3 (`APT::Architecture-Variants`). That is the runner's own apt
-  configuration. The images' packages come from debootstrap and the image's own apt, which don't read it.
-- Some x86 runners start with an empty `ubuntu.sources`
+- Some runners start with an empty `ubuntu.sources`
   ([runner-images#15501](https://github.com/actions/runner-images/issues/15501)). The jobs put it back.
 
 ## Set it up in your own account

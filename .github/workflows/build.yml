@@ -90,12 +90,13 @@ jobs:
       - name: Install host dependencies
         run: |
           # Some 26.04 runners start with an empty ubuntu.sources (github.com/actions/runner-images/issues/15501).
-          # cloud-init writes it from this template.
-          s=/etc/apt/sources.list.d/ubuntu.sources
-          [ -s $s ] || sudo cp /etc/cloud/templates/sources.list.ubuntu.deb822.tmpl $s
+          # GitHub's runner image keeps a copy of the file as cloud-init's template. Not copied if that is still
+          # cloud-init's own template ({{mirror}}), which apt can't read.
+          s=/etc/apt/sources.list.d/ubuntu.sources; t=/etc/cloud/templates/sources.list.ubuntu.deb822.tmpl
+          [ -s $s ] || grep -q '{{' $t || sudo cp $t $s
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk dosfstools mtools e2fsprogs qemu-utils openssh-client kmod initramfs-tools-core ${{ matrix.qemu }}
+            debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk parted dosfstools mtools e2fsprogs uuid-runtime qemu-utils openssh-client kmod initramfs-tools-core ${{ matrix.qemu }}
 
       - name: Build raw image
         run: ./build.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
@@ -185,11 +186,11 @@ jobs:
       - name: Install host dependencies
         run: |
           # As in build-and-boot: some 26.04 runners start with an empty ubuntu.sources.
-          s=/etc/apt/sources.list.d/ubuntu.sources
-          [ -s $s ] || sudo cp /etc/cloud/templates/sources.list.ubuntu.deb822.tmpl $s
+          s=/etc/apt/sources.list.d/ubuntu.sources; t=/etc/cloud/templates/sources.list.ubuntu.deb822.tmpl
+          [ -s $s ] || grep -q '{{' $t || sudo cp $t $s
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk dosfstools mtools e2fsprogs qemu-utils openssh-client kmod initramfs-tools-core ${{ matrix.image.qemu }}
+            debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk parted dosfstools mtools e2fsprogs uuid-runtime qemu-utils openssh-client kmod initramfs-tools-core ${{ matrix.image.qemu }}
 
       # Three upgrades: only the third finds three kernels, and has to remove the oldest. Four weeks apart, because
       # Ubuntu's kernels come about every two and Debian's every four to eight.
