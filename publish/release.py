@@ -206,7 +206,8 @@ notes, manifests and checksums of older releases stay.""")
 def promoted_images(repo, run):
     """What promote.sh says it promoted in this run, per image of images.json, and whether something was wrong.
     It says so in an annotation of its job. An artifact could come from any job of the run: a name is all it has."""
-    jobs = json_lines("api", "--paginate", f"repos/{repo}/actions/runs/{run}/jobs?per_page=100&filter=all", "--jq",
+    # per_page: GitHub is slow to list the jobs of a re-run, and a page of 100 times out (publish/upstream-leg.sh).
+    jobs = json_lines("api", "--paginate", f"repos/{repo}/actions/runs/{run}/jobs?per_page=20&filter=all", "--jq",
                       '.jobs[] | select(.conclusion == "success") | {id, name}')   # all attempts of the run
     found, bad = [], False
     for i in json.loads(Path(os.environ.get("IMAGES") or ROOT / "images.json").read_text()):
