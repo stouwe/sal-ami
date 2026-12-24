@@ -1,2 +1,5 @@
-trixie     amd64  160       ~200
-trixie     arm64  365       ~244
+# Size budget per image, in MiB of the root filesystem: the most it may use, and what repeated kernel upgrades take at
+# their peak. See distros/ubuntu/size-budgets for how the numbers are chosen and when to change them.
+# release  arch   max-used  upgrade
+trixie     amd64  160       182   # measured 153; lowest free 614
+trixie     arm64  200       ~230  # both estimated: 186 used, from the sizes of the unpacked arm64 packages
