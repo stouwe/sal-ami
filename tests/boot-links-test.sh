@@ -9,7 +9,7 @@ mkdir "$WORK/bin"; printf '#!/bin/sh\n' > "$WORK/bin/logger"; chmod +x "$WORK/bi
 FAILS=0
 check() { if [[ "$3" == "$2" ]]; then echo "PASS $1"; else echo "FAIL $1: got '$3', want '$2'"; FAILS=$((FAILS + 1)); fi; }
 new_case() { echo "--- $1 ---"; rm -rf "${WORK:?}/boot"; mkdir "$WORK/boot"; }
-hook() { PATH=$WORK/bin:$PATH SAL_AMI_BOOT=$WORK/boot sh "$HOOK" "$1" "/boot/vmlinuz-$1" > "$WORK/log" 2>&1 || check "hook $1: exit code" 0 $?; }
+hook() { PATH=$WORK/bin:$PATH SAL_AMI_BOOT=$WORK/boot SAL_AMI_CONF=$WORK/conf sh "$HOOK" "$1" "/boot/vmlinuz-$1" > "$WORK/log" 2>&1 || check "hook $1: exit code" 0 $?; }
 # add <version> [<option>...]: installs a kernel that has these options as modules
 add() {
   local o v=$1 needed; shift
@@ -56,6 +56,16 @@ links "corrected" "7.0.0-9-aws 7.0.0-9-aws"
 new_case "a kernel without its configuration"
 add 7.0.0-9-aws; touch "$WORK/boot/vmlinuz-6.1"; hook 6.1
 links "is not used" "7.0.0-9-aws 7.0.0-9-aws"; warned "lacks: a readable .*config-6.1"
+
+new_case "an image that does without some of the drivers (debian-nano)"
+printf "WITHOUT=VIRTIO_BLK VIRTIO_PCI DEVTMPFS_MOUNT\nKERNEL=linux-image-cloud-amd64\n" > "$WORK/conf"
+add 6.12.1-cloud VIRTIO_BLK VIRTIO_PCI DEVTMPFS_MOUNT; links "a kernel without those is used" "6.12.1-cloud 6.12.1-cloud"
+check "no warnings" "" "$(grep '^W:' "$WORK/log" || true)"
+add 6.12.2 VIRTIO_BLK BLK_DEV_NVME; links "one that lacks another is not" "6.12.1-cloud 6.12.1-cloud"
+warned "lacks: CONFIG_BLK_DEV_NVME=y$"
+remove 6.12.1-cloud; warned "such as linux-image-cloud-amd64"
+rm "$WORK/conf"; new_case "the same without that file"
+add 6.12.1-cloud VIRTIO_BLK; warned "lacks: CONFIG_VIRTIO_BLK=y$"; warned "such as linux-image-aws"
 
 [[ $FAILS -eq 0 ]] && echo "BOOT LINKS TESTS PASSED" || echo "BOOT LINKS TESTS FAILED: $FAILS"
 exit $((FAILS > 0))

@@ -11,12 +11,21 @@
 # What has to be built in to get from GRUB to the first module on the root filesystem. tests/check-image.sh reads
 # this list too.
 NEEDED="EFI_STUB PCI ACPI BLK_DEV_NVME VIRTIO_PCI VIRTIO_BLK EFI_PARTITION EXT4_FS DEVTMPFS DEVTMPFS_MOUNT"
-BOOT=${SAL_AMI_BOOT:-/boot}   # overridable for tests/boot-links-test.sh
+# Overridable for tests/boot-links-test.sh.
+BOOT=${SAL_AMI_BOOT:-/boot}
+CONF=${SAL_AMI_CONF:-/etc/kernel/sal-ami-boot-links.conf}
+# What an image may set in that file (STATIC_BOOT_CONF in its config.sh; tests/check-image.sh compares the two).
+setting() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null; }
+WITHOUT=$(setting WITHOUT)   # options of NEEDED it does without. Not set: none, all are needed
+KERNEL=$(setting KERNEL)     # a package with a kernel that boots here, for the warning at the end
 
 say() { echo "$*" >&2; logger -t sal-ami-boot-links -- "$*" 2>/dev/null; }
 lacks() {  # lacks <version>: what this kernel is missing, or nothing
   [ -f "$BOOT/config-$1" ] || { printf ' a readable %s' "$BOOT/config-$1"; return; }
-  for o in $NEEDED; do grep -qx "CONFIG_$o=y" "$BOOT/config-$1" || printf ' CONFIG_%s=y' "$o"; done
+  for o in $NEEDED; do
+    case " $WITHOUT " in *" $o "*) continue ;; esac
+    grep -qx "CONFIG_$o=y" "$BOOT/config-$1" || printf ' CONFIG_%s=y' "$o"
+  done
 }
 boots() { [ -n "$1" ] && [ -f "$BOOT/vmlinuz-$1" ] && [ -z "$(lacks "$1")" ]; }
 linked() { readlink "$BOOT/$1" | sed 's/.*vmlinuz-//'; }
@@ -40,8 +49,9 @@ if [ -n "$first" ]; then
 fi
 if [ -n "${1:-}" ] && [ -f "$BOOT/vmlinuz-$1" ] && ! boots "$1"; then
   say "W: kernel $1 can't boot on this image and will not be used. There is no initrd, and the kernel lacks:$(lacks "$1")"
-  [ -z "$first" ] || say "W: the next boot uses $first. To remove the other one: apt purge linux-image-$1 linux-modules-$1"
+  modules=" linux-modules-$1"; [ -e "/var/lib/dpkg/info/linux-modules-$1.list" ] || modules=''   # Ubuntu has these apart
+  [ -z "$first" ] || say "W: the next boot uses $first. To remove the other one: apt purge linux-image-$1$modules"
 fi
 [ -n "$first" ] ||
-  say "W: THIS INSTANCE CAN'T BOOT AGAIN: no installed kernel has the drivers for it built in. Before a reboot: install one, such as linux-image-aws"
+  say "W: THIS INSTANCE CAN'T BOOT AGAIN: no installed kernel has the drivers for it built in. Before a reboot: install one, such as ${KERNEL:-linux-image-aws}"
 exit 0

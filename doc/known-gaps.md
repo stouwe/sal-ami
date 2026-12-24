@@ -2,8 +2,9 @@
 
 - **The AMIs are private, and in one region.** The images are [public downloads](releases.md) that others can register. Public AMIs and regional copies come later (principle 13 in
   [project_principles.md](project_principles.md)).
-- **Not tested in IPv6-only subnets.** Time sync uses only the IPv4 address of Amazon Time Sync (169.254.169.123, not
-  fd00:ec2::123), and nano's `sal-init` only that of the metadata service.
+- **IPv6-only subnets: the standard images need the metadata service's IPv6 endpoint**, or every boot takes 4 minutes
+  longer. That is a fault in cloud-init, which the images can't fix. Hosts without an IPv6 address can't be reached, and on
+  Ubuntu EC2 Instance Connect's upload of the host keys fails ([what happens and what works](ipv6-only.md)).
 - **On Debian 12 a second network interface doesn't work by itself**: its cloud-init sets up no policy routing for it
   ([more](debian.md#debian-12-and-13-compared)).
 - **Never launched on an encrypted volume.** That the images work there is proven only by static checks and in QEMU

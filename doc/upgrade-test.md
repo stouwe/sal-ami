@@ -5,7 +5,7 @@
 they reboot in between.
 
 **Tested**: three kernel upgrades in a row with a full journal, in QEMU, for all images (2026-12-23 and 24), except
-bookworm arm64, whose first CI run is still to come. CI repeats
+bookworm and debian-nano on arm64, whose first CI runs are still to come. CI repeats
 that on every run that builds them, with as many new kernels as came out in the 12 weeks it covers; it warns when that
 is fewer than three.
 
@@ -48,6 +48,7 @@ reboot until the end.
 | nano noble arm64 | 385 | 294 | 277 | 469 | 575 | 241 |
 | nano resolute amd64 | 405 | 328 | 281 | 487 | 600 | 231 |
 | nano resolute arm64 | 369 | 295 | 250 | 460 | 569 | 200 |
+| nano trixie amd64 | 681 | 615 | 610 | 656 | 714 | 553 |
 
 With a reboot after each upgrade (amd64 only, run locally; not done for bookworm):
 
@@ -58,6 +59,7 @@ With a reboot after each upgrade (amd64 only, run locally; not done for bookworm
 | trixie | 524 | 436 | 448 | 503 | 554 |
 | nano noble | 430 | 350 | 342 | 522 | 612 |
 | nano resolute | 405 | 344 | 301 | 506 | 600 |
+| nano trixie | 681 | 615 | 622 | 668 | 714 |
 
 Before the settings below, both Ubuntu images ran out of space in their first kernel upgrade (289 and 303 MiB free
 before it, 0 during it). trixie passed one upgrade, down to 300. The failed instance still booted its old
@@ -79,7 +81,7 @@ then on only the size of the month's updates changes the lowest point, not the n
 
 The third upgrade is the largest: a month of updates plus a kernel. About 25 to 28 MiB of its download is other
 packages. If all of them were updated at once, that would be 61 (noble), 70 (resolute) and 74 MiB (trixie), so
-the worst month takes 36, 42 and 49 MiB more. nano has fewer packages, so Ubuntu's numbers are an upper bound for it.
+the worst month takes 36, 42 and 49 MiB more. nano has fewer packages, so its distro's numbers are an upper bound for it.
 On bookworm it was 14 of 75 MiB, so 61 more, and the journal had its maximum already.
 The journal took 25 MiB, its maximum here, in the noble runs of both flavours, and 17 in the others, where it can take 8
 more. The last column is the lowest value minus both: computed, not measured. Root, and so dpkg, has 10 MiB beyond
@@ -131,7 +133,7 @@ Added after that: a hook that deletes the kernel's own packages (170 of the 190 
 unpacked, before its initrd is built.
 
 **The journal** may grow to 10% of the volume by default, 97 MiB. `SystemKeepFree=800M` makes it rotate at journald's minimum
-of 16 on 1 GiB, where less than that is always free: 751 MiB at most, on nano. (With 700M, nano's journal grew to 49 MiB.)
+of 16 on 1 GiB, where less than that is always free: 787 MiB at most, on debian-nano. (With 700M, ubuntu-nano's journal grew to 49 MiB.)
 Measured by writing 146 MiB to it, all of which arrived: 17 or 25 MiB on disk with the setting (files are 8 MiB, and the
 newest comes on top), 94 without. On a 4 GiB volume it grew to 229. Good to know when testing this:
 

@@ -17,7 +17,7 @@ DISTRO_DIR="$ROOT_DIR/distros/$DISTRO"
 [[ -f "$DISTRO_DIR/config.sh" ]] || { echo "unknown distro: $DISTRO" >&2; exit 1; }
 # shellcheck source=/dev/null
 source "$DISTRO_DIR/config.sh"
-for f in disk bootstrap bootloader finalize; do
+for f in disk bootstrap nano bootloader finalize; do
   # shellcheck source=/dev/null
   source "$ROOT_DIR/lib/$f.sh"
 done
