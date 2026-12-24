@@ -54,7 +54,7 @@ agent() {  # agent <command>: sets RC and SECS
   local start=$SECONDS
   RC=0
   if [[ $1 == boot ]]; then rm -rf "$R/run"; fi      # a tmpfs
-  PATH=$WORK/bin:$PATH SAL_INIT_ROOT=$R SAL_INIT_USER=tester SAL_INIT_IMDS_HOST=127.0.0.1 SAL_INIT_IMDS_PORT=$PORT \
+  PATH=$WORK/bin:$PATH SAL_INIT_ROOT=$R SAL_INIT_USER=${LOGIN-tester} SAL_INIT_IMDS_HOST=127.0.0.1 SAL_INIT_IMDS_PORT=$PORT \
     SAL_INIT_IMDS_BUDGET=${BUDGET:-10} SAL_INIT_IMDS_BUDGET_KNOWN=2 "$AGENT" "$@" > "$LOG" 2>&1 || RC=$?
   SECS=$((SECONDS - start))
 }
@@ -232,6 +232,14 @@ partial no-user; sed -i s/tester/other/ "$R/etc/passwd"; agent boot
 check "no login user" "0 pending ip-10-0-0-1" "$RC $(pending) $(cat "$R/etc/hostname")$(todo)"
 logged "warns" "there is no user tester"
 next_boot; check "next boot: done" 0 "$RC"
+
+echo "--- the login user, as the image names it ---"
+for user in admin ubuntu; do      # ubuntu is the default, without the file
+  partial "login-$user"; sed -i "s/tester/$user/g" "$R/etc/passwd"; mv "$R/home/tester" "$R/home/$user"
+  if [[ $user != ubuntu ]]; then mkdir -p "$R/usr/lib/sal-init"; echo "$user" > "$R/usr/lib/sal-init/login-user"; fi
+  LOGIN='' agent boot
+  check "$user gets the key" "0 ssh-ed25519 AAAAkey pair" "$RC $(cat "$R/home/$user/.ssh/authorized_keys")$(todo)"
+done
 
 for name in 'ip-10-0-0-1.example.com example.org' 'ip-10-0-0-1 example.org'; do
   partial domains; echo "{\"/meta-data/local-hostname\": {\"body\": \"$name\"}}" > "$WORK/domains/faults"; agent boot

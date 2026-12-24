@@ -20,7 +20,9 @@ umask 022
 
 # Overridable for tests/sal-init-test.sh.
 ROOT=${SAL_INIT_ROOT:-}
-LOGIN_USER=${SAL_INIT_USER:-ubuntu}
+# The image says who logs in, in a file: also right when sal-init is run by hand.
+LOGIN_USER=${SAL_INIT_USER:-}
+[[ -n $LOGIN_USER ]] || read -r LOGIN_USER 2>/dev/null < "$ROOT/usr/lib/sal-init/login-user" || LOGIN_USER=ubuntu
 IMDS_HOST=${SAL_INIT_IMDS_HOST:-169.254.169.254}
 IMDS_PORT=${SAL_INIT_IMDS_PORT:-80}
 # Seconds one boot waits for the metadata service to answer at all. A new instance is useless without its keys,
