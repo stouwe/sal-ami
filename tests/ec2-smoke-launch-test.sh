@@ -118,13 +118,16 @@ EICE='' run "IPV6_ONLY without an endpoint id: refused" 2 "" none
 NO_IPV6=1 run "IPV6_ONLY, no IPv6 address" 2 "m9.medium spot" error
 OLD_CLI=1 run "IPV6_ONLY, the CLI refuses the tunnel" 2 "m9.medium spot" error
 called "and says why" yes "can't open the tunnel: aws: [ERROR]: An error occurred (ParamValidation): no IPv6"
-STATUS=promoted run "IPV6_ONLY, already promoted: not tested" 0 "" already-promoted
-NO_CAPACITY=9 STATUS_LATER=promoted run "IPV6_ONLY, promoted before the launch: not tested" 0 "m9.medium spot" already-promoted
+STATUS=promoted run "IPV6_ONLY, already promoted: tested" 0 "m9.medium spot" passed
+called "the instance's tags have no status: the organization protects what is tagged as promoted" no '"Key":"sal-ami:status"'
+CHECKS=1 STATUS=promoted run "IPV6_ONLY, already promoted, checks fail" 1 "m9.medium spot" failed
+STATUS=expired run "IPV6_ONLY, neither candidate nor promoted: refused" 2 "" none
 NO_CAPACITY=1 run "IPV6_ONLY, no capacity: next offer" 0 "m9.medium spot,c9.medium spot" passed
 STATUS_LATER=promoted run "IPV6_ONLY, promoted during the test, checks pass" 0 "m9.medium spot" passed
 CHECKS=1 STATUS_LATER=promoted run "IPV6_ONLY, promoted during the test, checks fail" 1 "m9.medium spot" failed
 STATUS=gone run "IPV6_ONLY, AMI deregistered before the launch" 2 "" none
 unset NATIVE IPV6_ONLY
+STATUS=promoted run "normal test, promoted: refused" 2 "" none
 STATUS_LATER=promoted CHECKS=1 KEPT=1 run "promoted during the normal test, checks fail: AMI kept" 1 "m9.medium spot" failed
 
 # cloud-init's warnings that tests/guest-checks.sh accepts, with the script's own code: warnings <name> <1: IPv6-only> <left> <warning>

@@ -23,9 +23,9 @@
 #    organization policy.
 #  - IPV6_ONLY=1 runs the same test in IPv6-only subnets (SUBNET_IDS then has to name such subnets, and without it
 #    must not). It launches with the metadata service's IPv6 endpoint on, which cloud-init needs there. It only
-#    reports, like OBSERVE=1: CI runs it after the normal test, on an AMI that may be promoted meanwhile. An AMI that
-#    is promoted before the launch is not tested: CI's role can launch candidates only. After the launch the test
-#    doesn't use the AMI any more. Needs INSTANCE_CONNECT_ENDPOINT_ID. The output files get the suffix -ipv6.
+#    reports, like OBSERVE=1: CI runs it after the normal test, on an AMI that may be promoted already, so it takes
+#    those too. After the launch it doesn't use the AMI any more. Needs INSTANCE_CONNECT_ENDPOINT_ID. The output files
+#    get the suffix -ipv6.
 #  - OBSERVE=1 only reports: the AMI is not tagged, deregistered or deleted, whatever the result.
 #  - First boot: guest checks. Then the guest reboots, must come back with the same SSH host keys
 #    and pass the checks again.
@@ -34,7 +34,7 @@
 #    powers itself off (and so terminates) LIFETIME_MIN minutes after each boot (enabled late in
 #    the first boot).
 #
-# An AMI of this very commit that is already promoted (which needs a passed test) is not tested again:
+# An AMI of this very commit that is already promoted (which needs a passed test) is not tested again, unless IPV6_ONLY=1:
 # "re-run failed jobs" on main re-runs every smoke-test leg, the promoted images' too.
 #
 # Result, as a tag on the AMI (sal-ami:status is left alone; only promotion changes it), unless
@@ -107,7 +107,8 @@ esac
 read -ra SUBNETS <<<"${SUBNET_IDS//,/ }"
 read -ra SGS <<<"${SECURITY_GROUP_IDS//,/ }"
 
-# Only candidates published from this ref (the IAM policy enforces the same).
+# Only AMIs published from this ref, and only candidates or, with IPV6_ONLY=1, promoted ones. The IAM policy lets
+# the role launch both, but tag and delete candidates only.
 tag() { printf "Tags[?Key=='sal-ami:%s'].Value|[0]" "$1"; }
 read -r IMG_STATE IMG_ARCH IMG_STATUS IMG_REF SNAP IMG_SMOKE IMG_COMMIT < <(aws ec2 describe-images --image-ids "$AMI" --output text \
   --query "Images[0].[State,Architecture,$(tag status),$(tag git-ref),BlockDeviceMappings[0].Ebs.SnapshotId,$(tag smoke-test),$(tag source-commit)]") ||
@@ -115,25 +116,18 @@ read -r IMG_STATE IMG_ARCH IMG_STATUS IMG_REF SNAP IMG_SMOKE IMG_COMMIT < <(aws 
 [[ "$IMG_STATE" == available ]] || die "$AMI is $IMG_STATE, not available"
 [[ "$IMG_ARCH" == "$EC2_ARCH" ]] || die "$AMI is $IMG_ARCH, not $EC2_ARCH"
 [[ "$IMG_REF" == "$GIT_REF" ]] || die "$AMI was published from $IMG_REF, not $GIT_REF"
-# skip_promoted <notice|warning> <detail>: ends the script without a test
-skip_promoted() {
-  echo "$AMI: $2"
-  [[ -z "${GITHUB_ACTIONS:-}" ]] || echo "::$1 title=Already promoted: $DISTRO $RELEASE $ARCH::$AMI was $2"
-  jq -n --arg image_id "$AMI" --arg detail "$2" '{image_id: $image_id, result: "already-promoted", detail: $detail}' \
+# Decided from the AMI's tags (only the AWS roles set them) and this run's ref and commit.
+if [[ "$IPV6_ONLY" != 1 && "$IMG_STATUS" == promoted && "$IMG_SMOKE" == passed && "$GIT_REF" == refs/heads/main &&
+      -n "${GITHUB_SHA:-}" && "$IMG_COMMIT" == "$GITHUB_SHA" ]]; then
+  detail="already tested and promoted for this commit; not tested again"
+  echo "$AMI: $detail"
+  [[ -z "${GITHUB_ACTIONS:-}" ]] || echo "::notice title=Already promoted: $DISTRO $RELEASE $ARCH::$AMI was $detail"
+  jq -n --arg image_id "$AMI" --arg detail "$detail" '{image_id: $image_id, result: "already-promoted", detail: $detail}' \
     >"$RESULT_JSON"
   exit 0
-}
-skip_ipv6() { skip_promoted warning "promoted before the IPv6-only test could launch it; not tested in an IPv6-only subnet"; }
-[[ "$IPV6_ONLY" != 1 || "$IMG_STATUS" != promoted ]] || skip_ipv6
-# Decided from the AMI's tags (only the AWS roles set them) and this run's ref and commit.
-if [[ "$IMG_STATUS" == promoted && "$IMG_SMOKE" == passed && "$GIT_REF" == refs/heads/main &&
-      -n "${GITHUB_SHA:-}" && "$IMG_COMMIT" == "$GITHUB_SHA" ]]; then
-  skip_promoted notice "already tested and promoted for this commit; not tested again"
 fi
-image_status() {
-  aws ec2 describe-images --image-ids "$AMI" --output text --query "Images[0].Tags[?Key=='sal-ami:status'].Value|[0]"
-}
-[[ "$IMG_STATUS" == candidate ]] || die "$AMI has sal-ami:status=$IMG_STATUS, not candidate"
+[[ "$IMG_STATUS" == candidate || ( "$IPV6_ONLY" == 1 && "$IMG_STATUS" == promoted ) ]] ||
+  die "$AMI has sal-ami:status=$IMG_STATUS, not candidate"
 [[ "$SNAP" == snap-* ]] || die "$AMI has no EBS snapshot ($SNAP)"
 # CI's hourly sweep (tests/ec2-smoke-sweep.sh) terminates smoke-test instances older than 90 minutes,
 # whoever launched them: that is an account-wide limit.
@@ -316,8 +310,6 @@ for market in "${markets[@]}"; do
       MARKET=$market TYPE=$type SUBNET=$subnet PRICE=$price; break 2
     fi
     IID=; UNSURE=1; sed 's/^/  /' "$WORK/launch.err" >&2   # it may have launched anyway
-    # Promoted since the check above: every further launch would be refused.
-    [[ "$IPV6_ONLY" != 1 || $(image_status) != promoted ]] || skip_ipv6
   done < <(head -n "$MAX_ATTEMPTS" "$WORK/offers")
 done
 [[ -n "$IID" ]] || die "could not launch an instance (tried: ${markets[*]})"
@@ -367,7 +359,8 @@ remove_failed() {
   if [[ "$OBSERVE" == 1 ]]; then
     echo "$AMI is not tagged, deregistered or deleted (OBSERVE=1 or IPV6_ONLY=1)" >&2; return
   fi
-  status=$(image_status) ||
+  status=$(aws ec2 describe-images --image-ids "$AMI" --output text \
+             --query "Images[0].Tags[?Key=='sal-ami:status'].Value|[0]") ||
     { echo "cannot read the status of $AMI; leaving it alone" >&2; CLEANUP_FAILED=1; return; }
   [[ "$status" == candidate ]] ||
     { echo "$AMI has sal-ami:status=$status, not candidate; leaving it alone" >&2; return; }

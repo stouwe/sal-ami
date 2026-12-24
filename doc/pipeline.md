@@ -191,9 +191,17 @@ tests, because of the account's limit on Spot vCPUs, and tests only images that 
 
 - **A red one means "look at it", not "image withdrawn".** No other job waits for it or looks at it, and it never tags,
   deregisters or deletes an AMI. An image that fails it is promoted all the same.
-- **On `main` it usually tests nothing.** Promotion starts at the same moment and is quicker, and the role can launch
-  candidates only. The job is then green, with an "Already promoted" warning on the run page. So the images are really
-  tested in pull requests. An AMI that is promoted, or removed, after the launch doesn't disturb the test.
+- **It also tests promoted images.** On `main` promotion starts at the same moment and is usually quicker. The role may
+  launch a promoted image, but not tag or delete it. The weekly rebuild is where a package update could break this.
+
+| What happens | Job | AMI |
+|---|---|---|
+| The checks pass | green | untouched |
+| The checks fail | red, exit code 1 | untouched |
+| The test couldn't run: no capacity, no login, or the AMI is gone or neither candidate nor promoted | red, exit code 2 | untouched |
+| The instance may still run | red, exit code 3, and the workflow cleans up | untouched |
+| The AMI is promoted or removed after the launch | the test goes on | as that left it |
+
 - The checks differ in two things: the default route must be IPv6 only, and cloud-init's warnings about its token requests
   to the metadata service are accepted.
 - The tunnel goes to the instance's IPv6 address, given explicitly: older versions of the AWS CLI look up only the IPv4 one.
@@ -220,7 +228,7 @@ One-time setup in the account (all free):
    Nor is `DeleteOnTermination` (IAM has no condition key for it); every launched volume must carry the
    `sal-ami:role=smoke-test` tag, and the sweep also deletes detached volumes with it. Likewise termination
    protection: the sweep may clear it (that attribute only, only to false) before terminating.
-   It can launch only candidate AMIs published from the run's own git ref (TIP `ref` claim), tag instances
+   It can launch only candidate and promoted AMIs published from the run's own git ref (TIP `ref` claim), tag instances
    and volumes `sal-ami:role=smoke-test`, terminate and read the console of only those, set only the
    `sal-ami:smoke-test` tag on its own candidate AMIs, and deregister/delete only those. A PR can change the
    workflow and tag its own AMI `passed`; that is harmless
@@ -232,7 +240,7 @@ One-time setup in the account (all free):
 5. Optional, for the [IPv6-only smoke test](#ipv6-only-smoke-test): one or more IPv6-only subnets in the same VPC (one per
    AZ for more Spot choices), with the same `::/0` route, in the variable `SMOKE_TEST_IPV6_ONLY_SUBNET_IDS`
    (comma-separated). It needs `SMOKE_TEST_INSTANCE_CONNECT_ENDPOINT_ID` too, and that endpoint must be dual-stack: the
-   normal test uses it over IPv4. The role's policy needs no change.
+   normal test uses it over IPv4.
 
 Locally, after `publish/publish.sh` (it reads `out/<distro>-<release>-<arch>/ami.json`):
 
