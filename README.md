@@ -1,6 +1,6 @@
 # sal-ami
 
-**Thinly sliced Linux images.** Ubuntu 24.04, Ubuntu 26.04 and Debian 13 as AMIs that fit a **1 GiB** root volume, the
+**Thinly sliced Linux images.** Ubuntu 24.04 and 26.04, and Debian 12 and 13, as AMIs that fit a **1 GiB** root volume, the
 smallest EBS offers. The official images need 8 GiB. For amd64 and arm64 (Graviton).
 
 They are still servers you know: the distro's own kernel and packages, `apt`, cloud-init, systemd and SSH.
@@ -59,6 +59,7 @@ The pipeline puts the newest tested image in the SSM parameter `/sal-ami/<distro
 | --- | --- | --- |
 | `ubuntu/noble`, `ubuntu-nano/noble` | Ubuntu 24.04 | 2029-05-31 |
 | `ubuntu/resolute`, `ubuntu-nano/resolute` | Ubuntu 26.04 | 2031-05-29 |
+| `debian/bookworm` | Debian 12 | 2028-06-30 (LTS) |
 | `debian/trixie` | Debian 13 | 2030-06-30 (LTS) |
 
 That is the last day upstream publishes free updates for the release (for Debian including LTS). After it, the image is

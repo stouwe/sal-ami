@@ -8,5 +8,7 @@
   { "distro": "ubuntu-nano", "release": "noble",    "arch": "arm64", "eol": "2029-05-31" },
   { "distro": "ubuntu-nano", "release": "resolute", "arch": "arm64", "eol": "2031-05-29" },
   { "distro": "debian", "release": "trixie",   "arch": "amd64", "eol": "2030-06-30" },
-  { "distro": "debian", "release": "trixie",   "arch": "arm64", "eol": "2030-06-30" }
+  { "distro": "debian", "release": "trixie",   "arch": "arm64", "eol": "2030-06-30" },
+  { "distro": "debian", "release": "bookworm", "arch": "amd64", "eol": "2028-06-30" },
+  { "distro": "debian", "release": "bookworm", "arch": "arm64", "eol": "2028-06-30" }
 ]

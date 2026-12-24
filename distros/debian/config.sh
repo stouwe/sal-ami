@@ -31,7 +31,11 @@ fi
 #  systemd-timesyncd      time sync (from Amazon Time Sync, see lib/bootstrap.sh)
 #  cloud-guest-utils      growpart, so the root fs grows to the launched volume size
 #  linux-sysctl-defaults  Debian's sysctl defaults: link/FIFO protection in /tmp, rp_filter, and
-#                         ping_group_range, without which ping works only as root
+#                         ping_group_range, without which ping works only as root. New in trixie. On bookworm
+#                         procps has the link/FIFO protection, ping has a file capability, and rp_filter stays
+#                         off, as in Debian's own images
+#  netbase                /etc/services and /etc/protocols: service names in configs and libraries. On trixie
+#                         python3 brings it, on bookworm nothing does
 #  zstd                   initramfs-tools COMPRESS=zstd (its default) needs the binary; without it
 #                         mkinitramfs falls back to gzip
 #  curl                   the Ubuntu images (through ec2-instance-connect) and Debian's own cloud image have it;
@@ -40,11 +44,12 @@ fi
 #  dbus, sudo, iproute2, iputils-ping, less: basic admin usability
 # Not here: ec2-instance-connect (not in Debian), lsb-release and ca-certificates (cloud-init depends
 # on them), a microcode stand-in as on Ubuntu (Debian's kernel doesn't depend on microcode).
+RELEASE_PACKAGES=(linux-sysctl-defaults); [[ $RELEASE != bookworm ]] || RELEASE_PACKAGES=(procps netbase)
 PACKAGES=(
   "$GRUB_PKG" initramfs-tools "linux-image-cloud-$ARCH"
   cloud-init cloud-guest-utils openssh-server
   systemd-sysv systemd-resolved systemd-timesyncd netplan.io dbus sudo
-  iproute2 iputils-ping less curl linux-sysctl-defaults zstd
+  iproute2 iputils-ping less curl "${RELEASE_PACKAGES[@]}" zstd
 )
 SERVICES=(systemd-networkd systemd-networkd.socket systemd-resolved systemd-timesyncd)
 
@@ -76,6 +81,13 @@ EOS
 
 # Called by lib/bootstrap.sh before the package install, with the chroot set up.
 distro_pre_install() {
+  # bookworm's udev package has its files in /lib, a symlink to /usr/lib. dpkg compares the excludes with the path in
+  # the package, so it needs those in dpkg-unused-data.conf a second time.
+  if [[ $RELEASE == bookworm ]]; then
+    { echo "# The excludes of /usr/lib/udev in 02-unused-data, for packages that still install to /lib."
+      sed -n 's|^path-exclude=/usr/lib/udev/|path-exclude=/lib/udev/|p' "$DISTRO_DIR/dpkg-unused-data.conf"
+    } > "$MNT/etc/dpkg/dpkg.cfg.d/04-unused-data-lib"
+  fi
   # cloud-init settings that differ from the Debian package's.
   install -D -m 644 "$DISTRO_DIR/cloud-init.cfg" "$MNT/etc/cloud/cloud.cfg.d/10_sal-ami.cfg"
   # Let upgrades of the GRUB package update the fallback loader too; see bootloader_defaults in lib/bootloader.sh.
