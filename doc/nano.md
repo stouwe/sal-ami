@@ -209,6 +209,8 @@ Debian 13 (trixie), amd64 and arm64. Log in as `admin`. All of the above holds, 
       sudo sed -i '/gconv/d' /etc/dpkg/dpkg.cfg.d/04-nano
       sudo apt-get update && sudo apt-get install --reinstall libc6
 
+- **Completions for zsh** that other packages bring are left out. `apt install zsh` gives a complete zsh, with its own
+  completions. For the others, delete the zsh line from `/etc/dpkg/dpkg.cfg.d/04-nano` and reinstall those packages.
 - **Kernel modules** left out: bcachefs, comedi, and drivers for brands of keyboards, mice and gamepads.
   [Its dpkg-nano.conf](../distros/debian-nano/dpkg-nano.conf) has the whole list, and
   [its config.sh](../distros/debian-nano/config.sh) the reason and size per package.
