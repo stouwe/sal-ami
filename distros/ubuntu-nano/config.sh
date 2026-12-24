@@ -48,25 +48,5 @@ TEST_NO_PING=1
 
 distro_pre_install() {
   ubuntu_distro_pre_install
-
-  cp "$NANO_DIR/dpkg-nano.conf" "$MNT/etc/dpkg/dpkg.cfg.d/04-nano"
-  # Kernel packages recommend GRUB and initramfs-tools: without this, the first kernel upgrade on an
-  # instance would bring them back, and Python with them.
-  echo 'APT::Install-Recommends "false";' > "$MNT/etc/apt/apt.conf.d/90-nano"
-
-  local src="$NANO_DIR/sal-init"
-  install -D -m 755 "$src/sal-init" "$MNT/usr/lib/sal-init/sal-init"
-  install -D -m 644 -t "$MNT/usr/lib/systemd/system" "$src"/*.service
-  install -D -m 644 -t "$MNT/etc/systemd/network" "$src/80-sal-ami.network"
-  install -D -m 644 "$src/50-root.repart.conf" "$MNT/usr/lib/repart.d/50-root.conf"
-  # Grow the filesystem too, on every boot. The unit has no [Install] section to enable it with.
-  mkdir -p "$MNT/etc/systemd/system/multi-user.target.wants"
-  ln -s /usr/lib/systemd/system/systemd-growfs-root.service "$MNT/etc/systemd/system/multi-user.target.wants/"
-
-  # The login user, as cloud-init would create it: locked password, sudo without one. `adm` may read
-  # the logs. cloud-init's cdrom, dip and lxd groups have no use here.
-  chroot "$MNT" useradd --create-home --shell /bin/bash --comment Ubuntu --groups adm,sudo "$TEST_USER"
-  install -d -m 750 "$MNT/etc/sudoers.d"
-  echo "$TEST_USER ALL=(ALL) NOPASSWD:ALL" > "$MNT/etc/sudoers.d/90-sal-init"
-  chmod 440 "$MNT/etc/sudoers.d/90-sal-init"
+  nano_setup Ubuntu
 }

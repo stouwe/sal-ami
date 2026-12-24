@@ -107,6 +107,24 @@ bootstrap_mounts() {
   mount -t tmpfs tmpfs "$MNT/var/lib/apt/lists"
 }
 
+# install_stand_in <package> <provides> <description>: an empty package that satisfies a dependency on something the
+# image leaves out, now and in later upgrades. apt doesn't pull in the real one while this is installed.
+install_stand_in() {
+  local pkg="$MNT/tmp/$1"
+  mkdir -p "$pkg/DEBIAN"
+  cat > "$pkg/DEBIAN/control" <<EOC
+Package: $1
+Version: 1
+Architecture: all
+Maintainer: sal-ami
+Provides: $2
+Description: $3
+EOC
+  dpkg-deb --root-owner-group -b "$pkg" "$pkg.deb" >/dev/null
+  chroot "$MNT" dpkg -i "/tmp/$1.deb"
+  rm -rf "$pkg" "$pkg.deb"
+}
+
 # Run the optional distro_pre_install hook, install PACKAGES, enable SERVICES, apply locale and SSH defaults.
 bootstrap_packages() {
   export DEBIAN_FRONTEND=noninteractive LC_ALL=C
@@ -209,7 +227,7 @@ EOT
 
   # journald may grow to 10% of the volume, 97 MiB of a 1 GiB one: more than an upgrade there has to spare. It
   # rotates at its minimum of 16 MiB while less than this is free, which is always so on 1 GiB: the smallest image
-  # (nano) has 751 free when built. Measured with 146 MiB written: 17 or 25 MiB on disk (files are 8 each, and the
+  # (debian-nano) has 795 free when built. Measured with 146 MiB written: 17 or 25 MiB on disk (files are 8 each, and the
   # newest comes on top), against 94 without this. The cost is a shorter history there. On larger volumes the 10% is
   # the limit that counts, as by default, as long as 800 MiB is free. (The default is 15% of the volume: less than
   # 800 MiB up to 5.2 GiB, more above.)

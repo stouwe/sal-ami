@@ -67,17 +67,6 @@ EOS
 # package install, with the chroot set up. amd64 only: arm64 kernels don't depend on it.
 distro_pre_install() {
   [[ "$ARCH" == amd64 ]] || return 0
-  local pkg="$MNT/tmp/no-microcode"
-  mkdir -p "$pkg/DEBIAN"
-  cat > "$pkg/DEBIAN/control" <<EOC
-Package: sal-ami-no-microcode
-Version: 1
-Architecture: all
-Maintainer: sal-ami
-Provides: microcode-initrd
-Description: empty stand-in for microcode-initrd (EC2 hypervisor loads microcode)
-EOC
-  dpkg-deb --root-owner-group -b "$pkg" "$MNT/tmp/no-microcode.deb" >/dev/null
-  chroot "$MNT" dpkg -i /tmp/no-microcode.deb
-  rm -rf "$pkg" "$MNT/tmp/no-microcode.deb"
+  install_stand_in sal-ami-no-microcode microcode-initrd \
+    "empty stand-in for microcode-initrd (EC2 hypervisor loads microcode)"
 }
