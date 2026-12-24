@@ -183,7 +183,7 @@ register it as an AMI there. That needs AWS credentials, `gh`, `zstd`, `jq` and
     cp {name}.manifest.json out/{image}/manifest.json
     AWS_REGION=<region> publish/publish.sh {r['distro']} {r['release']} {r['arch']}
 
-The last command prints the AMI id. The images boot with UEFI only, on Nitro instance types. How to log in, and what
+The last command prints the AMI id. The images are for Nitro instance types, not for Xen ones. How to log in, and what
 else to know: [README]({url}#get-an-ami).
 
 In the account that builds the AMIs, the newest one of an image is in an SSM parameter:
