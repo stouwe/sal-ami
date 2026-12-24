@@ -59,14 +59,15 @@ deb $m $RELEASE-security main restricted universe multiverse
 EOS
 }
 
-# Guest microcode is dead weight on EC2: the hypervisor owns microcode loading. linux-image-aws
+# No CPU microcode: on a virtualized instance the host loads it, and a guest can't. Bare metal gets it from its
+# firmware, and an older type can be behind there: doc/known-gaps.md has how to install the packages. linux-image-aws
 # hard-Depends on microcode-initrd, which hard-Depends on intel-microcode + amd64-microcode
 # (~22 MB of packages, plus ~60 MB of early-microcode cpio in /boot and every initrd). apt cannot
 # resolve without them, so install an empty package that Provides microcode-initrd; apt then
-# never pulls the real one, on this build or on later upgrades. Called by lib/bootstrap.sh before the
+# never pulls the real one by itself, on this build or on later upgrades. Called by lib/bootstrap.sh before the
 # package install, with the chroot set up. amd64 only: arm64 kernels don't depend on it.
 distro_pre_install() {
   [[ "$ARCH" == amd64 ]] || return 0
   install_stand_in sal-ami-no-microcode microcode-initrd \
-    "empty stand-in for microcode-initrd (EC2 hypervisor loads microcode)"
+    "empty stand-in for microcode-initrd (CPU microcode is left out)"
 }

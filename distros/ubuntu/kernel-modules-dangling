@@ -17,7 +17,8 @@ amdxdna                 AMD laptop NPU
 rtc_wilco_ec            Chromebook controller
 extcon_ptn5150          USB-C connector chip (7.3)
 extcon_rtk_type_c       Realtek SoC USB-C connector
-# Host power management; a guest doesn't get it, and the image can't boot on x86 .metal (BIOS only)
+# The exception, hardware that EC2 may have: host power management, for x86 .metal types with a Xeon that has
+# the TPMI interface (it needs intel_vsec, from platform/x86). Not tested on one. The RAPL drivers for the other types are built in or load.
 intel_rapl_tpmi         Xeon power limits
 # Function of an excluded NIC
 bnxt_fwctl              Broadcom NIC firmware control (7.3)

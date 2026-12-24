@@ -47,7 +47,8 @@ In Canonical's minimal and server images:
 | `apparmor` | No AppArmor profiles are loaded: services that ship one run unconfined |
 | `unattended-upgrades` | Security updates are not installed by themselves |
 | `libpam-systemd`, `dbus-user-session` | SSH logins get no logind session: `systemctl --user` and rootless containers need them |
-| `shim-signed`, signed GRUB, BIOS GRUB | UEFI only, without Secure Boot |
+| `shim-signed`, signed GRUB | No Secure Boot |
+| BIOS GRUB's packages | The amd64 images do boot by BIOS, but [no update reaches that GRUB](known-gaps.md#grub-for-legacy-bios) |
 | `snapd` | No snaps, and so no SSM agent, which Canonical's EC2 images have as a snap: no Session Manager or Run Command |
 | `ubuntu-pro-client` | No `pro` command, for Ubuntu Pro and Livepatch |
 | `ubuntu-release-upgrader-core` | No `do-release-upgrade` |
@@ -80,12 +81,25 @@ Of about 6,050 modules on amd64, about 2,640 are installed. A kernel postinst ho
 | Sensors, input, USB, FireWire, Thunderbolt, ISDN, comedi, staging | 15.5 | 15.3 |
 | Laptop and board drivers: hotkeys, batteries, SoC clocks, pins, regulators | 5.2 | 10.3 |
 
-The image only boots on UEFI types, so hardware of x86 `.metal` types doesn't count: all 92 of them report
-`legacy-bios` only (`describe-instance-types`, us-east-1, 2026-12-23). Graviton `.metal` does boot UEFI. That it has
-none of the excluded SoC devices is reasoned from it booting with ACPI, not tested. No UEFI type has an AMD GPU.
+On bare metal the instance sees the whole host, so more hardware counts there. What the exclusions cost on it was compared by hand on
+2026-12-24, with Canonical's Ubuntu 24.04 image, which has all modules, next to ours:
 
-`tests/check-image.sh` fails if an installed module needs an excluded one. The exceptions, drivers for hardware
-EC2 doesn't have either, are in `distros/ubuntu/kernel-modules-dangling`. The header of the exclusion list names
+| Type | Devices without a driver in ours that have one in Canonical's |
+|---|---|
+| c5n.metal, m8a.metal-24xl | none |
+| c7i.metal-24xl | Speed select (Intel SST: PCI 8086:3251, 8086:3259), Intel's vendor-specific functions (8086:09a7: telemetry, On Demand), the chipset's GPIO pins (ACPI INTC1071) |
+
+- The same on both images, on all three: the EDAC controllers (memory errors), RAPL (power limits), temperature sensors, CPU
+  frequency drivers, thermal zones. No unit failed.
+- Without a device, but missing too: the driver that sets the uncore frequency of Intel CPUs, and AMD's HSMP drivers (Canonical's
+  image didn't load those on m8a.metal-24xl either).
+- `intel_rapl_tpmi` is installed but can't load, because `intel_vsec` is excluded. It does the power limits of Xeons that have the TPMI
+  interface. No such type was tested.
+- m6g.metal (Graviton) has no device that lacks its driver. Other Graviton `.metal` types were not compared.
+- Every Nitro type has ENA and NVMe disks, bare metal included, and those with a GPU have an NVIDIA one
+  (`describe-instance-types` in 17 regions, 2026-12-24).
+
+`tests/check-image.sh` fails if an installed module needs an excluded one. The exceptions are in `distros/ubuntu/kernel-modules-dangling`. The header of the exclusion list names
 the kernels it was validated against, which are all aws kernel series noble and resolute offer.
 
 This does affect:
@@ -138,5 +152,6 @@ A root filesystem other than ext4, xfs or btrfs, or one on NFS, needs its module
 | libc-gconv-modules-extra (resolute) | 8 | `libc6` depends on it (noble has the files in `libc6`). Without them `iconv` loses character sets. |
 | python3-passlib (resolute) | 4.5 | `cloud-init` depends on it. Only the Azure and NetBSD code uses it. Dropping it means installing `cloud-init-base` instead, on resolute only. |
 | CAN bus modules | 0.8 | Virtual CAN (`vcan`) works without hardware and is used for automotive development. |
-| hwmon, RTC, IPMI modules | up to 3 each | A Graviton `.metal` instance may use them. |
+| hwmon, RTC modules | up to 3 each | On bare metal the CPU, chipset and NVMe temperatures come from hwmon modules. The RTC ones are for real clock chips; not tested whether any `.metal` type needs one. |
+| IPMI modules | up to 3 | Not found to be of use so far: c7i.metal-24xl and m8a.metal-24xl have no IPMI device, and on c5n.metal its detection fails. Other `.metal` types were not checked. |
 | OCFS2, GFS2, Ceph and other filesystems | under 1 each | Usable on EC2, e.g. on multi-attach volumes. |
