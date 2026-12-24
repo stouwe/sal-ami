@@ -1,0 +1,8 @@
+# The review bot comments on pull requests and never blocks a merge: no "changes requested" reviews, and so
+# no approvals either. Its free plan runs out of reviews, and a "changes requested" it can't come back to
+# then blocks the merge until somebody dismisses it.
+# inheritance: everything else stays as set for the organization or repository in CodeRabbit's settings.
+inheritance: true
+reviews:
+  auto_approvals:
+    enabled: false
