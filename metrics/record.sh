@@ -27,7 +27,8 @@ while read -r distro release arch; do
     def int(max; what): need(type == "number" and . == floor and . > 0 and . <= max; what);
     def opt(f): if . == null then null else f end;
     def secs: opt(need(type == "number" and . >= 0 and . < 3600; "seconds"));
-    def boot: opt({ssh_s: (.ssh_s | secs), kernel_s: (.kernel_s | secs), userspace_s: (.userspace_s | secs)});
+    def boot: opt({ssh_s: (.ssh_s | secs), kernel_s: (.kernel_s | secs),
+      ssh_ready_s: (.ssh_ready_s | secs), userspace_s: (.userspace_s | secs)});
 
     if length != 3 or any(.[]; type != "object") then error("expected one JSON object per file") else . end
     | . as [$manifest, $ami, $smoke]
