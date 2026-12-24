@@ -34,7 +34,9 @@ vols=$(aws ec2 describe-volumes --output text --query 'Volumes[].VolumeId' \
   { echo "could not list volumes" >&2; exit 1; }
 for v in $vols; do
   echo "Deleting detached volume $v"
-  aws ec2 delete-volume --volume-id "$v" || rc=1
+  # A terminating instance's volume is "available" for a moment before EC2 deletes it. Gone is what was wanted.
+  err=$(aws ec2 delete-volume --volume-id "$v" 2>&1) && continue
+  if grep -q 'InvalidVolume.NotFound' <<<"$err"; then echo "  already gone"; else echo "$err" >&2; rc=1; fi
 done
 [[ -n "$vols" ]] || echo "No detached smoke-test volumes"
 exit $rc

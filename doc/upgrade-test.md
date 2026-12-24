@@ -285,10 +285,10 @@ or snapshot service that couldn't be reached during the build or the upgrade ste
 - Very short dips in free space can fall between two samples.
 - A reboot can hang in QEMU's firmware, before anything of the image runs: the last line in the serial log is
   `reboot: machine restart` and one CPU stays busy. Seen on one machine, with OVMF 2025.11 and KVM, in 4 of about 35
-  reboots after an upgrade, in bursts, and in none of 56 reboots without one. Two hung guests were examined. One
+  reboots after an upgrade, in bursts, and in none of 128 reboots without one. Two hung guests were examined. One
   looped in OVMF's PCI host bridge driver over a memory window at an impossible address (0x9fe24a9800000000), the
-  other waited for the other CPUs. Why is not known. With `UPGRADE=1`, `tests/boot.sh` recognises it after 2 minutes,
-  warns, and starts QEMU again on the same disk, so the upgraded system still has to boot. A kernel that can't reset the
-  machine looks the same, so take that warning seriously if it comes back. The normal boot test, which publishing waits
-  for, has no such second chance and fails. So does this test on arm64, where a hang can't be told from a broken boot
-  loader.
+  other waited for the other CPUs. Why is not known. CI's Ubuntu 26.04 runners have the same OVMF. With `UPGRADE=1`,
+  `tests/boot.sh` recognises it after 2 minutes, warns, and starts QEMU again on the same disk, so the upgraded system
+  still has to boot. A kernel that can't reset the machine looks the same, so take that warning seriously if it comes
+  back. The normal boot test, which publishing waits for, has no such second chance and fails. So does this test on
+  arm64, where a hang can't be told from a broken boot loader.

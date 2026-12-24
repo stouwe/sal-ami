@@ -135,6 +135,10 @@ done
 # don't on encrypted volumes (lib/disk.sh).
 groups=$(dumpe2fs "${LOOP}p2" 2>/dev/null)
 check itable-not-zeroed 0 "$(grep -c '^Group .*ITABLE_ZEROED' <<<"$groups" || true)"
+# The features don't depend on the build host's mke2fs.conf, and an e2fsck before 1.47.0 can repair the filesystem
+# (lib/disk.sh).
+check ext4-features "has_journal ext_attr resize_inode dir_index filetype extent 64bit flex_bg sparse_super large_file huge_file dir_nlink extra_isize metadata_csum" \
+  "$(sed -n 's/^Filesystem features: *//p' <<<"$groups")"
 
 # Nothing in use lies in a block a sparse upload omits. Records the proof publish.sh asks for. Without
 # it (exit 3: e.g. a package ships a long run of zeros) the image is still good, so that doesn't fail:

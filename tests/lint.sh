@@ -40,6 +40,7 @@ tests/upstream-leg-test.sh
 tests/publish-test.sh
 tests/ec2-smoke-skip-test.sh
 tests/ec2-smoke-launch-test.sh
+tests/ec2-smoke-sweep-test.sh
 tests/boot-links-test.sh
 tests/metrics-test.sh
 tests/changes-test.sh

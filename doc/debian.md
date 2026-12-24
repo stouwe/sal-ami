@@ -18,8 +18,8 @@ Debian LTS counts as support here: its updates are free and come through the sam
 
 | Image | Root used (MiB) | Packages |
 |---|---|---|
-| trixie amd64 | 297 | 231 |
-| trixie arm64 | 345 | 231 |
+| trixie amd64 | 297 | 230 |
+| trixie arm64 | 345 | 230 |
 | bookworm amd64 | 372 | 229 |
 | bookworm arm64 | 394 | 229 |
 

@@ -34,6 +34,8 @@ env:
   PUBLISH: ${{ vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != '' && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
 
 jobs:
+  # Only the jobs that build or boot images run on Ubuntu 26.04 (tests/check-images.sh sets their runner; doc/pipeline.md,
+  # Runners). No other job uses a tool whose version has to match theirs, so those stay on 24.04.
   lint:
     if: github.event.action != 'closed' && github.event_name != 'schedule'
     runs-on: ubuntu-24.04
@@ -87,9 +89,14 @@ jobs:
 
       - name: Install host dependencies
         run: |
+          # Some 26.04 runners start with an empty ubuntu.sources (github.com/actions/runner-images/issues/15501).
+          # GitHub's runner image keeps a copy of the file as cloud-init's template. Not copied if that is still
+          # cloud-init's own template ({{mirror}}), which apt can't read.
+          s=/etc/apt/sources.list.d/ubuntu.sources; t=/etc/cloud/templates/sources.list.ubuntu.deb822.tmpl
+          [ -s $s ] || grep -q '{{' $t || sudo cp $t $s
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk dosfstools mtools e2fsprogs qemu-utils openssh-client kmod initramfs-tools-core ${{ matrix.qemu }}
+            debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk parted dosfstools mtools e2fsprogs uuid-runtime qemu-utils openssh-client kmod initramfs-tools-core ${{ matrix.qemu }}
 
       - name: Build raw image
         run: ./build.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
@@ -178,9 +185,12 @@ jobs:
 
       - name: Install host dependencies
         run: |
+          # As in build-and-boot: some 26.04 runners start with an empty ubuntu.sources.
+          s=/etc/apt/sources.list.d/ubuntu.sources; t=/etc/cloud/templates/sources.list.ubuntu.deb822.tmpl
+          [ -s $s ] || grep -q '{{' $t || sudo cp $t $s
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk dosfstools mtools e2fsprogs qemu-utils openssh-client kmod initramfs-tools-core ${{ matrix.image.qemu }}
+            debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk parted dosfstools mtools e2fsprogs uuid-runtime qemu-utils openssh-client kmod initramfs-tools-core ${{ matrix.image.qemu }}
 
       # Three upgrades: only the third finds three kernels, and has to remove the oldest. Four weeks apart, because
       # Ubuntu's kernels come about every two and Debian's every four to eight.
@@ -214,7 +224,7 @@ jobs:
       !cancelled() && needs.plan.result == 'success' && (needs.lint.result == 'success' || needs.lint.result == 'skipped') &&
       vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != '' &&
       (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04   # coldsnap is compiled here and cached, and the cache key doesn't name the release
     timeout-minutes: 45   # a cold coldsnap compile is slow; later runs use the cache
     permissions:
       contents: read
