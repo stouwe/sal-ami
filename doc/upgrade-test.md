@@ -247,6 +247,8 @@ the SSM parameter at the image before it (the newest three are kept):
    phases in and doesn't offer this machine yet are listed, not failed, and so are packages that reached the
    mirror after the upgrade.
 5. After the last upgrade, runs `apt-get autoremove --purge` and reports free space again.
+6. On amd64, powers the guest off and starts it once more by legacy BIOS, with the usual second-boot checks. No upgrade updates GRUB for BIOS
+   ([more](known-gaps.md#grub-for-legacy-bios)), and this one has to work with the `grub.cfg` that the new packages wrote. It fails if GRUB prints an error.
 
 The result says how many of the upgrades had a new kernel, as in `Kernel upgrades tested: 3 of 3`. With fewer than
 planned, CI adds a warning to the run, and the rest still has to pass. The test doesn't install some other kernel to
@@ -277,7 +279,7 @@ or snapshot service that couldn't be reached during the build or the upgrade ste
 
 ## Limits
 
-- QEMU, not EC2.
+- QEMU, not EC2. By legacy BIOS only the upgraded system's last boot, and only with SeaBIOS.
 - CI's arm64 runners have no KVM. The test takes 25 minutes (trixie, nano noble) to an hour (resolute) there and takes fewer samples of
   the free space.
 - The result depends on what is pending that day. A mirror that changes during `apt-get dist-upgrade` or fails

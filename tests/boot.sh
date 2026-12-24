@@ -1,5 +1,5 @@
 #!/bin/bash
-# Boot an image under QEMU/OVMF as a fake EC2 instance and smoke-test it over SSH.
+# Boot an image under QEMU as a fake EC2 instance and smoke-test it over SSH.
 #
 #  - The image is never modified: the guest writes to a qcow2 overlay. With DISK=virtio or grow that is 4 GiB
 #    by default, so the root fs must grow on first boot. With nvme it has the image's own size, 1 GiB, the
@@ -14,11 +14,16 @@
 #    time sync, apt, credentials, root growth, ...).
 #  - Then the guest reboots; the second boot must come up with the same SSH host
 #    keys and pass the checks again. Finally it is powered off.
+#  - The firmware is UEFI (OVMF, AAVMF), or legacy BIOS (SeaBIOS) with FIRMWARE=bios. On amd64 the test fails if GRUB
+#    printed an error: after one in a menu entry it goes on after 10 s, so it would only look like a slow boot.
 #  - UPGRADE=1 upgrades all packages before the reboot, on a disk of the image's own size, and checks the
-#    result after it; more than once with UPGRADE_VIA (tests/guest-upgrade.sh, doc/upgrade-test.md).
+#    result after it; more than once with UPGRADE_VIA (tests/guest-upgrade.sh, doc/upgrade-test.md). On amd64 the
+#    upgraded system then has to boot once more, by legacy BIOS: no upgrade updates that GRUB, and it has to work with
+#    the grub.cfg of the new packages.
 #
 # Usage: tests/boot.sh <distro> <release> <arch>
 # Env:   DISK=nvme|virtio|grow (root disk bus, default nvme. grow: virtio, or nvme for an image that boots only from that),
+#        FIRMWARE=uefi|bios (default uefi; bios: amd64 only),
 #        DISK_SIZE (overlay size, default 1G with nvme and 4G with virtio and grow),
 #        TIMEOUT (seconds per boot, default 300), KEEP_LOG (copy serial log here),
 #        SCRAMBLE (1/0: force the scrambled or the plain image), SCRAMBLE_SEED (default random),
@@ -38,6 +43,7 @@ OUT=$(realpath -m "${OUT_DIR:-$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH}")
 IMG="$OUT/image.raw"
 UPGRADE=${UPGRADE:-}
 DISK=${DISK:-nvme}
+FIRMWARE=${FIRMWARE:-uefi}
 case "$DISK$UPGRADE" in virtio | grow) DISK_SIZE=${DISK_SIZE:-4G} ;; *) DISK_SIZE=${DISK_SIZE:-1G} ;; esac
 MEM=${MEM:-$([[ -n $UPGRADE ]] && echo 512 || echo 1024)}   # 512: the smallest instances (t3.nano, t4g.nano)
 TIMEOUT=${TIMEOUT:-300}
@@ -72,6 +78,10 @@ case "$ARCH" in
          HOST_ARCH=aarch64 ;;
   *) echo "unsupported arch: $ARCH" >&2; exit 1 ;;
 esac
+case "$FIRMWARE-$ARCH" in
+  uefi-* | bios-amd64) ;;
+  *) echo "unsupported FIRMWARE for $ARCH: $FIRMWARE" >&2; exit 1 ;;
+esac
 case "$DISK" in
   nvme)   DISK_DEV=(-device "nvme,drive=root,serial=sal-root,bootindex=0"); ROOT_DEV=/dev/nvme0n1p2 ;;
   virtio) DISK_DEV=(-device "virtio-blk-pci,drive=root,bootindex=0");      ROOT_DEV=/dev/vda2 ;;
@@ -91,7 +101,7 @@ cleanup() {
   local rc=$?
   set +e
   if [[ -n "$UPGRADE" ]]; then upgrade_summary "$rc"; fi
-  if [[ -n "${KEEP_LOG:-}" ]]; then cat "$WORK"/firmware.log "$WORK"/serial.log.hung "$WORK"/serial.log > "$KEEP_LOG" 2>/dev/null; fi
+  if [[ -n "${KEEP_LOG:-}" ]]; then cat "$WORK"/firmware.log "$WORK"/serial.log.earlier "$WORK"/serial.log > "$KEEP_LOG" 2>/dev/null; fi
   if [[ -n "$QPID" ]]; then kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null; fi
   rm -rf "$WORK" "$SCRAMBLED" "$OVERLAY"
 }
@@ -162,7 +172,6 @@ cannot_run() {
   exit 2
 }
 
-cp "$FW_VARS" "$WORK/vars.fd"
 if [[ $SCRAMBLE == 1 ]]; then
   python3 -I "$ROOT_DIR/tests/check-sparse.py" --scramble "$IMG" "$SCRAMBLED" ${SCRAMBLE_SEED:+"$SCRAMBLE_SEED"}
   IMG=$SCRAMBLED
@@ -229,9 +238,12 @@ esac
 # cache=unsafe: the guest's flushes don't wait for the host's disk. The overlay is thrown away, and an upgrade flushes
 # after every package and writes 1 GiB or more.
 start_qemu() {
-"${QEMU[@]}" "${ACCEL[@]}" -m "$MEM" -smp "$SMP" -nographic "${SERIAL[@]}" -monitor none \
-  -drive if=pflash,format=raw,readonly=on,file="$FW_CODE" \
-  -drive if=pflash,format=raw,file="$WORK/vars.fd" \
+local fw=()   # QEMU's own default on amd64 is SeaBIOS
+if [[ $FIRMWARE == uefi ]]; then
+  [[ -f $WORK/vars.fd ]] || cp "$FW_VARS" "$WORK/vars.fd"
+  fw=(-drive "if=pflash,format=raw,readonly=on,file=$FW_CODE" -drive "if=pflash,format=raw,file=$WORK/vars.fd")
+fi
+"${QEMU[@]}" "${ACCEL[@]}" -m "$MEM" -smp "$SMP" -nographic "${SERIAL[@]}" -monitor none "${fw[@]}" \
   -drive if=none,id=root,format=qcow2,cache=unsafe,file="$OVERLAY" "${DISK_DEV[@]}" \
   -smbios "type=1,manufacturer=Amazon EC2,product=t3.micro,uuid=ec2e1916-9099-7caf-fd21-012345abcdef,serial=ec2e1916-9099-7caf-fd21-012345abcdef" \
   -smbios "type=2,manufacturer=Amazon EC2,asset=$IID" \
@@ -273,7 +285,7 @@ wait_boot() {
 GUEST_ENV=$(printf '%s=%q ' SAL_USER "$TEST_USER" SAL_KERNEL "$TEST_KERNEL" \
   SAL_APT_HOST "$TEST_APT_HOST" SAL_INIT "$TEST_INIT" SAL_NO_MODULES "${TEST_NO_MODULES:-}" SAL_NO_PING "${TEST_NO_PING:-}")   # quoted for the guest's shell
 guest_checks() {  # guest_checks <first|second>
-  gssh 900 "$GUEST_ENV" bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$MIN_ROOT_MIB" us-east-1 ntp.ubuntu.com \
+  gssh 900 "$GUEST_ENV SAL_FIRMWARE=$FIRMWARE" bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$MIN_ROOT_MIB" us-east-1 ntp.ubuntu.com \
     < "$ROOT_DIR/tests/guest-checks.sh" || fail "guest checks failed on $1 boot"
 }
 
@@ -306,29 +318,45 @@ check_upgrade_budget() {
   warn "The upgrades took $peak MiB at their peak, more than the $need in distros/$DISTRO/size-budgets. The reserve of $UPGRADE_RESERVE_MIB still covers it. Measure the full series and update the number (doc/upgrade-test.md)."
 }
 
+# power_off: shut the guest down and wait for its QEMU to end.
+power_off() {
+  gssh 30 sudo -n systemctl poweroff || true
+  for ((i=0; i<60; i++)); do kill -0 "$QPID" 2>/dev/null || break; sleep 1; done
+  kill -0 "$QPID" 2>/dev/null && fail "guest did not power off within 60s"
+  wait "$QPID" || true; QPID=
+}
+
 T0=$SECONDS
 BOOT1=$(wait_boot "")
-echo "=== first boot: SSH up after $((SECONDS - T0))s ($DISK root disk) ==="
+echo "=== first boot: SSH up after $((SECONDS - T0))s ($FIRMWARE, $DISK root disk) ==="
 [[ -z $UPGRADE ]] || guest_upgrade flood
 guest_checks first
 
 BOOT2=$BOOT1
+# reboot_and_check [firmware]: with one, a power-off and a start by that firmware instead of a reboot.
 reboot_and_check() {
   local previous=$BOOT2 rc=0 requests; T0=$SECONDS
   requests=$(wc -l < "$WORK/imds.log")
-  gssh 30 sudo -n systemctl reboot || true
+  if [[ -n ${1:-} ]]; then
+    power_off
+    cat "$WORK/serial.log" >> "$WORK/serial.log.earlier"
+    FIRMWARE=$1
+    start_qemu
+  else
+    gssh 30 sudo -n systemctl reboot || true
+  fi
   BOOT2=$(wait_boot "$previous") || rc=$?
   if [[ $rc -eq 3 ]]; then
     warn "Nothing started after the guest shut down for a reboot: QEMU's firmware hung, or this kernel can't reset the machine. Starting QEMU again on the same disk (doc/upgrade-test.md, Limits)."
     kill "$QPID"; wait "$QPID" || true
-    cat "$WORK/serial.log" >> "$WORK/serial.log.hung"
+    cat "$WORK/serial.log" >> "$WORK/serial.log.earlier"
     start_qemu
     BOOT2=$(wait_boot "")
   elif [[ $rc -ne 0 ]]; then
     exit "$rc"
   fi
   requests=$(( $(wc -l < "$WORK/imds.log") - requests ))
-  echo "=== rebooted: SSH up after $((SECONDS - T0))s, host key unchanged ==="
+  echo "=== ${1:+powered off and }rebooted ($FIRMWARE): SSH up after $((SECONDS - T0))s, host key unchanged ==="
   guest_checks second
   pgrep -f "imds.py - $WORK/" >/dev/null && fail "IMDS connections of the guest were left open"
   # sal-init knows the instance by its SMBIOS id, so an instance that is set up needs nothing from IMDS.
@@ -349,20 +377,27 @@ else
   done
   guest_upgrade autoremove
   check_upgrade_budget
+  if [[ $ARCH == amd64 && $FIRMWARE == uefi ]]; then
+    echo "=== the upgraded system, by legacy BIOS ==="
+    reboot_and_check bios
+  fi
 fi
-
-gssh 30 sudo -n systemctl poweroff || true
-for ((i=0; i<60; i++)); do kill -0 "$QPID" 2>/dev/null || break; sleep 1; done
-kill -0 "$QPID" 2>/dev/null && fail "guest did not power off within 60s"
-wait "$QPID" || true; QPID=
+power_off
 
 # Host-side checks.
 echo "--- IMDS requests ---"; sort "$WORK/imds.log" | uniq -c
 grep -q ' 401$' "$WORK/imds.log" && fail "a client queried IMDS without a token (IMDSv1 fallback)"
 # The user can check the host key we connected to against the console output.
 FP=$(ssh-keygen -lf "$WORK/known_hosts" | awk 'NR == 1 {print $2}')
-cat "$WORK"/serial.log* |   # and serial.log.hung, from before QEMU was started again
+cat "$WORK"/serial.log* |   # and serial.log.earlier, from before QEMU was started again
   sed -n '/BEGIN SSH HOST KEY FINGERPRINTS/,/END SSH HOST KEY FINGERPRINTS/p' | grep -aF "$FP" >/dev/null ||
   fail "the host key's fingerprint ($FP) is not on the serial console"
+# What the firmware and GRUB printed: from the start, or a reboot, to the kernel's first line. Not on arm64, where they
+# have a console of their own (firmware.log).
+if [[ $ARCH == amd64 ]]; then
+  errors=$(for f in "$WORK"/serial.log.earlier "$WORK"/serial.log; do [[ ! -f $f ]] || cat "$f"; done |
+    awk '/reboot: (Restarting|machine restart|Power down)/ {kernel = 0; next} /Linux version/ {kernel = 1} !kernel && /error: /' | tr -d '\r' | sort | uniq -c)
+  [[ -z $errors ]] || fail "GRUB printed an error: $errors"
+fi
 grep -aq 'Linux version' "$WORK/serial.log" || fail "no kernel output on the serial console"
-echo "BOOT TEST PASSED ($ARCH, $DISK, boots $BOOT1 -> $BOOT2)"
+echo "BOOT TEST PASSED ($ARCH, ${UPGRADE:+last by }$FIRMWARE, $DISK $DISK_SIZE, boots $BOOT1 -> $BOOT2)"

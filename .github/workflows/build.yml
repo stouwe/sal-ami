@@ -144,6 +144,15 @@ jobs:
           KEEP_LOG: ${{ runner.temp }}/serial-grow.log
         run: tests/boot.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
 
+      # The boot path of x86 bare metal, which no EC2 test covers. SeaBIOS comes with QEMU.
+      - name: Boot test, legacy BIOS, NVMe, 4 GiB disk
+        if: matrix.arch == 'amd64'
+        env:
+          FIRMWARE: bios
+          DISK_SIZE: 4G
+          KEEP_LOG: ${{ runner.temp }}/serial-bios.log
+        run: tests/boot.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
+
       - uses: actions/upload-artifact@v7
         if: always()
         with:
