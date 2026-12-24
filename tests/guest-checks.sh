@@ -190,9 +190,11 @@ echo "INFO kernel: $(uname -r)"
 echo "INFO boot time: $(systemd-analyze 2>&1 | head -1)"
 # The same times, for tests/ec2-smoke.sh: microseconds since the kernel started (doc/metrics.md).
 systemctl show -p UserspaceTimestampMonotonic -p FinishTimestampMonotonic | sed 's/^/METRIC /'
-# When a login with the instance's key first worked, which is the last of these: sshd listens (or ssh.socket for it),
-# systemd-user-sessions has lifted the refusal of everybody but root, and the key is installed. With cloud-init the
-# second waits for the third. sal-init only holds up ssh.service, not a socket. Not recorded if one of them is unknown.
+# When a login with the key of an EC2 key pair could first work, which is the last of these: sshd listens (or ssh.socket
+# for it), systemd-user-sessions has lifted the refusal of everybody but root, and the keys are installed. With cloud-init
+# the second waits for the third. sal-init only holds up ssh.service, not a socket. Not recorded if one of them is unknown.
+# The smoke test's own key on a sal-init image comes later, with its user-data script. That is the test's doing, not the
+# image's, so it is not counted.
 unit=ssh.service; [[ $(systemctl is-active ssh.socket) != active ]] || unit=ssh.socket
 units=("$unit" systemd-user-sessions.service); [[ $SAL_INIT != sal-init ]] || units+=(sal-init.service)
 times=$(systemctl show -P ActiveEnterTimestampMonotonic "${units[@]}" | grep . | sort -n)

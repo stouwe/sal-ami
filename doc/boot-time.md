@@ -90,11 +90,12 @@ Seconds of userspace, median (min-max):
 
 - **The host keys may reach EC2 Instance Connect a moment after the boot has finished.** Nothing in the image waits for them.
 - **LLMNR names don't resolve on Debian**, `debian-nano` included. A VPC doesn't carry the multicast it needs. To turn it on, delete
-  `/etc/systemd/resolved.conf.d/60-sal-ami.conf`.
+  `/etc/systemd/resolved.conf.d/60-sal-ami.conf` and reboot.
 - **No duplicate address detection on interfaces named `ens*`, `enp*` or `enP*`**, the names of EC2's network interfaces. AWS assigns the
   addresses in a VPC, so there are no duplicates to find. If you make up IPv6 addresses yourself on such an interface, a
   duplicate goes unnoticed. Interfaces with other names keep the kernel's default: bridges, containers, VPNs, and the `eni*`
-  interfaces that the VPC CNI of Kubernetes makes for its pods. To turn it on, delete `/etc/sysctl.d/60-sal-ami.conf`.
+  interfaces that the VPC CNI of Kubernetes makes for its pods. To turn it on, delete `/etc/sysctl.d/60-sal-ami.conf`
+  and reboot: deleting the file doesn't change the interfaces that are up.
 
 ## Network interfaces attached while the instance runs
 

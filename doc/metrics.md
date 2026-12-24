@@ -18,7 +18,7 @@ One JSON object per line, one line per AMI:
 | `instance_type`, `market` | what the smoke test ran on: `spot` or `on-demand` | `smoke-test.json` |
 | `boot.ssh_s` | seconds from the launch to the first SSH login | `smoke-test.json` |
 | `boot.kernel_s`, `boot.userspace_s` | systemd's boot times (kernel includes the initrd) | `smoke-test.json` |
-| `boot.login_possible_s` | seconds from the kernel's start until a login with the instance's key could work, as the guest saw it: sshd listens, logins are allowed and the key is installed | `smoke-test.json` |
+| `boot.login_possible_s` | seconds from the kernel's start until a login with the key of an EC2 key pair could work, as the guest saw it: sshd listens, logins are allowed, and cloud-init or sal-init has installed the keys. On the nano images the smoke test's own login comes later: it has no key pair, and its key comes with the user-data script, which runs when the boot is done | `smoke-test.json` |
 | `reboot.*` | the same for the reboot; `ssh_s` counts from the reboot command | `smoke-test.json` |
 
 `data/changes.jsonl` says what changed: one line per build with the packages it upgraded, added and removed, the CVEs that
