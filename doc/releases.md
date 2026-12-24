@@ -26,14 +26,13 @@ a build 3 seconds and no extra downloads. The distributions' changelog servers w
 no changelog for the versions of `sudo` and the kernel that were in that day's image.
 
 An upgrade's CVEs are those of the entries above the old version's entry. The order of the changelog counts, not that of the
-versions: `2.9.0-1` sorts above its rebuild for Debian stable, `2.9.0-1~deb13u1`, but came before it. If the old version has
-no entry there:
+versions: `2.9.0-1` sorts above its rebuild for Debian stable, `2.9.0-1~deb13u1`, but came before it.
 
-- **"and possibly more"**: the changelog was cut off before it, by Ubuntu at 10 entries or by us at 20. All entries that are
-  there are newer than the old version, so their CVEs are listed.
-- **"CVEs unknown"**: anything else, or no changelog at all.
+If the old version has no entry there, the notes say **"CVEs unknown"**: the changelog was cut off before it, by Ubuntu at 10
+entries or by us at 20, or it never had one, or there is no changelog at all. Weekly builds are almost always one or two
+entries apart.
 
-If a package now comes from **another source package**, its CVEs are unknown too. Ubuntu's kernel for 24.04 does that when it moves
+The CVEs are also unknown if a package now comes from **another source package**. Ubuntu's kernel for 24.04 does that when it moves
 from `linux-aws-7.0` to `linux-aws-7.3`. The versions and changelogs of two source packages don't say what is new between them.
 
 How complete this is, checked against Debian's security tracker for the upgrades of the Debian image between 2026-11-16 and
@@ -49,9 +48,13 @@ How complete this is, checked against Debian's security tracker for the upgrades
   This comparison found none.
 - **"Names no CVEs"** means just that. It is not a promise that nothing was fixed.
 
-To compare two builds yourself (it needs `dpkg`):
+To compare two builds yourself:
 
     metrics/changes.py diff old/manifest.json new/manifest.json
+
+The size of a manifest and the number of its packages and CVEs are limited (`metrics/changes.py`), and so is that of the
+changes: 100 KB per image and build. The images stay far below that. If one doesn't, only that image is left out: its changes
+are not recorded on the page, or it isn't released.
 
 ## A release
 
@@ -75,11 +78,23 @@ image's sha256 from the tags of the AMI it promotes, and puts it in an annotatio
 job, such as a package's install script in a build, can't pass its own image off as promoted. An artifact would not do for this:
 any job of a run can upload one with any name.
 
-The image itself is an artifact, so it is treated as untrusted data. The job compares the sha256 with the manifest, and with the
-file after compressing and unpacking it. An image that doesn't match, or that anything else goes wrong with, is left out,
-and the run ends red. The others are still released.
+The image itself is an artifact, so it is treated as untrusted data. The job compares the sha256 with the file after
+compressing and unpacking it. An image that doesn't match, or that anything else goes wrong with, is left out, and the run ends
+red. The others are still released: each image has an equal part of the job's 45 minutes, and can't use up more. Only if GitHub
+is so slow that the job as a whole runs out of time, there is no release, and a re-run makes it.
 
-What this doesn't cover: a build whose own packages are malicious. That image would have to pass the tests like any other.
+So the image file is the one that became the AMI. What is **not** checked yet:
+
+- **The manifest, and so the notes.** They come from the build job's artifact. The job checks that the manifest names this image,
+  sha256 and commit and a build time within this run, and that each field that the notes use has a valid form. It does not check that the
+  packages, versions and CVEs in it are true. Another job of the same run that is compromised could replace that artifact by one
+  with the same image and another manifest. `SHA256SUMS` then has the sha256 of that manifest, and the next release is compared
+  with it.
+- **The build.** The same job could have replaced the image before it became an AMI, and a malicious package in the build
+  can put anything in it. Such an image only has to pass the tests.
+- **That only a job itself can write its annotations.** The permissions say so, but GitHub's documentation doesn't promise it.
+
+Building each image a second time on another machine, and comparing, is to close the first two ([known-gaps.md](known-gaps.md)).
 
 The job has `contents: write` and may read the run's jobs, artifacts and annotations. It has no AWS credentials and no OIDC
 token. A fork needs no setup, other than promotion ([pipeline.md](pipeline.md#set-it-up-in-your-own-account)).
@@ -92,11 +107,17 @@ already, a re-run does nothing. If it built or promoted other images than those,
 
 A draft of a run that nobody re-runs stays. Only people who can write to the repository see it, and they can delete it.
 
+### Latest
+
+GitHub's "latest" is the release with the newest build, not the one that was published last. An older run that finishes
+later, also on the same day, doesn't become "latest". If newer files of the same day are there, its own image files are
+deleted at once: the build time decides that too. The latest release can lack an image: one that failed in that run.
+
 ### Storage
 
-Of each image, the files of the newest 4 days with a release are kept (`KEEP_IMAGES` in `publish/release.py`), and of each day
-only the newest. So several manual runs in a week don't push out the older weeks, and an image that wasn't released for a
-while keeps its last files. All images of one day are about 1.6 GB. The notes, manifests, `changes.json` and checksums of all releases stay.
+Of each image, the files of the newest 4 days on which it was built are kept (`KEEP_IMAGES` in `publish/release.py`), and of
+each day only the newest. With only the weekly runs that is four weeks. Several manual runs on one day count as one, but
+runs on four days of a week push out the older weeks. An image that wasn't released for a while keeps its last files. All images of one day are about 1.6 GB. The notes, manifests, `changes.json` and checksums of all releases stay.
 
 ### More files per image
 

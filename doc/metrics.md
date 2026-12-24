@@ -22,7 +22,7 @@ One JSON object per line, one line per AMI:
 
 `data/changes.jsonl` says what changed: one line per build with the packages it upgraded, added and removed, the CVEs that
 fixes, and the change in used space ([releases.md](releases.md#what-the-notes-say)). `previous` is the AMI it was compared
-with, null for an image's first record. It keeps the newest 30 builds of each image. To compare with, `data/packages/<image>.json` has the packages of
+with, null if there was nothing to compare with: an image's first record, or one after a damaged file. It keeps the newest 30 builds of each image. To compare with, `data/packages/<image>.json` has the packages of
 the image's newest build only (14 KB). These start with the first build whose manifest lists source packages.
 
 Times that were not measured are null. Not recorded: account, subnet, instance ids, or anything else about the AWS setup.
@@ -38,15 +38,16 @@ The records of 2026-12-11 to 2026-12-23 were made afterwards from artifacts and 
 
 The `metrics` job in `build.yml` runs after the smoke tests of all images, on `main` only (push, manual, weekly):
 
-1. `metrics/record.sh` reads the artifacts of the publish and smoke-test jobs. It checks each field's type, range or
+1. `metrics/download.py` downloads the artifacts of the publish and smoke-test jobs, up to 2 MB each. `metrics/record.sh` checks each field's type, range or
    pattern and drops everything else. An image that failed is left out; so is one with unexpected content, with a warning.
 2. `metrics/update.sh` adds the new lines, copies `site/index.html` and commits to `gh-pages`. If another run pushed
    first, it starts again from the new tip. It never force-pushes.
 3. As part of that, `metrics/changes.py` compares each image's packages with those of its last recorded build, with the same kind
-   of checks. A build that is not newer than that one, such as an older run that finished late, gets no change record. If the
-   comparison fails, that is a warning, and the measurements are still recorded.
+   of checks. A build that is not newer than that one, such as an older run that finished late, gets no change record. If an
+   image's comparison fails, for example because it is over the [limits](releases.md#where-the-cves-come-from), that is a warning.
+   The measurements and the other images are still recorded.
 
-It has `contents: write`, which only the [release job](releases.md#a-release) has too, and no AWS credentials.
+It has `actions: read` for the artifacts and `contents: write`, which only the [release job](releases.md#a-release) has too, and no AWS credentials.
 
 If [bench/results](../bench/README.md) has benchmark sessions, the page also compares with the official images. It shows the
 newest session that includes official images and has at least 3 launches per image, reduced to `data/bench.json`.

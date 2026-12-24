@@ -64,6 +64,9 @@ To register a downloaded image, with AWS credentials and [`coldsnap`](doc/pipeli
     cp sal-ami-$image-*.manifest.json out/$image/manifest.json
     AWS_REGION=<region> publish/publish.sh ubuntu noble arm64    # prints the AMI id to launch
 
+If that downloads only `SHA256SUMS`, the latest release doesn't have this image, because it failed in that run. Look up the newest one that has it on the
+[releases page](https://github.com/stouwe/sal-ami/releases) and use `gh release download <its tag> --clobber` with the same options.
+
 The commands below work in the account and region of the pipeline. It puts the newest tested image in the SSM parameter `/sal-ami/<distro>/<release>/<arch>/latest`, with
 `ubuntu/noble` (24.04), `ubuntu/resolute` (26.04), the same two under `ubuntu-nano`, or `debian/trixie` (13), and `amd64` or `arm64`:
 
