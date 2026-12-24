@@ -195,21 +195,23 @@ esac
 FAKE
 chmod +x "$TMP/bin/gh"
 export ZIPS=$TMP/zip
-# download: what it leaves of the artifacts in $TMP/e
+# download: its exit status, and what it leaves of the artifacts in $TMP/e
 download() {
+  local rc=0
   rm -rf "$ZIPS" "$TMP/out"; mkdir "$ZIPS"
   for d in "$TMP/e"/*; do (cd "$d" && python3 -m zipfile -c "$ZIPS/${d##*/}.zip" ./*); done
-  GITHUB_REPOSITORY=o/r RETRY_DELAY=0 PATH="$TMP/bin:$PATH" python3 -I "$ROOT/metrics/download.py" "$TMP/out" 2>"$TMP/log"
-  (cd "$TMP/out" && find . -type f | sort | sed 's/^..//; s/-d-r//' | xargs)
+  GITHUB_REPOSITORY=o/r RETRY_DELAY=0 PATH="$TMP/bin:$PATH" python3 -I "$ROOT/metrics/download.py" "$TMP/out" 2>"$TMP/log" || rc=$?
+  echo "$rc $(cd "$TMP/out" && find . -type f | sort | sed 's/^..//; s/-d-r//' | xargs)"
 }
 artifacts "$TMP/e" amd64 ami-0e000001; artifacts "$TMP/e" arm64 ami-0e000002; touch "$TMP/e/smoke-test-d-r-amd64/console.log"
 REST="ami-arm64/ami.json ami-arm64/manifest.json smoke-test-amd64/smoke-test.json smoke-test-arm64/smoke-test.json"
-check "download: the files that are measured" "ami-amd64/ami.json ami-amd64/manifest.json $REST" "$(download)"
+check "download: the files that are measured" "0 ami-amd64/ami.json ami-amd64/manifest.json $REST" "$(download)"
 head -c 3000000 /dev/urandom >"$TMP/e/ami-d-r-amd64/other"
-check "download: an artifact that is too large is not downloaded, the others are" "$REST 0 1" \
+check "download: an artifact that is too large is not downloaded, the others are" "0 $REST 0 1" \
   "$(download) $(grep -c 'artifacts/2/zip' "$ZIPS/calls" || true) $(grep -c '::warning.*too large' "$TMP/log")"
 head -c 3000000 /dev/zero >"$TMP/e/ami-d-r-amd64/manifest.json"; rm "$TMP/e/ami-d-r-amd64/other"
-check "download: nor is a file unpacked that is too large" 0 "$(download | grep -c ami-amd64/manifest || true)"
+check "download: nor is a file unpacked that is too large, the others are" "0 ami-amd64/ami.json $REST 1" \
+  "$(download) $(grep -c '::warning.*manifest.json is too large' "$TMP/log")"
 
 # --- ec2-smoke.sh's boot times ---
 
