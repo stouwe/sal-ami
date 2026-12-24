@@ -4,19 +4,22 @@
 Usage: publish/release.py
        publish/release.py notes <changes.json> [tag]      prints the notes of a release, from its changes.json
 Env:   GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_SHA, GH_TOKEN (contents: write; actions and checks: read)
-       KEEP_IMAGES (default 4), RETRY_DELAY (seconds, default 10)
-Needs gh, zstd and dpkg.
+       KEEP_IMAGES (default 4), RETRY_DELAY (seconds, default 10), IMAGE_TIME (seconds, default 38 minutes)
+Needs gh and zstd.
 
 Every run makes a release of its own, and a published release is never changed, except that old image files are
 deleted. Until all files are there it is a draft with the tag draft-<run id>. What was promoted, and with which sha256,
-comes from the promote jobs' annotations, which no other job can write. The artifacts are untrusted data.
+comes from the promote jobs' annotations, which no other job can write. The artifacts are untrusted data: the image file
+is checked against that sha256, but the manifest only for its form and for being of this image and run (doc/releases.md).
 """
+import calendar
 import hashlib
 import itertools
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -36,6 +39,9 @@ TAG = re.compile(r"(20[0-9]{2}-[01][0-9]-[0-3][0-9])(?:\.([1-9][0-9]*))?")   # 2
 # The files are named after the AMI. Groups: AMI name, image, build date, kind.
 FILE = re.compile(r"(sal-ami-([a-z0-9.-]+)-([0-9]{8})-[0-9]{6}-[0-9a-f]{12})\.(raw\.zst|manifest\.json)")
 MAX_IMAGE = 4 << 30   # bytes, unpacked
+MAX_ZIP = 1 << 30     # bytes of an image's artifact; they are about 200 MB
+IMAGE_TIME = int(os.environ.get("IMAGE_TIME") or 38 * 60)   # seconds for all images together, each an equal part; the job in build.yml has 45 minutes
+CLOCKS = 600          # seconds that the clocks of two runners may differ
 MAX_BODY = 100_000    # characters; GitHub's limit is 125,000
 LEVEL = ["-12", "--long=27"]   # -19 makes files 5% smaller in three times the time; 27: the most that zstd unpacks without an extra option
 
@@ -46,6 +52,14 @@ def log(message):
 
 class GhError(Exception):
     pass
+
+
+class OutOfTime(Exception):
+    pass
+
+
+def out_of_time(*_):
+    raise OutOfTime("it took too long")
 
 
 def gh(*args, output=None, tries=3):
@@ -72,7 +86,7 @@ def json_lines(*args):
 
 def problem(e):
     """An exception as one line that is safe to print."""
-    return str(e) if isinstance(e, (changes.Invalid, GhError)) else f"{type(e).__name__}: {json.dumps(str(e))[:200]}"
+    return str(e) if isinstance(e, (GhError, OutOfTime)) else changes.problem(e)
 
 
 # --- Notes ---
@@ -91,8 +105,6 @@ def upgrade_line(u, distro, max_cves):
     new = f"{u['source']} {u['to']}" if "from_source" in u else u["to"]
     line = f"- `{u['source']}` `{old}` → `{new}`"   # in code spans, or GitHub makes links of names like www.example.com
     cves = u["cves"]
-    if u.get("downgraded"):
-        return line + " (an older version)"
     if cves is None:
         return line + ": CVEs unknown"
     if not cves:
@@ -100,7 +112,7 @@ def upgrade_line(u, distro, max_cves):
     shown = [cve_link(c, distro) for c in cves[:max_cves]]
     if len(cves) > len(shown):
         shown.append(f"{len(cves) - len(shown)} {'more ' if shown else ''}CVEs, listed in `changes.json`")
-    return line + ": " + ", ".join(shown) + (" and possibly more" if u.get("more") else "")
+    return line + ": " + ", ".join(shown)
 
 
 def change_lines(r, max_cves):
@@ -177,8 +189,8 @@ In the account that builds the AMIs, the newest one of an image is in an SSM par
 
     aws ssm get-parameter --name /sal-ami/{r['distro']}/{r['release']}/{r['arch']}/latest --query Parameter.Value --output text
 
-Of each image, the files of the newest {KEEP_IMAGES} days with a release are kept. The notes, manifests and checksums of older
-releases stay.""")
+Of each image, the files of the newest {KEEP_IMAGES} days on which it was built are kept, and of a day only the newest. The
+notes, manifests and checksums of older releases stay.""")
     # GitHub shows a line break in a release's text as one: undo those inside the paragraphs above.
     text = re.sub(r"(?<=[^\n|])\n(?=[\w`(\[])", " ", "\n".join(out)) + "\n"
     if len(text) <= MAX_BODY:
@@ -200,8 +212,8 @@ def promoted_images(repo, run):
         image, title = changes.image_of(i), f"{i['distro']} {i['release']} {i['arch']}"
         try:
             ids = [j["id"] for j in jobs if j["name"] == f"promote {title}"]
-            said = [a for job in ids for a in json_lines("api", f"repos/{repo}/check-runs/{job}/annotations", "--jq",
-                                                         ".[] | {title, message}")]
+            said = [a for job in ids for a in json_lines("api", "--paginate", f"repos/{repo}/check-runs/{job}/annotations?per_page=100",
+                                                         "--jq", ".[] | {title, message}")]
             if ids and not said:   # it always says something: also when it did nothing, or main moved on
                 raise changes.Invalid("its promote job succeeded without saying what it did")
             names = {}
@@ -229,6 +241,16 @@ def releases(repo):
     return [r for r in rows if TAG.fullmatch(r["tag"]) or r["draft"] and r["tag"].startswith("draft-")]
 
 
+def newest_build(files):
+    """When the newest image of a release's files was built, e.g. 20261228-052000; "" if it has none."""
+    return max(("-".join(m[1].split("-")[-3:-1]) for f in files if (m := FILE.fullmatch(f))), default="")
+
+
+def timestamp(value):
+    """Seconds since 1970, of a time such as 2026-12-28T05:20:00Z"""
+    return calendar.timegm(time.strptime(value, "%Y-%m-%dT%H:%M:%SZ"))
+
+
 def tag_key(tag):
     m = TAG.fullmatch(tag)
     return (m[1], int(m[2] or 1)) if m else ("", 0)
@@ -238,18 +260,25 @@ def sha256(stream):
     return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def image_files(repo, run, image, work):
+def download_artifact(repo, run, name, max_bytes, path):
+    """The run's artifact as a zip file."""
+    found = json_lines("api", f"repos/{repo}/actions/runs/{run}/artifacts?per_page=100&name={name}", "--jq",
+                       f".artifacts[] | select(.name == \"{name}\" and (.expired | not)) | {{id, size: .size_in_bytes}}")
+    if not found:
+        raise changes.Invalid(f"no artifact {name}, or it expired")
+    # A re-run may have left more than one: the newest. Whether it is the right one is for the caller to check.
+    newest = max(found, key=lambda a: a["id"])
+    if newest["size"] > max_bytes:
+        raise changes.Invalid(f"the artifact {name} is too large: {newest['size']} bytes")
+    gh("api", f"repos/{repo}/actions/artifacts/{newest['id']}/zip", output=path)
+
+
+def image_files(repo, run, started, image, work):
     """Downloads the image's artifact, checks that it is the promoted image and writes the files to release for it.
     Returns its manifest and those files. More files per image (an SBOM, provenance) belong in that list, with names
     that start with the AMI's: everything in it is uploaded and gets a line in SHA256SUMS."""
-    name = f"image-{changes.image_of(image)}"
-    artifacts = json_lines("api", f"repos/{repo}/actions/runs/{run}/artifacts?per_page=100&name={name}", "--jq",
-                           f".artifacts[] | select(.name == \"{name}\" and (.expired | not)) | {{id}}")
-    if not artifacts:
-        raise changes.Invalid(f"no artifact {name}, or it expired")
     archive, packed, manifest_file = work / "artifact.zip", work / f"{image['name']}.raw.zst", work / f"{image['name']}.manifest.json"
-    # A re-run of the build may have left more than one: the newest. The checks below find out if it is another image.
-    gh("api", f"repos/{repo}/actions/artifacts/{max(a['id'] for a in artifacts)}/zip", output=archive)
+    download_artifact(repo, run, f"image-{changes.image_of(image)}", MAX_ZIP, archive)
     with zipfile.ZipFile(archive) as z:
         size = z.getinfo("image.raw").file_size
         if z.getinfo("manifest.json").file_size > changes.MAX_BYTES or size > MAX_IMAGE:
@@ -261,6 +290,9 @@ def image_files(repo, run, image, work):
             changes.need(manifest.get(key) == value, f"{key} in the manifest", manifest.get(key))
         built_at = "{}{}{}-{}{}{}".format(*re.findall("[0-9]+", changes.text(manifest.get("built_at"), changes.TIME, "built_at")))
         changes.need(f"-{built_at}-" in image["name"], "built_at in the manifest", manifest["built_at"])
+        # It decides the release's tag, whether it is the latest and which files are kept.
+        changes.need(started - CLOCKS <= timestamp(manifest["built_at"]) <= time.time() + CLOCKS,
+                     "built_at, outside the time of this run", manifest["built_at"])
         with z.open("image.raw") as raw, \
              subprocess.Popen(["zstd", "-q", "-f", "-T0", *LEVEL, f"--stream-size={size}", "-o", packed], stdin=subprocess.PIPE) as p:
             shutil.copyfileobj(raw, p.stdin, 1 << 20)
@@ -275,18 +307,21 @@ def image_files(repo, run, image, work):
     return manifest, [packed, manifest_file]
 
 
-def baseline(repo, image, published, work):
-    """(tag, state) of the release with the image's newest build before this one, or (None, None)."""
-    found = [(a["name"], a["id"], r["tag"]) for r in published for a in r["assets"]
+def since_last(repo, image, new, published, work):
+    """The tag of the release with the image's newest build before this one, and what changed since."""
+    found = [(m[1], a["id"], r["tag"]) for r in published for a in r["assets"]
              if (m := FILE.fullmatch(a["name"])) and m[2] == changes.image_of(image) and m[4] == "manifest.json" and m[1] < image["name"]]
-    for _, asset, tag in sorted(found, reverse=True):
+    if not found:
+        return {"previous": None}
+    # Not only the last one: if that is odd, it must not stop every release after it.
+    for _, asset, tag in sorted(found, reverse=True)[:3]:
         try:
             gh("api", "-H", "Accept: application/octet-stream", f"repos/{repo}/releases/assets/{asset}", output=work / "baseline.json")
-            if old := changes.state(changes.load(work / "baseline.json")):
-                return tag, old
+            old = changes.state(changes.load(work / "baseline.json"))
+            return {"previous": tag} | changes.diff(changes.need(old, "manifest: no source packages", old), new)
         except changes.Invalid as e:
             log(f"::warning title=No comparison with {tag}: {changes.image_of(image)}::{e}")
-    return None, None
+    raise changes.Invalid("can't be compared with the releases before it")
 
 
 def describe(image, manifest, files, repo, published, work):
@@ -294,14 +329,12 @@ def describe(image, manifest, files, repo, published, work):
     new = changes.state(manifest)
     if new is None:
         raise changes.Invalid("the manifest has no source packages")
-    previous, old = baseline(repo, image, published, work)
     return image | {
         "commit": os.environ["GITHUB_SHA"], "time": new["time"],
         "image_bytes": changes.integer(manifest.get("image_bytes"), MAX_IMAGE, "image_bytes"),
         "download_bytes": files[0].stat().st_size, "used_bytes": new["used_bytes"],
         "package_count": changes.integer(manifest.get("package_count"), 10**5, "package_count"),
-        "previous": previous,
-    } | (changes.diff(old, new) if old else {})
+    } | since_last(repo, image, new, published, work)
 
 
 def publish(repo, run, draft, data, sums, work):
@@ -330,7 +363,8 @@ def publish(repo, run, draft, data, sums, work):
         number = next(n for n in itertools.count(1) if (day, n) not in used)
         tag = day if number == 1 else f"{day}.{number}"
         (work / "notes.md").write_text(notes(data, repo, tag))
-        newest = all(tag_key(tag) > key for key in used)
+        # By build time, as in delete_old_images: an older run can finish later, also on the same day.
+        newest = all(newest_build(sums) > newest_build(a["name"] for a in r["assets"]) for r in published)
         try:
             # GitHub refuses a tag that another run's release took in the meantime.
             gh("release", "edit", draft, "--repo", repo, "--tag", tag, "--draft=false", f"--latest={str(newest).lower()}",
@@ -378,15 +412,18 @@ def release_images(work):
             + (f" Not in it, and left for the next run: {', '.join(left_out)}" if left_out else ""))
         return not failed
 
+    started = timestamp(gh("api", f"repos/{repo}/actions/runs/{run}", "--jq", ".created_at").strip())   # of the first attempt
     draft = f"draft-{run}"
     delete_drafts(repo, draft)   # of an earlier attempt: start again rather than find out what is missing
     # Not retried: it could make two.
     gh("release", "create", draft, "--repo", repo, "--draft", "--target", os.environ["GITHUB_SHA"],
        "--title", f"Unfinished release of run {run}", "--notes", "The files are being uploaded.", tries=1)
     entries, sums = [], {}
+    signal.signal(signal.SIGALRM, out_of_time)
     for image in promoted:
         try:
-            manifest, files = image_files(repo, run, image, work)
+            signal.alarm(IMAGE_TIME // len(promoted))
+            manifest, files = image_files(repo, run, started, image, work)
             entry = describe(image, manifest, files, repo, published, work)
             log(f"{changes.image_of(image)}: uploading {image['name']}, {mib(entry['download_bytes'])}")
             gh("release", "upload", draft, "--repo", repo, "--clobber", *map(str, files))
@@ -397,6 +434,8 @@ def release_images(work):
         except Exception as e:   # whatever it is, the other images still go on
             log(f"::error title=Not released: {changes.image_of(image)}::{problem(e)}")
             failed = True
+        finally:
+            signal.alarm(0)
         for f in work.iterdir():
             f.unlink()
     if entries:
@@ -411,7 +450,7 @@ def release_images(work):
 def main():
     match sys.argv[1:]:
         case ["notes", path, *tag]:
-            print(notes(changes.load(path), os.environ.get("GITHUB_REPOSITORY") or "stouwe/sal-ami", *(tag or ["<tag>"])), end="")
+            print(notes(json.loads(Path(path).read_text()), os.environ.get("GITHUB_REPOSITORY") or "stouwe/sal-ami", *(tag or ["<tag>"])), end="")
         case []:
             with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP")) as work:
                 try:

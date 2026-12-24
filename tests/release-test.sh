@@ -32,15 +32,16 @@ args=("$@") jq=.
 for ((i = 0; i < $#; i++)); do [[ "${args[i]}" != --jq ]] || jq=${args[i + 1]}; done
 case "$*" in
   "api --paginate repos/owner/repo/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100&filter=all "*) jq '{jobs: .}' "$FAKE/jobs.json" | jq -c "$jq" ;;
-  "api repos/owner/repo/check-runs/"*/annotations*) id=${2%/annotations}
+  "api --paginate repos/owner/repo/check-runs/"*"/annotations?per_page=100 "*) id=${3%/annotations*}
     jq --argjson id "${id##*/}" 'map(select(.id == $id))[0].annotations' "$FAKE/jobs.json" | jq -c "$jq" ;;
+  "api repos/owner/repo/actions/runs/$GITHUB_RUN_ID --jq .created_at") echo "2026-01-01T00:00:00Z" ;;
   "api --paginate repos/owner/repo/releases?per_page=100 "*) jq -c "$jq" "$R" ;;
   "api repos/owner/repo/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100&name="*)
     for f in "$FAKE"/zip/*; do
       [[ -e "$f" ]] || continue
-      jq -n --arg f "${f##*/}" '{id: ($f | split(".")[1] | tonumber), name: ($f | split(".")[0]), expired: false}'
+      jq -n --arg f "${f##*/}" --argjson size "$(stat -c %s "$f")" '{id: ($f | split(".")[1] | tonumber), name: ($f | split(".")[0]), expired: false, size_in_bytes: $size}'
     done | jq -s '{artifacts: .}' | jq -c "$jq" ;;
-  "api repos/owner/repo/actions/artifacts/"*/zip) id=${2%/zip}; cat "$FAKE"/zip/*."${id##*/}" ;;
+  "api repos/owner/repo/actions/artifacts/"*/zip) id=${2%/zip}; echo "${id##*/}" >>"$FAKE/downloads"; [[ -z "${SLOW:-}" || "$(echo "$FAKE"/zip/*."${id##*/}")" != *amd64* ]] || exec sleep 60; cat "$FAKE"/zip/*."${id##*/}" ;;
   "api -H Accept: application/octet-stream repos/owner/repo/releases/assets/"*) cat "$FAKE/assets/${4##*/}" ;;
   "api -X DELETE repos/owner/repo/releases/assets/"*)
     echo "delete $(jq -r --argjson id "${4##*/}" '.[].assets[] | select(.id == $id).name' "$R")" >>"$FAKE/writes"
@@ -182,6 +183,11 @@ export LOST=""
 run 6; both 02 1
 check "a run that finishes after newer ones: its own date, not \"latest\"" "0 publish 2026-01-02 --latest=false" "$(release) $(grep publish "$FAKE/writes")"
 check "a run that finishes after newer ones: compared with none newer than itself" null "$(file 02 changes.json | jq -c '.images[0].previous')"
+reset; HOUR=09 both 12 2; release >/dev/null
+run 2; both 12 1
+check "an older run of the same day: neither \"latest\" nor in place of the newer files" \
+  "0 publish 2026-01-12.2 --latest=false delete arm64-12-05.raw.zst delete amd64-12-05.raw.zst" "$(release) $(grep 'publish\|delete' "$FAKE/writes" | short | xargs)"
+check "an older run of the same day: the newer one keeps its images" 2 "$(assets 12 | grep -o 'raw.zst' | wc -l)"
 reset; both 05 1; release >/dev/null
 run 2; both 12 2; release >/dev/null
 run 3; image amd64 06 1; image arm64 13 3   # a run of the 6th whose arm64 was built again on the 13th
@@ -235,6 +241,9 @@ refused "an image that is not the promoted AMI's" . 's/-[0-9a-f]* sha256 .*/-000
 refused "a manifest of another image"         '.arch = "arm64"' ''
 refused "a manifest of another commit"        '.source_commit = "f00"' ''
 refused "another build time than the AMI's"   '.built_at = "2026-01-06T05:20:00Z"' ''
+refused "a build time in the future"          '.built_at = "2099-01-05T05:20:00Z"' 's/20260105/20990105/'
+refused "a build time before this run"        '.built_at = "2025-12-31T05:20:00Z"' 's/20260105/20251231/'
+check "refused: and the date of the others is the release's" "2026-01-05 --latest=true" "$(sed -n 's/^publish //p' "$FAKE/writes")"
 refused "HTML in a version"                   '.sources[0].version = "<img src=x>"' ''
 refused "a manifest without source packages"  'del(.sources)' ''
 refused "a manifest that is no object"        '[1]' ''
@@ -267,6 +276,27 @@ zip_ "a zip with an unknown compression" 'patch(8, 10, 99)'
 zip_ "a zip with broken data"            'write(m); b = bytearray(open(p, "rb").read()); i = b.find(b"image.raw") + 200; b[i:i+64] = b"\xff" * 64; open(p, "wb").write(b)'
 zip_ "a manifest that is not text"       'm["manifest.json"] = b"\xff\xfe\0"; write(m)'
 zip_ "a deeply nested manifest"          'm["manifest.json"] = b"[" * 1000000; write(m)'
+
+reset; image amd64 05 1; image arm64 05 1; truncate -s 1100M "$FAKE"/zip/image-ubuntu-r-amd64.*
+check "refused: an artifact that is too large, before downloading it" "1 $ARM 1" "$(release) $(assets 05) $(wc -l <"$FAKE/downloads")"
+reset; image amd64 05 1; image arm64 05 1; export SLOW=1
+check "refused: an image that takes too long, and the next one gets its own time" "1 $ARM 2" "$(IMAGE_TIME=8 release) $(assets 05) $(wc -l <"$FAKE/downloads")"
+
+export SLOW=""
+
+# --- An odd manifest in the last releases ---
+
+# rewrite <release> <jq edit>: of the amd64 manifest in it
+rewrite() {
+  local id; id=$(jq -r --arg t "2026-01-$1" '.[] | select(.tag_name == $t).assets[] | select(.name | test("amd64.*manifest")).id' "$FAKE/releases.json")
+  jq "$2" "$FAKE/assets/$id" >"$TMP/m" && mv "$TMP/m" "$FAKE/assets/$id"
+}
+MANY='.sources = [range(1000) | {source: "s\(.)", version: "1", packages: ["\("p" * 100)\(.)"], changelog: null}]'
+reset; both 05 1; release >/dev/null; run 2; image amd64 06 1 "$MANY"; image arm64 06 1
+check "an image with too many changes: left out, the other is released" "1 SHA256SUMS arm64-06-05.manifest.json arm64-06-05.raw.zst changes.json" "$(release) $(assets 06)"
+run 3; image amd64 07 1; release >/dev/null; rewrite 07 "$MANY"
+run 4; image amd64 08 2
+check "a release with too many changes since the last: compared with the one before" "0 2026-01-05" "$(release) $(file 08 changes.json | jq -r '.images[0].previous')"
 
 # --- What counts as promoted ---
 
