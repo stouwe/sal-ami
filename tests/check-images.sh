@@ -22,8 +22,9 @@ jq -rs '
   # Compared as joined in artifact and directory names.
   | [group_by("\(.distro)-\(.release)-\(.arch)")[] | select(length > 1)] as $dup
   | if $dup != [] then fail("duplicate image \($dup[0][0] | tojson)") else . end
+  # The runner decides e2fsprogs, QEMU and its firmware (doc/pipeline.md, Runners).
   | "build=\(map(. + if .arch == "amd64"
-        then {runner: "ubuntu-24.04", qemu: "qemu-system-x86 ovmf"}
-        else {runner: "ubuntu-24.04-arm", qemu: "qemu-system-arm qemu-efi-aarch64"} end) | tojson)",
+        then {runner: "ubuntu-26.04", qemu: "qemu-system-x86 ovmf"}
+        else {runner: "ubuntu-26.04-arm", qemu: "qemu-system-arm qemu-efi-aarch64"} end) | tojson)",
     "images=\(tojson)"
 ' "$FILE"

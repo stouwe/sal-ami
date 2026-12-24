@@ -20,6 +20,30 @@ first asks GitHub whether the same image's previous leg did its work in this run
 ([publish/upstream-leg.sh](../publish/upstream-leg.sh)). A failing `lint` job stops publishing, and so the smoke
 test and promotion, but not the build legs; a failing `plan` job stops everything that uses the image list.
 
+## Runners
+
+The build and upgrade-test jobs run on `ubuntu-26.04` and `ubuntu-26.04-arm`: `runner` in
+[tests/check-images.sh](../tests/check-images.sh), so one line per arch to change or to go back. The other jobs run on
+`ubuntu-24.04`. The runner's release decides these versions, which `apt-get install` brings:
+
+| | 24.04 | 26.04 |
+|---|---|---|
+| e2fsprogs | 1.47.0 | 1.47.2 |
+| debootstrap | 1.0.134 | 1.0.142 |
+| QEMU | 8.2.2 | 10.2.1 |
+| OVMF and AAVMF (`ovmf`, `qemu-efi-aarch64`) | 2024.02 | 2025.11 |
+
+What differs on 26.04:
+- Its `mkfs.ext4` turns on two more ext4 features. [lib/disk.sh](../lib/disk.sh) turns them off, so the images' filesystem
+  is the same from either host.
+- `sudo` is sudo-rs, which ignores `-E`, and coreutils is uutils. The scripts work with both.
+- Its OVMF can hang on a reboot ([more](upgrade-test.md#limits)). Then the boot test fails and that image isn't published.
+  Run the job again.
+- x86 runners take packages built for x86-64-v3 (`APT::Architecture-Variants`). That is the runner's own apt
+  configuration. The images' packages come from debootstrap and the image's own apt, which don't read it.
+- Some x86 runners start with an empty `ubuntu.sources`
+  ([runner-images#15501](https://github.com/actions/runner-images/issues/15501)). The jobs put it back.
+
 ## Set it up in your own account
 
 A stage whose variables are not set is skipped. Publish, smoke test and promotion each need the one before, so set them

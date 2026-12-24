@@ -24,7 +24,9 @@ disk_create() {
   # life of the filesystem. The kernel only uses it to decide whether to zero a table, so never-used
   # inodes would stay random, and e.g. a stale NFS file handle into one would log "EXT4-fs error
   # ... iget: bad extra_isize" every time. Unmarked, the first boot's lazy init zeroes them.
-  mkfs.ext4 -q -m 1 -E nodiscard,lazy_itable_init=1 -L root -U "$ROOT_UUID" "${LOOP}p2"
+  # -O: Ubuntu 26.04 turns these two on by default, 24.04 does not, so the build host would decide. Off, because
+  # e2fsck before 1.47.0 (Amazon Linux 2023, Ubuntu 22.04) refuses orphan_file: a rescue instance could not repair it.
+  mkfs.ext4 -q -m 1 -O ^orphan_file,^metadata_csum_seed -E nodiscard,lazy_itable_init=1 -L root -U "$ROOT_UUID" "${LOOP}p2"
   ROOT_PARTUUID=$(blkid -s PARTUUID -o value "${LOOP}p2")
   EFI_UUID=$(blkid -s UUID -o value "${LOOP}p1")
 
