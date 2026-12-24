@@ -8,7 +8,8 @@ Usage: metrics/changes.py record <artifacts dir> <records.jsonl> <data dir>
          Prints the changes as JSON.
 
 publish/release.py uses the same functions for the release notes. Manifests are untrusted data: state() checks
-every field against a type, range or pattern, and nothing else gets out of it. Needs dpkg, to order versions.
+every field against a type, range or pattern, and nothing else gets out of it. Needs dpkg, to order versions: at most
+twice per source package, so the limits below also bound the time this takes.
 """
 import json
 import os
@@ -17,13 +18,13 @@ import subprocess
 import sys
 
 KEEP = 30             # change records per image in changes.jsonl; the page shows the newest 10
-MAX_BYTES = 5 << 20   # of a manifest; they are about 150 KB
-MAX_ITEMS = 5000      # source packages, packages of one, changelog entries, CVEs of one
+MAX_BYTES = 2 << 20   # of a manifest; they are about 200 KB
+MAX_ITEMS = 1000      # source packages (the images have about 150), packages of one, changelog entries of one
 
 # Debian's own character sets. None of these can break out of HTML, or out of a Markdown code span or table cell.
 NAME = re.compile(r"[a-z0-9][a-z0-9+.-]{0,127}")
 VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+:~-]{0,127}")
-CVE = re.compile(r"CVE-[12][0-9]{3}-[0-9]{4,7}")
+ENTRY = re.compile(rf"{VERSION.pattern}( CVE-[12][0-9]{{3}}-[0-9]{{4,7}})*")
 TIME = re.compile(r"20[0-9]{2}-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-6][0-9]Z")
 
 
@@ -61,12 +62,11 @@ def load(path):
 
 
 def changelog(value):
+    """[(version, [CVE ids])], newest entry first (lib/sources.py)"""
     if value is None:
         return None
-    items(value, dict, "changelog")
-    return {"oldest": text(value.get("oldest"), VERSION, "version"),
-            "cves": {text(v, VERSION, "version"): [text(c, CVE, "CVE id") for c in items(cves, list, "CVE list")]
-                     for v, cves in items(value.get("cves"), dict, "CVEs").items()}}
+    entries = [text(e, ENTRY, "changelog entry").split(" ") for e in items(value, list, "changelog")]
+    return [(version, cves) for version, *cves in entries]
 
 
 def state(manifest):
@@ -83,13 +83,9 @@ def state(manifest):
 
 
 def newer(a, b):
-    """Whether version a is newer than b."""
-    if a == b:
-        return False
+    """Whether version a is newer than b; None if dpkg can't tell (such a version can't be in an image, only in a file)."""
     rc = subprocess.run(["dpkg", "--compare-versions", a, "gt", b], stderr=subprocess.DEVNULL).returncode
-    if rc not in (0, 1):
-        raise Invalid(f"cannot compare versions {a} and {b}")
-    return rc == 0
+    return {0: True, 1: False}.get(rc)
 
 
 def cve_key(cve):
@@ -97,23 +93,27 @@ def cve_key(cve):
     return -int(year), -int(number)
 
 
-def fixed(source, old_version, same_source):
-    """(CVE ids named by the changelog entries after old_version, newest first; whether those are all entries).
+def fixed(log, old_version):
+    """(CVE ids that the changelog names above the entry of old_version, whether that entry is there).
     None instead of the ids if they are unknown."""
-    log = source["changelog"]
-    if log is None:
-        return None, True
-    try:
-        cves = {c for version, ids in log["cves"].items() if newer(version, old_version) for c in ids}
-        complete = same_source and not newer(log["oldest"], old_version)
-    except Invalid:   # an entry with a version that dpkg doesn't accept
-        return None, True
-    return (sorted(cves, key=cve_key) if cves or complete else None), complete
+    if not log:
+        return None, False
+    position = next((i for i, (version, _) in enumerate(log) if version == old_version), None)
+    if position is None:
+        # Cut off before the old version: all of it is newer. Otherwise there is no telling which entries are.
+        if not newer(log[-1][0], old_version):
+            return None, False
+    cves = {c for _, ids in log[:position] for c in ids}
+    return (sorted(cves, key=cve_key) if cves or position is not None else None), position is not None
 
 
 def plain(package):
     """The package's name without a kernel version, so that linux-image-7.0.0-1021-aws and ...-1022-aws are the same."""
     return re.sub(r"[0-9]+\.[0-9]+\.[0-9]+([-+][0-9a-z]+)?", "*", package) if package.startswith("linux-") else package
+
+
+def kernel(version):
+    return re.match(r"[0-9.]*(-[0-9]+)?", version)[0]
 
 
 def diff(old, new):
@@ -127,16 +127,20 @@ def diff(old, new):
     upgraded = []
     for (source, to, old_source, version), s in sorted(upgrades.items()):
         # Ubuntu builds a kernel from three source packages (linux-aws, linux-meta-aws, linux-signed-aws): one line.
-        if (main := re.sub("^linux-(meta|signed)-", "linux-", source)) != source and any(k[:2] == (main, to) for k in upgrades):
+        # The other two are for the same kernel, 7.0.0-1022, but what follows can differ: 7.0.0-1022.22+1.
+        main = re.sub("^linux-(meta|signed)-", "linux-", source)
+        if main != source and any(k[0] == main and kernel(k[1]) == kernel(to) for k in upgrades):
             continue
         u = {"source": source, "from": version, "to": to}
-        if old_source != source:   # Ubuntu's kernel for 24.04 moves from linux-aws-7.0 to linux-aws-7.3, for example
-            u["from_source"] = old_source
-        if old_source == source and newer(version, to):
-            u.update(downgraded=True, cves=None)
+        if old_source != source:
+            # Ubuntu's kernel for 24.04 moves from linux-aws-7.0 to linux-aws-7.3, for example. Neither the versions
+            # nor the changelogs of two source packages say what is new.
+            u.update(from_source=old_source, cves=None)
         else:
-            u["cves"], complete = fixed(s, version, old_source == source)
-            if u["cves"] is not None and not complete:
+            u["cves"], complete = fixed(s["changelog"], version)
+            if not complete and newer(version, to):
+                u.update(downgraded=True, cves=None)
+            elif u["cves"] is not None and not complete:
                 u["more"] = True   # the changelog doesn't go back to the old version
         upgraded.append(u)
 

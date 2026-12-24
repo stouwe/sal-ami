@@ -5,6 +5,9 @@ Usage: lib/sources.py <image root> <output.json>      (lib/finalize.sh calls it;
 Reads the changelogs from the .deb files in the image's apt cache: the image itself leaves them out, and the
 distros' changelog servers lag behind security uploads by days. Run it again when other .deb files are visible:
 it only looks for the changelogs still missing. A package without one gets null: unknown, not "no CVEs".
+A changelog is a list of its entries in the order of the file, newest first, each "<version> <CVE id> <CVE id>...".
+The order matters, and the entries without CVEs too: versions don't sort in the order of the uploads (2.9.0-1, from
+Debian unstable, is above its later rebuild for stable, 2.9.0-1~deb13u1).
 """
 import gzip
 import io
@@ -20,7 +23,8 @@ import zlib
 # (Ubuntu cuts the changelogs in its packages at 10.)
 MAX_ENTRIES = 20
 FIELDS = "${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\t${source:Package}\t${source:Version}\n"
-ENTRY = re.compile(r"^[a-z0-9][a-z0-9+.-]* \(([A-Za-z0-9][A-Za-z0-9.+:~-]{0,127})\) .*;.*urgency=", re.IGNORECASE)
+ENTRY = re.compile(r"^([a-z0-9][a-z0-9+.-]*) \(([^\s()]+)\) .*;.*urgency=", re.IGNORECASE)
+VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+:~-]{0,127}")
 CVE = re.compile(r"\bCVE-[12][0-9]{3}-[0-9]{4,7}\b")
 
 
@@ -42,19 +46,22 @@ def read_changelog(deb):
     return None
 
 
-def parse(text):
-    """{"oldest": version of the oldest entry read, "cves": {version: [CVE ids]}}; None if it is no Debian changelog."""
+def parse(text, source):
+    """The newest entries of the source package's changelog; None if it is no Debian changelog."""
     entries = []
     for line in text.splitlines():
         if m := ENTRY.match(line):
-            if len(entries) == MAX_ENTRIES:
+            version = m[2]
+            # Debian's signed kernel continues with the entries of the unsigned one: linux 6.12.121-1 was
+            # released as linux-signed-amd64 6.12.121+1.
+            if source.startswith("linux-signed-") and m[1] == "linux":
+                version = re.sub(r"-([0-9]+)$", r"+\1", version)
+            if len(entries) == MAX_ENTRIES or not VERSION.fullmatch(version):
                 break
-            entries.append((m[1], set()))
+            entries.append((version, set()))
         elif entries:
             entries[-1][1].update(CVE.findall(line))
-    if not entries:
-        return None
-    return {"oldest": entries[-1][0], "cves": {version: sorted(cves) for version, cves in entries if cves}}
+    return [" ".join([version, *sorted(cves)]) for version, cves in entries] or None
 
 
 def main():
@@ -81,7 +88,7 @@ def main():
             if sources[key]["changelog"]:
                 break
             try:
-                sources[key]["changelog"] = parse(read_changelog(deb) or "")
+                sources[key]["changelog"] = parse(read_changelog(deb) or "", key[0])
             except (tarfile.TarError, OSError, EOFError, zlib.error) as e:   # release notes must not fail a build
                 print(f"no changelog from {os.path.basename(deb)}: {e}", file=sys.stderr)
 

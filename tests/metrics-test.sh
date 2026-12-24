@@ -148,7 +148,7 @@ check "update: no change records for builds without source packages" 0 \
 with_sources() {
   artifacts "$1" amd64 "$2"
   jq --arg t "2026-01-$3T00:00:00Z" --arg v "$4" '.built_at = $t | .sources = [{source: "foo", version: $v, packages: ["foo"],
-    changelog: {oldest: "1", cves: {"2": ["CVE-2026-0002"]}}}]' "$1/$M" >"$TMP/m"; mv "$TMP/m" "$1/$M"
+    changelog: (["2 CVE-2026-0002", "1"] | map(select(.[:1] <= $v)))}]' "$1/$M" >"$TMP/m"; mv "$TMP/m" "$1/$M"
 }
 with_sources "$TMP/d1" ami-0d000001 03 1; with_sources "$TMP/d2" ami-0d000002 04 2; with_sources "$TMP/d3" ami-0d000003 02 3
 update "$TMP/d1"; update "$TMP/d2"

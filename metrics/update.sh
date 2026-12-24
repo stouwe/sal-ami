@@ -65,7 +65,8 @@ for attempt in 1 2 3 4 5; do
       'select(.image_id as $id | any($old[]; .image_id == $id) | not)' "$TMP/new.jsonl" >"$TMP/add.jsonl"
     cat "$TMP/add.jsonl" >>data/metrics.jsonl
     # All images of the run: one whose changes could not be recorded earlier gets another chance in a re-run.
-    python3 -I "$ROOT/metrics/changes.py" record "$DIR" "$TMP/new.jsonl" data ||
+    # Whatever happens to them, the measurements still have to be pushed within the job's time.
+    timeout 120 python3 -I "$ROOT/metrics/changes.py" record "$DIR" "$TMP/new.jsonl" data ||
       echo "::warning title=Changes not recorded::metrics/changes.py failed, see the log"
     if [[ $newest == 1 ]]; then
       cp "$ROOT/site/index.html" index.html
