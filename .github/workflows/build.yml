@@ -127,12 +127,13 @@ jobs:
         run: tests/boot.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
 
       # Also the test that the root filesystem grows (4 GiB; the NVMe one is 1 GiB, see tests/boot.sh).
-      # virtio-blk only on amd64: Graviton is NVMe-only, and arm64 runs under TCG.
-      - name: Boot test, virtio-blk
+      # On virtio-blk, or on NVMe for an image that boots only from that (debian-nano).
+      # Only on amd64: Graviton is NVMe-only, and arm64 runs under TCG.
+      - name: Boot test, 4 GiB disk (virtio-blk if the image boots from it)
         if: matrix.arch == 'amd64'
         env:
-          DISK: virtio
-          KEEP_LOG: ${{ runner.temp }}/serial-virtio.log
+          DISK: grow
+          KEEP_LOG: ${{ runner.temp }}/serial-grow.log
         run: tests/boot.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
 
       - uses: actions/upload-artifact@v7
