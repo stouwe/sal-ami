@@ -1,6 +1,7 @@
 # Build and test locally
 
-[images.json](../images.json) lists the images CI builds: one distro, release and arch per entry.
+[images.json](../images.json) lists the images CI builds: one distro, release and arch per entry, and the last
+day upstream supports the release (`eol`).
 
 Host needs, as packages on Ubuntu or Debian: `debootstrap ubuntu-keyring debian-archive-keyring distro-info-data
 qemu-system-x86 qemu-utils ovmf gdisk parted dosfstools e2fsprogs uuid-runtime zstd python3 jq openssh-client kmod
@@ -81,7 +82,7 @@ locally, and its limits.
 
 `tests/lint.sh` runs CI's `lint` job: shellcheck on every `*.sh` (settings in `.shellcheckrc`), actionlint on
 the workflow (a pinned container image), syntax checks of `publish/iam/*.json` and every `*.py`, the
-`images.json` check, whether the benchmark docs match [bench/results](../bench/README.md), and the script tests (size diff, upstream leg, publish retries, smoke-test skip and launch, nano's boot links, metrics). It needs
+`images.json` check, whether the benchmark docs match [bench/results](../bench/README.md), and the script tests (`images.json` and end-of-life dates, size diff, upstream leg, publish retries, smoke-test skip and launch, nano's boot links, metrics). It needs
 `jq`, `python3` and `docker` (shellcheck runs from a pinned container image too). The job also runs `tests/sal-init-test.sh`.
 
 ## Add a release or distro
@@ -89,6 +90,8 @@ the workflow (a pinned container image), syntax checks of `publish/iam/*.json` a
 A release of a distro that is already here:
 
 1. Add it to [images.json](../images.json), one entry per arch. All CI jobs and the metrics take their images from there.
+   `eol` is the last day upstream supports it for free ([sources](pipeline.md#when-an-image-reaches-its-end-of-life)); after it, CI
+   stops building the image.
 2. Add a line per arch to `distros/<distro>/size-budgets`; the comments in Ubuntu's file explain the numbers. Start with an
    estimate (`~`) for the upgrade column, and replace it with what the upgrade test reports. `ubuntu-nano` has its own
    entries and budgets.
@@ -102,7 +105,8 @@ add its official counterpart to `OFFICIAL` in [bench/report.py](../bench/report.
 
 `main`'s ruleset requires `lint` and the build job of every image (`<distro> <release> <arch>`). Add a new image's job to
 it once the image is on `main`. Take an image's job out before a pull request removes the image: that pull request
-would wait for a check that never runs.
+would wait for a check that never runs. The same happens to every pull request
+[after an image's end of life](pipeline.md#when-an-image-reaches-its-end-of-life).
 
 For a new distro, also write `distros/<distro>/config.sh`. [Debian's](../distros/debian/config.sh) is the example. It gets
 `RELEASE`, `ARCH` and `SNAPSHOT`, and sets:
