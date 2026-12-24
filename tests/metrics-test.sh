@@ -25,7 +25,7 @@ artifacts() {
     >"$1/ami-d-r-$2/manifest.json"
   jq -n --arg id "$3" '{image_id: $id, snapshot_id: "snap-1", snapshot_bytes: 400000000}' >"$1/ami-d-r-$2/ami.json"
   jq -n --arg id "$3" '{image_id: $id, instance_id: "i-secret", instance_type: "t3.nano", market: "spot", subnet: "subnet-secret",
-    result: "passed", boots: {first: {ssh_s: 20, kernel_s: 0.8, ssh_ready_s: 7.5, userspace_s: 13.5}, second: {ssh_s: 18, kernel_s: null, userspace_s: null}}}' \
+    result: "passed", boots: {first: {ssh_s: 20, kernel_s: 0.8, login_possible_s: 7.5, userspace_s: 13.5}, second: {ssh_s: 18, kernel_s: null, userspace_s: null}}}' \
     >"$1/smoke-test-d-r-$2/smoke-test.json"
 }
 
@@ -33,7 +33,7 @@ artifacts() {
 
 artifacts "$TMP/a" amd64 ami-0123456789abcdef0
 out=$("$ROOT/metrics/record.sh" "$TMP/a" 2>"$TMP/err")
-want='{"time":"2026-01-02T03:04:05Z","commit":"'$GITHUB_SHA'","run":42,"distro":"d","release":"r","arch":"amd64","image_id":"ami-0123456789abcdef0","used_bytes":300000000,"packages":200,"snapshot_bytes":400000000,"instance_type":"t3.nano","market":"spot","boot":{"ssh_s":20,"kernel_s":0.8,"ssh_ready_s":7.5,"userspace_s":13.5},"reboot":{"ssh_s":18,"kernel_s":null,"ssh_ready_s":null,"userspace_s":null}}'
+want='{"time":"2026-01-02T03:04:05Z","commit":"'$GITHUB_SHA'","run":42,"distro":"d","release":"r","arch":"amd64","image_id":"ami-0123456789abcdef0","used_bytes":300000000,"packages":200,"snapshot_bytes":400000000,"instance_type":"t3.nano","market":"spot","boot":{"ssh_s":20,"kernel_s":0.8,"login_possible_s":7.5,"userspace_s":13.5},"reboot":{"ssh_s":18,"kernel_s":null,"login_possible_s":null,"userspace_s":null}}'
 check "record: only the known fields, and only the image that has artifacts" "$want" "$out"
 
 # variant <name> <want: a jq filter's output on the record, or "none"> <filter> <file> <jq edit of that file>
@@ -143,10 +143,10 @@ check "update: an older run adds its record but not its page" "ami-0cccccccccccc
 
 eval "$(sed -n '/^add_boot() {/,/^}/p' "$ROOT/tests/ec2-smoke.sh")"
 WORK=$TMP BOOTS='{}'
-printf 'PASS x: y\nMETRIC UserspaceTimestampMonotonic=1046123\nMETRIC FinishTimestampMonotonic=14094000\nMETRIC SshReadyTimestampMonotonic=7912345\nINFO z\n' >"$TMP/guest-first.log"
+printf 'PASS x: y\nMETRIC UserspaceTimestampMonotonic=1046123\nMETRIC FinishTimestampMonotonic=14094000\nMETRIC LoginPossibleTimestampMonotonic=7912345\nINFO z\n' >"$TMP/guest-first.log"
 echo "no times" >"$TMP/guest-second.log"
 add_boot first 16; add_boot second 9
 check "smoke test: boot times" \
-  '{"first":{"ssh_s":16,"kernel_s":1.046,"ssh_ready_s":7.912,"userspace_s":13.048},"second":{"ssh_s":9,"kernel_s":null,"ssh_ready_s":null,"userspace_s":null}}' "$BOOTS"
+  '{"first":{"ssh_s":16,"kernel_s":1.046,"login_possible_s":7.912,"userspace_s":13.048},"second":{"ssh_s":9,"kernel_s":null,"login_possible_s":null,"userspace_s":null}}' "$BOOTS"
 
 [[ $FAILS == 0 ]] || { echo "$FAILS test(s) failed"; exit 1; }

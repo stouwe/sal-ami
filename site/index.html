@@ -106,7 +106,7 @@ const SIZE = [
 ];
 const SPEED = [
   { name: "Launch to SSH", unit: "s", get: r => r.boot?.ssh_s, note: "From the launch until the first SSH login, in steps of about 5 s." },
-  { name: "First boot, kernel to SSH", unit: "s", get: r => r.boot?.ssh_ready_s, note: "From the kernel's start until SSH accepted logins, as measured inside the instance." },
+  { name: "First boot, kernel to SSH", unit: "s", get: r => r.boot?.login_possible_s, note: "From the kernel's start until a login with the instance's key could work, as measured inside the instance." },
   { name: "First boot, kernel to finished", unit: "s", get: r => add(r.boot?.kernel_s, r.boot?.userspace_s), note: "From the kernel's start until systemd finished booting, as measured inside the instance." },
   { name: "Reboot to SSH", unit: "s", get: r => r.reboot?.ssh_s, note: "From the reboot command until the next SSH login, in steps of about 5 s." },
 ];
@@ -231,7 +231,7 @@ const COLUMNS = [
   ["Packages", r => fmt(r.packages)],
   ["Snapshot, MiB", r => fmt(mib(r.snapshot_bytes))],
   ["Launch to SSH, s", r => fmt(r.boot?.ssh_s)],
-  ["Kernel to SSH, s", r => fmt(r.boot?.ssh_ready_s, "", 1)],
+  ["Kernel to SSH, s", r => fmt(r.boot?.login_possible_s, "", 1)],
   ["First boot, s", r => fmt(add(r.boot?.kernel_s, r.boot?.userspace_s), "", 1)],
   ["Reboot to SSH, s", r => fmt(r.reboot?.ssh_s)],
   ["Tested on", r => r.instance_type ? `${r.instance_type} ${r.market ?? ""}` : "–"],

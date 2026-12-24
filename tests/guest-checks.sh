@@ -174,11 +174,13 @@ echo "INFO kernel: $(uname -r)"
 echo "INFO boot time: $(systemd-analyze 2>&1 | head -1)"
 # The same times, for tests/ec2-smoke.sh: microseconds since the kernel started (doc/metrics.md).
 systemctl show -p UserspaceTimestampMonotonic -p FinishTimestampMonotonic | sed 's/^/METRIC /'
-# When SSH took logins: sshd listens (ssh.socket does, if that is active), and systemd-user-sessions has lifted the
-# refusal of everybody but root. Both wait until the first-boot system has installed the instance's key.
+# When a login with the instance's key first worked, which is the last of these: sshd listens (or ssh.socket for it),
+# systemd-user-sessions has lifted the refusal of everybody but root, and the key is installed. With cloud-init the
+# second waits for the third. sal-init only holds up ssh.service, not a socket. Not recorded if one of them is unknown.
 unit=ssh.service; [[ $(systemctl is-active ssh.socket) != active ]] || unit=ssh.socket
-ssh_ready=$(systemctl show -P ActiveEnterTimestampMonotonic "$unit" systemd-user-sessions.service | sort -n | tail -n 1)
-echo "METRIC SshReadyTimestampMonotonic=$ssh_ready"
+units=("$unit" systemd-user-sessions.service); [[ $SAL_INIT != sal-init ]] || units+=(sal-init.service)
+times=$(systemctl show -P ActiveEnterTimestampMonotonic "${units[@]}" | grep . | sort -n)
+[[ $(head -n 1 <<<"$times") -eq 0 ]] || echo "METRIC LoginPossibleTimestampMonotonic=$(tail -n 1 <<<"$times")"
 # Where the boot's time went. For whoever looks into a slow boot in a CI log: no check reads it.
 echo "INFO slowest units:"; systemd-analyze blame --no-pager 2>&1 | head -n 15 | sed 's/^/  /'
 echo "INFO what the end of the boot waited for:"; systemd-analyze critical-chain --no-pager 2>&1 | grep -v '^The time' | sed 's/^/  /'
