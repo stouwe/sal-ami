@@ -288,13 +288,12 @@ function bench(b) {
 // What changed in the newest builds of one image. Data from metrics/changes.py; `cves` null means unknown.
 const BUILDS = 10, CVES = 10;
 function cveList(u, distro) {
-  if (u.downgraded) return ["an older version"];
   if (!u.cves) return ["CVEs unknown"];
   if (!u.cves.length) return ["names no CVEs"];
   const site = distro.startsWith("debian") ? "https://security-tracker.debian.org/tracker/" : "https://ubuntu.com/security/";
   const links = list => list.flatMap((c, i) => [i ? ", " : "", el("a", { href: site + c }, c)]);
   const rest = u.cves.slice(CVES);
-  return [...links(u.cves.slice(0, CVES)), u.more ? " and possibly more" : "",
+  return [...links(u.cves.slice(0, CVES)),
     ...(rest.length ? [el("details", {}, el("summary", {}, `${rest.length} more`), ...links(rest))] : [])];
 }
 function build(r) {
@@ -309,7 +308,7 @@ function build(r) {
       el("li", {}, `${word}: ${list.map(p => `${p.package} ${p.version}`).join(", ")}`)),
   ];
   return el("div", { className: "card build" }, head, about,
-    items.length ? el("ul", {}, ...items) : el("p", {}, r.previous ? "No package changes." : "The first recorded build of this image."));
+    items.length ? el("ul", {}, ...items) : el("p", {}, r.previous ? "No package changes." : "No earlier build to compare with."));
 }
 function changes(rows) {
   const section = $("#changes"), select = section.querySelector("select");

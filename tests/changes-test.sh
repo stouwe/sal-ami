@@ -92,11 +92,10 @@ D() { python3 -I "$ROOT/metrics/changes.py" diff "$TMP/old.json" "$TMP/new.json"
   source_ tzdata 2026a tzdata
   source_ nolog 1 nolog
   source_ short 1.0-1 short
-  source_ shorter 1.0-1 shorter
   source_ rebuilt 3.5.4-1~deb13u1 rebuilt
+  source_ rebased 3.5.1-1~deb13u1 rebased
   source_ skipped 1.5-1 skipped
   source_ back 2 back
-  source_ odd 1 odd
   source_ gone 1 gone,gone-data
   source_ systemd 257 systemd
   source_ linux-aws 7.0.0-1021.21 linux-modules-7.0.0-1021-aws,linux-modules-extra
@@ -111,11 +110,10 @@ D() { python3 -I "$ROOT/metrics/changes.py" diff "$TMP/old.json" "$TMP/new.json"
   source_ tzdata 2026b tzdata 2026b 2026a
   source_ nolog 2 nolog
   source_ short 1.0-5 short 1.0-5 "1.0-4 CVE-2026-0004" 1.0-3
-  source_ shorter 1.0-5 shorter 1.0-5 1.0-3
   source_ rebuilt 3.5.4-1~deb13u2 rebuilt "3.5.4-1~deb13u2 CVE-2026-0052" 3.5.4-1~deb13u1 "3.5.4-1 CVE-2026-0050" 3.5.3-1
+  source_ rebased 3.5.4-1~deb13u1 rebased "3.5.4-1~deb13u1 CVE-2026-0054" 3.5.4-1 "3.5.1-1 CVE-2026-0051"
   source_ skipped 1.6-1 skipped "1.6-1 CVE-2026-0016" "1.4-1 CVE-2026-0014"
   source_ back 1 back "1 CVE-2026-0005" 0
-  source_ odd 2 odd "2 CVE-2026-0006" 2:
   source_ systemd 257 systemd,libpam-systemd 257
   source_ curl 8 curl
   source_ linux-aws 7.0.0-1022.22 linux-modules-7.0.0-1022-aws,linux-modules-extra "7.0.0-1022.22 CVE-2026-0022" 7.0.0-1021.21
@@ -131,19 +129,19 @@ check "diff: CVEs of the entries above the old version, newest first" \
   '{"from":"3.0.13-0ubuntu3.9","to":"3.0.13-0ubuntu3.10","cves":["CVE-2026-10000","CVE-2026-0010","CVE-2025-0001"]}' "$(u openssl)"
 check "diff: an upgrade that names no CVEs" '{"from":"2026a","to":"2026b","cves":[]}' "$(u tzdata)"
 check "diff: no changelog, CVEs unknown" '{"from":"1","to":"2","cves":null}' "$(u nolog)"
-check "diff: a changelog that starts after the old version may miss some" '{"from":"1.0-1","to":"1.0-5","cves":["CVE-2026-0004"],"more":true}' "$(u short)"
-check "diff: and when it names none, they are unknown" '{"from":"1.0-1","to":"1.0-5","cves":null}' "$(u shorter)"
+check "diff: a changelog that starts after the old version: unknown" '{"from":"1.0-1","to":"1.0-5","cves":null}' "$(u short)"
+check "diff: also when its last entry only sorts above the old version, which had that fix" \
+  '{"from":"3.5.1-1~deb13u1","to":"3.5.4-1~deb13u1","cves":null}' "$(u rebased)"
 check "diff: an entry below the old version's counts as old, although its version sorts above it" \
   '{"from":"3.5.4-1~deb13u1","to":"3.5.4-1~deb13u2","cves":["CVE-2026-0052"]}' "$(u rebuilt)"
 check "diff: the old version is not in the changelog, though older ones are: unknown" '{"from":"1.5-1","to":"1.6-1","cves":null}' "$(u skipped)"
-check "diff: a changelog entry with a version dpkg can't compare" '{"from":"1","to":"2","cves":null}' "$(u odd)"
-check "diff: a downgrade fixes nothing" '{"from":"2","to":"1","cves":null,"downgraded":true}' "$(u back)"
+check "diff: a downgrade: unknown" '{"from":"2","to":"1","cves":null}' "$(u back)"
 check "diff: Ubuntu's kernel is one upgrade" '{"from":"7.0.0-1021.21","to":"7.0.0-1022.22","cves":["CVE-2026-0022"]}' "$(u linux-aws)"
 check "diff: so is Debian's, with the uploads in between" \
   '{"from":"6.12.115+1","to":"6.12.122+1","cves":["CVE-2026-0122","CVE-2026-0116","CVE-2026-0115"]}' "$(u linux-signed-amd64)"
 check "diff: a kernel from another source package: CVEs unknown" \
   '{"from":"7.0.0-1021.21","to":"7.3.0-1001.1","from_source":"linux-aws-7.0","cves":null}' "$(u linux-aws-7.3)"
-check "diff: nothing about unchanged packages, nor about linux-meta and linux-signed" 12 "$(jq '.upgraded | length' "$TMP/diff.json")"
+check "diff: nothing about unchanged packages, nor about linux-meta and linux-signed" 11 "$(jq '.upgraded | length' "$TMP/diff.json")"
 check "diff: added, also from a source package that was there" '[{"package":"curl","version":"8"},{"package":"libpam-systemd","version":"257"}]' \
   "$(jq -c .added "$TMP/diff.json")"
 check "diff: removed" '[{"package":"gone","version":"1"},{"package":"gone-data","version":"1"}]' "$(jq -c .removed "$TMP/diff.json")"
@@ -185,19 +183,43 @@ build 3 04 3 '.sources[0].changelog = {"oldest": "1", "cves": {}}'; unchanged "r
 build 3 04 3 '.sources = [range(6000) | {}]';         unchanged "record: too many packages" 1
 build 3 04 3 '.root_used_bytes = 1e400';              unchanged "record: not a number of bytes" 1
 build 3 04 3 '.sources[0].changelog = [range(1001) | tostring]'; unchanged "record: too many changelog entries" 1
-# As much work as the limits allow: 900 upgrades, whose changelogs don't have the old version.
-many() { jq -nc --arg v "$1" 'range(900) | {source: "s\(.)", version: $v, packages: ["p\(.)"], changelog: [$v, (range(100) | "1.\(.)")]}'; }
-many 1 | manifest "$TMP/old.json" 2026-01-01T00:00:00Z 1; many 2 | manifest "$TMP/new.json" 2026-01-02T00:00:00Z 1
-SECONDS=0; D >"$TMP/m"
-check "diff: the time it takes is bounded" "900 yes" "$(jq '.upgraded | length' "$TMP/m") $( ((SECONDS < 20)) && echo yes || echo "$SECONDS s")"
+build 3 04 3 '.sources[0].packages = [range(900) | "p\(.)"] | .sources = [.sources[0] + (range(3) | {source: "s\(.)"})]'
+                                                      unchanged "record: too many packages in all" 1
+build 3 04 3 '.built_at = "2099-01-04T00:00:00Z"';    unchanged "record: a build from the future" 1
 head -c 6000000 /dev/zero >"$TMP/big"; cp "$TMP/big" "$TMP/a/ami-d-r-amd64/manifest.json"
 python3 -I "$ROOT/metrics/changes.py" record "$TMP/a" "$TMP/records.jsonl" "$DATA" 2>"$TMP/log"; unchanged "record: too large" 1
-build 3 05 2
+n=$(wc -l <"$DATA/changes.jsonl")
+
+# As much work as the limits allow, in manifests of 2 MB: 1998 upgrades that each look through 1000 entries for a version
+# that isn't there, and then one that has to read 134,500 CVE ids.
+jq -nc '(range(999) | {source: "s", version: "1.\(.)", packages: ["p\(.)", "q\(.)"]}), {source: "z", version: "0", packages: ["z"]}' |
+  manifest "$TMP/old.json" 2026-01-01T00:00:00Z 1
+jq -nc '("p", "q") as $p | {source: "s", version: $p, packages: [range(999) | "\($p)\(.)"], changelog: [range(1000) | "1.x\(.)"]}' >"$TMP/m"
+jq -nc '{source: "z", version: "1", packages: ["z"], changelog: ["1" + ([range(134500) | " CVE-2026-\(10000 + . % 90000)"] | add), "0"]}' >>"$TMP/m"
+manifest "$TMP/new.json" 2026-01-02T00:00:00Z 1 <"$TMP/m"
+size=$(stat -c %s "$TMP/new.json"); SECONDS=0; D >"$TMP/m" 2>&1 || true
+check "diff: as much work as the limits allow: refused, in time" "yes changes.py: the changelogs of the upgrades name more than 20000 CVEs yes" \
+  "$( ((size > 2000000 && size <= 2097152)) && echo yes || echo "$size bytes") $(cat "$TMP/m") $( ((SECONDS < 20)) && echo yes || echo "$SECONDS s")"
+build 3 04 3 '.sources = [range(1000) | {source: "s\(.)", version: "1", packages: ["\("p" * 100)\(.)"], changelog: null}]'
+check "record: more changes than fit: no record of this build, and it says so" "$n 1" "$(wc -l <"$DATA/changes.jsonl") $(grep -c '::warning.*the changes take' "$TMP/log")"
+build 4 05 3
+check "record: nor of the next one, that is compared with it" "$n 1" "$(wc -l <"$DATA/changes.jsonl") $(grep -c '::warning.*the changes take' "$TMP/log")"
+build 5 06 3
+check "record: but of the one after" "$((n + 1)) ami-00000004 0" "$(wc -l <"$DATA/changes.jsonl") $(tail -1 "$DATA/changes.jsonl" | jq -r .previous) $(grep -c '::warning' "$TMP/log")"
+
+# Files of an earlier run that were cut off.
+truncate -s -20 "$DATA/changes.jsonl"; truncate -s -20 "$DATA/packages/d-r-amd64.json"
+build 6 07 3
+check "record: damaged files cost the damaged line and one comparison" "$((n + 1)) null 2" \
+  "$(wc -l <"$DATA/changes.jsonl") $(tail -1 "$DATA/changes.jsonl" | jq .previous) $(grep -c '::warning' "$TMP/log")"
+build 7 08 3
+check "record: and then it goes on" "$((n + 2)) ami-00000006 0" "$(wc -l <"$DATA/changes.jsonl") $(tail -1 "$DATA/changes.jsonl" | jq -r .previous) $(grep -c '::warning' "$TMP/log")"
+build 3 09 3
 check "record: a build without changes is a record too" '[]' "$(tail -1 "$DATA/changes.jsonl" | jq -c .upgraded)"
 jq -nc '{distro: "d", release: "other", arch: "amd64", image_id: "ami-0000000other"}' >"$TMP/m"
 for n in $(seq 40); do jq -c --arg id "ami-0000000$n" '.image_id = $id' <(tail -1 "$DATA/changes.jsonl"); done >>"$TMP/m"
 mv "$TMP/m" "$DATA/changes.jsonl"
-build 50 06 2
+build 50 10 2
 check "record: the newest 30 per image are kept" "other $(seq -s' ' 12 40) 50" "$(ids)"
 
 [[ $FAILS == 0 ]] || { echo "$FAILS test(s) failed"; exit 1; }
