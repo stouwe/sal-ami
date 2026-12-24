@@ -13,7 +13,7 @@ cat >"$TMP/gh" <<'FAKE'
 #!/bin/bash
 dir=$(dirname "$0")
 [[ $# == 5 && $1 == api && $2 == --paginate && $3 == --jq &&
-   $5 == "repos/o/r/actions/runs/1/attempts/2/jobs?per_page=100" ]] || { echo "unexpected: gh $*" >&2; exit 1; }
+   $5 == "repos/o/r/actions/runs/1/attempts/2/jobs?per_page=20" ]] || { echo "unexpected: gh $*" >&2; exit 1; }
 n=$(($(cat "$dir/calls" 2>/dev/null || echo 0) + 1)); echo $n >"$dir/calls"
 ((n > ${FLAKY:-0})) && [[ -f "$dir/jobs" ]] || exit 1
 { echo '{"jobs": [{"name": "on page one", "status": "completed", "conclusion": "success", "steps": []}]}'

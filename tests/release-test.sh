@@ -39,7 +39,7 @@ read -r race1 race2 <<<"${RACE:-}" || true
 args=("$@") jq=.
 for ((i = 0; i < $#; i++)); do [[ "${args[i]}" != --jq ]] || jq=${args[i + 1]}; done
 case "$*" in
-  "api --paginate repos/owner/repo/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100&filter=all "*) jq '{jobs: .}' "$FAKE/jobs.json" | jq -c "$jq" ;;
+  "api --paginate repos/owner/repo/actions/runs/$GITHUB_RUN_ID/jobs?per_page=20&filter=all "*) jq '{jobs: .}' "$FAKE/jobs.json" | jq -c "$jq" ;;
   "api --paginate repos/owner/repo/check-runs/"*"/annotations?per_page=100 "*) id=${3%/annotations*}
     jq --argjson id "${id##*/}" 'map(select(.id == $id))[0].annotations' "$FAKE/jobs.json" | jq -c "$jq" ;;
   "api repos/owner/repo/actions/runs/$GITHUB_RUN_ID --jq .created_at") echo "2026-01-01T00:00:00Z" ;;

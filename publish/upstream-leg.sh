@@ -18,9 +18,11 @@ STEP=${2:?}
 die() { echo "::error::$*" >&2; exit 1; }
 
 # Rides out a short API outage: it would otherwise fail every leg of a stage.
+# per_page: in a re-run GitHub takes about 0.15 s per job listed, four times as long as in a first attempt, and
+# answers 502 after 10 s. So a page of 100 never arrives there, with the 92 jobs of 14 images (measured 2026-12-24).
 for wait in 1 2 4 6 6 6 last; do
   if jobs=$(gh api --paginate --jq '.jobs[]' \
-      "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100") &&
+      "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=20") &&
      leg=$(jq -cs --arg job "$JOB" 'map(select(.name == $job)) | if length == 1 then .[0] else empty end' <<<"$jobs") &&
      [[ $(jq -r .status <<<"$leg") == completed ]]; then
     break
