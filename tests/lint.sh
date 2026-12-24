@@ -24,7 +24,7 @@ docker run --rm -v "$PWD:/mnt:ro" -w /mnt "$ACTIONLINT"
 
 echo "JSON"
 for f in publish/iam/*.json; do jq empty "$f"; done
-tests/check-images.sh >/dev/null
+GITHUB_ACTIONS='' tests/check-images.sh >/dev/null   # empty: the workflow's plan job shows the end-of-life warnings
 
 echo "Benchmark docs"   # doc/benchmarks.md and the README's table match bench/results
 bench/report.py --check
@@ -34,6 +34,7 @@ cache=$(mktemp -d); trap 'rm -rf "$cache"' EXIT
 git ls-files -z --cached --others --exclude-standard '*.py' | PYTHONPYCACHEPREFIX="$cache" xargs -0 python3 -m py_compile
 
 echo "Script tests"
+tests/check-images-test.sh
 tests/size-diff-test.sh
 tests/upstream-leg-test.sh
 tests/publish-test.sh

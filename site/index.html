@@ -65,6 +65,7 @@ details .scroll { max-height: 480px; overflow-y: auto; }
 
   <section id="latest" hidden>
     <h2>Latest images</h2>
+    <p>Without images whose newest measurement is more than 30 days older than the newest one of any image.</p>
     <div class="scroll"><table></table></div>
   </section>
 
@@ -285,7 +286,14 @@ load("data/metrics.jsonl").then(text => {
   rows.sort((a, b) => a.run - b.run || (a.time < b.time ? -1 : 1));
   const images = [...groupBy(rows, r => `${family(r)} ${r.arch}`)].sort().map(([, rs]) => rs);
   const previous = new Map(images.map(rs => [rs.at(-1), rs.at(-2)]));
-  table($("#latest table"), images.map(rs => rs.at(-1)), [
+  // Not in the table: images no longer built, whose AMI may be gone. Counted back from the newest measurement of any image,
+  // so a pause of all builds hides nothing. Builds are weekly: after three missed ones the last is 28 days old.
+  const ENDED_AFTER_DAYS = 30;
+  const newest = Math.max(...rows.map(r => Date.parse(r.time)));
+  // By the image's newest time, not its last row: a re-run of an old run adds a new measurement under an old run number.
+  const current = images.filter(rs => newest - Math.max(...rs.map(r => Date.parse(r.time))) <= ENDED_AFTER_DAYS * 864e5)
+    .map(rs => rs.at(-1));
+  table($("#latest table"), current, [
     COLUMNS[0],
     ["Change", r => {
       if (!previous.get(r)) return "–";
