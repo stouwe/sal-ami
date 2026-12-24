@@ -1,5 +1,8 @@
 # Debian images
 
+About the standard image, `debian`. The smaller `debian-nano` (Debian 13 only), without cloud-init and Python, uses
+161 MiB on amd64: [nano.md](nano.md#debian-nano).
+
 Debian 13 (trixie) and 12 (bookworm), amd64 and arm64: `./build.sh debian trixie amd64`. The build host needs Debian's
 keyring (package `debian-archive-keyring`) besides the packages the Ubuntu images need. Log in as `admin`.
 

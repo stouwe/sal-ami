@@ -1,5 +1,6 @@
 # Bootloader steps. Sourced by build.sh; uses DISTRO, GRUB_PKG, GRUB_TARGET, MNT, ROOT_UUID, EFI_UUID,
-# ROOT_PARTUUID and the distro config's STATIC_BOOT (1: no GRUB packages and no initramfs in the image).
+# ROOT_PARTUUID and the distro config's STATIC_BOOT (1: no GRUB packages and no initramfs in the image), and with
+# that STATIC_BOOT_CONF (settings of static-boot-links.sh) and STATIC_BOOT_ARGS (more kernel arguments).
 # bootloader_install sets GRUB_VERSION, the version of the GRUB binary on the ESP, for the manifest.
 
 # Must run before bootstrap_packages.
@@ -94,7 +95,11 @@ bootloader_install_static() {
   for d in postinst.d postrm.d; do
     install -D -m 755 "$ROOT_DIR/lib/static-boot-links.sh" "$MNT/etc/kernel/$d/00-sal-ami-boot-links"
   done
-  rm -f "$MNT"/boot/initrd.img{,.old}
+  if [[ -n ${STATIC_BOOT_CONF:-} ]]; then echo "$STATIC_BOOT_CONF" > "$MNT/etc/kernel/sal-ami-boot-links.conf"; fi
+  # Ubuntu's linux-base puts its links in /boot, Debian's in /.
+  rm -f "$MNT"/boot/initrd.img{,.old} "$MNT"/{vmlinuz,initrd.img}{,.old}
+  d=$(chroot "$MNT" find /boot -name 'vmlinuz-*' -type f -printf '%f\n')   # one: the build installs a single kernel
+  chroot "$MNT" /etc/kernel/postinst.d/00-sal-ami-boot-links "${d#vmlinuz-}"
 
   # The release's own GRUB, never the build host's. Downloaded with every dependency the image lacks and
   # unpacked in the chroot's /run (a tmpfs), not installed: nothing of it stays behind.
@@ -126,7 +131,7 @@ terminal_output console serial"
   # In a file, not embedded in the binary: kernel arguments can be changed on an instance without GRUB's tools.
   # root=: without an initramfs the kernel only knows partition GUIDs, not filesystem UUIDs. rootwait:
   # nothing else waits for the disk to appear.
-  local args="root=PARTUUID=$ROOT_PARTUUID ro rootwait console=tty0 console=ttyS0,115200n8 nvme_core.io_timeout=4294967295"
+  local args="root=PARTUUID=$ROOT_PARTUUID ro rootwait console=tty0 console=ttyS0,115200n8 nvme_core.io_timeout=4294967295${STATIC_BOOT_ARGS:+ $STATIC_BOOT_ARGS}"
   cat > "$MNT/boot/efi/EFI/BOOT/grub.cfg" <<EOT
 # Written at build time and never regenerated; edit it to change kernel arguments. GRUB $GRUB_VERSION.
 $serial

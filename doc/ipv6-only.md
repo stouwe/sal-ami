@@ -13,7 +13,8 @@ default, also in such a subnet:
 | on | boots about 3 s slower, and `cloud-init status` says `degraded done` | normal |
 | off (EC2's default) | **every boot takes 4 minutes longer**, and there is no login until then | normal |
 
-Debian 12 was not measured: its cloud-init is older (22.4), so both rows may differ for it.
+Debian 12, with its older cloud-init (22.4), was measured only with the endpoint on, by CI's test: it passes, with a
+normal boot time. With the endpoint off it was not measured.
 
 **Why.** An instance there does have IPv4: EC2 gives it a link-local address by DHCP (169.254.x.x/32), with routes to
 its own services only. So the IPv4 addresses of the metadata service, Amazon Time Sync and DNS all work (measured on
