@@ -96,6 +96,11 @@ for wait in 10 20 0; do
 done
 check dns ok "$dns"
 
+# The boot doesn't wait for checks and lookups that nobody in a VPC answers (lib/bootstrap.sh, distros/debian/config.sh).
+nic=$(ip -4 -o route show default | awk '{print $5; exit}')
+check no-ipv6-dad 0 "$(cat "/proc/sys/net/ipv6/conf/$nic/accept_dad" 2>&1)"
+check no-llmnr no "$(resolvectl llmnr "$nic" 2>&1 | awk '{print $NF}')"
+
 # Unprivileged ping: needs the file capability on ping (kept by the build) or net.ipv4.ping_group_range.
 if [[ -z $SAL_NO_PING ]]; then check ping ok "$(ping -c1 -W5 127.0.0.1 >/dev/null 2>&1 && echo ok)"; fi
 
@@ -169,6 +174,23 @@ echo "INFO kernel: $(uname -r)"
 echo "INFO boot time: $(systemd-analyze 2>&1 | head -1)"
 # The same times, for tests/ec2-smoke.sh: microseconds since the kernel started (doc/metrics.md).
 systemctl show -p UserspaceTimestampMonotonic -p FinishTimestampMonotonic | sed 's/^/METRIC /'
+# When SSH took logins: sshd listens (ssh.socket does, if that is active), and systemd-user-sessions has lifted the
+# refusal of everybody but root. Both wait until the first-boot system has installed the instance's key.
+unit=ssh.service; [[ $(systemctl is-active ssh.socket) != active ]] || unit=ssh.socket
+ssh_ready=$(systemctl show -P ActiveEnterTimestampMonotonic "$unit" systemd-user-sessions.service | sort -n | tail -n 1)
+echo "METRIC SshReadyTimestampMonotonic=$ssh_ready"
+# Where the boot's time went. For whoever looks into a slow boot in a CI log: no check reads it.
+echo "INFO slowest units:"; systemd-analyze blame --no-pager 2>&1 | head -n 15 | sed 's/^/  /'
+echo "INFO what the end of the boot waited for:"; systemd-analyze critical-chain --no-pager 2>&1 | grep -v '^The time' | sed 's/^/  /'
+echo "INFO what $unit waited for:"; systemd-analyze critical-chain "$unit" --no-pager 2>&1 | grep -v '^The time' | sed 's/^/  /'
+if [[ $SAL_INIT == cloud-init ]]; then
+  # "ran" on a reboot: cloud-init took the interface it booted with for a new one (lib/bootstrap.sh).
+  ran=ran; [[ $(systemctl show -P ExecMainStartTimestampMonotonic cloud-init-hotplugd.service) != 0 ]] || ran="did not run"
+  echo "INFO cloud-init's hotplug hook $ran this boot"
+  echo "INFO slowest cloud-init steps of this boot:"
+  # cloud-init lists all boots in its log, this one last.
+  cloud-init analyze blame 2>&1 | awk '/^-- Boot Record/ {n = 0} /^ / {line[n++] = $0} END {for (i = 0; i < n && i < 10; i++) print line[i]}'
+fi
 echo "INFO root: $src $((size / 1048576)) MiB, $(df -m --output=avail / | tail -1 | tr -d ' ') MiB free"
 echo "INFO journal errors this boot: $(sudo -n journalctl -b -p err --no-pager -q | wc -l)"
 sudo -n journalctl -b -p err --no-pager -q | sed 's/^/  /' | head -20

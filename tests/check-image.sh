@@ -107,6 +107,16 @@ fi
 check ntp-server FallbackNTP=169.254.169.123 \
   "$(grep -hE '^(Fallback)?NTP=' "$MNT"/etc/systemd/timesyncd.conf{,.d/*.conf} 2>/dev/null | xargs)"
 
+# No waits at boot that have no use on EC2 (bootstrap_boot_time in lib/bootstrap.sh). The guest checks look at the network
+# interface's setting. Here only what goes unnoticed in QEMU, or could be lost with a package's file.
+if [[ $TEST_INIT == cloud-init ]]; then
+  check dhcpcd-nodelay nodelay "$(grep -x nodelay "$MNT/etc/dhcpcd.conf" 2>/dev/null)"
+  check hotplug-settle 1 "$(grep -c '^ExecStartPre=.*udevadm settle' "$MNT/etc/systemd/system/cloud-init-hotplugd.socket.d/60-sal-ami.conf" 2>/dev/null)"
+fi
+unit=ec2-instance-connect-harvest-hostkeys.service
+[[ ! -f "$MNT/usr/lib/systemd/system/$unit" ]] ||
+  check harvest-hostkeys Type=exec "$(grep -h '^Type=' "$MNT/usr/lib/systemd/system/$unit" "$MNT/etc/systemd/system/$unit.d/"*.conf 2>/dev/null | tail -n 1)"
+
 # Inode tables marked as zeroed would be trusted to read as zeros, which omitted snapshot blocks
 # don't on encrypted volumes (lib/disk.sh).
 groups=$(dumpe2fs "${LOOP}p2" 2>/dev/null)
