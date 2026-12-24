@@ -9,7 +9,7 @@ these files. `tests/lint.sh` fails if they are out of date.
 
 ## Add a session
 
-It launches On-Demand instances in your account: the full set below is 190 launches, about an hour and a half, and
+It launches On-Demand instances in your account: the full set below is 208 launches, about an hour and a half, and
 costs well under a dollar. It needs AWS credentials that may launch instances, `jq`, and the network of the [EC2 smoke test](../doc/pipeline.md#ec2-smoke-test-ci).
 
     export AWS_REGION=eu-north-1 SUBNET_IDS=subnet-x SECURITY_GROUP_IDS=sg-x INSTANCE_CONNECT_ENDPOINT_ID=eice-x SAVE=1
@@ -22,6 +22,7 @@ costs well under a dollar. It needs AWS credentials that may launch instances, `
                  "canonical-server-${v%:*},$c/server/${v%:*}/stable/current/$arch/$h")
       done
       images+=("sal-ami-debian-13,/sal-ami/debian/trixie/$arch/latest,admin"
+               "sal-ami-debian-nano-13,/sal-ami/debian-nano/trixie/$arch/latest,admin,script"
                "debian-official-13,/aws/service/debian/release/13/latest/$arch,admin")
     done
     RUNS=4 REBOOT=0 MEMORY_AFTER=0 tests/ec2-bench.sh "${images[@]}"   # first launches; also warms the snapshots

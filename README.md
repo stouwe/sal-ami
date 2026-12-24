@@ -4,7 +4,7 @@
 smallest EBS offers. The official images need 8 GiB. For amd64 and arm64 (Graviton).
 
 They are still servers you know: the distro's own kernel and packages, `apt`, cloud-init, systemd and SSH.
-The smaller [ubuntu-nano](doc/nano.md) also leaves out cloud-init and Python.
+The smaller [ubuntu-nano and debian-nano](doc/nano.md) also leave out cloud-init and Python.
 
 **Fewer packages is the trade-off.** You don't get AppArmor, automatic security updates, `cron`, `logrotate`, an editor,
 man pages, snaps and the SSM agent, logind sessions for SSH logins (`libpam-systemd`) or Secure Boot. Most are an
@@ -53,7 +53,7 @@ locally (below) and register it with [publish/publish.sh](publish/publish.sh), w
 ([how](doc/pipeline.md#publish-ci)). It prints the AMI id to launch.
 
 The pipeline puts the newest tested image in the SSM parameter `/sal-ami/<distro>/<release>/<arch>/latest`, with
-`ubuntu/noble` (24.04), `ubuntu/resolute` (26.04), the same two under `ubuntu-nano`, or `debian/trixie` (13), and `amd64` or `arm64`:
+`ubuntu/noble` (24.04), `ubuntu/resolute` (26.04), the same two under `ubuntu-nano`, `debian/trixie` (13) or `debian-nano/trixie`, and `amd64` or `arm64`:
 
     aws ssm get-parameter --name /sal-ami/ubuntu/noble/arm64/latest --query Parameter.Value --output text
 
@@ -86,7 +86,7 @@ arm64 hosts, reproducible builds and what is tested: [doc/building.md](doc/build
 ## Documentation
 
 - [Benchmarks](doc/benchmarks.md): all measurements, the method and its limits ([raw data](bench/README.md))
-- [ubuntu-nano](doc/nano.md): how it differs from the standard image
+- [ubuntu-nano and debian-nano](doc/nano.md): how they differ from the standard images
 - [Metrics](doc/metrics.md): size and boot time of every image built from `main`, [charted over time](https://stouwe.github.io/sal-ami/)
 - [Image size](doc/size.md): what the Ubuntu images leave out, what that affects, and how to get it back
 - [Debian](doc/debian.md): how the Debian images differ from the Ubuntu ones and from Debian's own
