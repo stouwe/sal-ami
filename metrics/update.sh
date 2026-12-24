@@ -68,7 +68,9 @@ for attempt in 1 2 3 4 5; do
     # Whatever happens to them, the measurements still have to be pushed within the job's time.
     timeout 120 python3 -I "$ROOT/metrics/changes.py" record "$DIR" "$TMP/new.jsonl" data || {
       echo "::warning title=Changes not recorded::metrics/changes.py failed, see the log"
-      find data -name '*.tmp' -delete   # half a file, if it was killed
+      # Nothing of it: with only some of its files, the next build would be compared with the wrong one. A re-run records it.
+      rm -rf data/changes.jsonl data/changes.jsonl.tmp data/packages
+      git ls-files -z data/changes.jsonl data/packages | git checkout-index -z --stdin
     }
     if [[ $newest == 1 ]]; then
       cp "$ROOT/site/index.html" index.html

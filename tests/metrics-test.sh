@@ -163,12 +163,23 @@ check "update: the newest build's packages stay" ami-0d000002 "$(git -C "$TMP/re
 with_sources "$TMP/d4" ami-0d000004 05 2
 cat >"$TMP/bin/timeout" <<'FAKE'
 #!/bin/bash
-echo '{"half' >data/changes.jsonl.tmp; exit 124
+# Killed after changes.jsonl and the file of another, new image, and halfway that of this image.
+cp data/packages/d-r-amd64.json "$0.old"; "${@:2}" || exit 1
+cp data/packages/d-r-amd64.json data/packages/d-new-amd64.json
+head -c 20 data/packages/d-r-amd64.json >data/packages/d-r-amd64.json.tmp
+mv "$0.old" data/packages/d-r-amd64.json; echo '{"half' >data/changes.jsonl.tmp
+[[ $(wc -l <data/changes.jsonl) == 3 ]] && echo "killed in between"
+exit 124
 FAKE
 chmod +x "$TMP/bin/timeout"
+stored() { git -C "$TMP/remote.git" ls-tree -r gh-pages | grep 'data/changes\|data/packages'; }
+before=$(stored)
 PATH="$TMP/bin:$PATH" update "$TMP/d4"
-check "update: changes.py is killed while it writes: the measurements are pushed, half a file is not" "ami-0d000004 $want 0 1" \
-  "$(data | xargs -n1 | tail -1) $(changes) $(git -C "$TMP/remote.git" ls-tree -r gh-pages | grep -c tmp || true) $(grep -c 'Changes not recorded' "$TMP/log")"
+check "update: changes.py is killed while it writes: the measurements are pushed, nothing of the changes is" "ami-0d000004 1 1 $before" \
+  "$(data | xargs -n1 | tail -1) $(grep -c 'killed in between' "$TMP/log") $(grep -c 'Changes not recorded' "$TMP/log") $(stored)"
+n=$(data | wc -w); update "$TMP/d4"
+check "update: a re-run records those changes, and no measurements twice" "$n $want [ami-0d000004,ami-0d000002,null] ami-0d000004" \
+  "$(data | wc -w) $(changes) $(git -C "$TMP/remote.git" show gh-pages:data/packages/d-r-amd64.json | jq -r .image_id)"
 
 # --- download.py, with a fake gh that has the artifacts as $TMP/zip/<name>.zip ---
 

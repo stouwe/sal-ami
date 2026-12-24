@@ -45,7 +45,8 @@ The `metrics` job in `build.yml` runs after the smoke tests of all images, on `m
 3. As part of that, `metrics/changes.py` compares each image's packages with those of its last recorded build, with the same kind
    of checks. A build that is not newer than that one, such as an older run that finished late, gets no change record. If an
    image's comparison fails, for example because it is over the [limits](releases.md#where-the-cves-come-from), that is a warning.
-   The measurements and the other images are still recorded.
+   The measurements and the other images are still recorded. If the script as a whole fails or takes over 2 minutes, none of its
+   changes are committed, only the measurements; a re-run of the job records them, unless a newer build was recorded by then.
 
 It has `actions: read` for the artifacts and `contents: write`, which only the [release job](releases.md#a-release) has too, and no AWS credentials.
 
