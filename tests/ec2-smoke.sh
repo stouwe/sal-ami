@@ -21,6 +21,11 @@
 #    principal can launch an instance with an encrypted volume (kms:Decrypt is denied to EC2's
 #    infrastructure role, also with administrator credentials and a stock AMI), most likely by an
 #    organization policy.
+#  - IPV6_ONLY=1 runs the same test in IPv6-only subnets (SUBNET_IDS then has to name such subnets, and without it
+#    must not). It launches with the metadata service's IPv6 endpoint on, which cloud-init needs there. It only
+#    reports, like OBSERVE=1: CI runs it after the normal test, on an AMI that may be promoted already, so it takes
+#    those too. After the launch it doesn't use the AMI any more. Needs INSTANCE_CONNECT_ENDPOINT_ID. The output files
+#    get the suffix -ipv6.
 #  - OBSERVE=1 only reports: the AMI is not tagged, deregistered or deleted, whatever the result.
 #  - First boot: guest checks. Then the guest reboots, must come back with the same SSH host keys
 #    and pass the checks again.
@@ -29,11 +34,11 @@
 #    powers itself off (and so terminates) LIFETIME_MIN minutes after each boot (enabled late in
 #    the first boot).
 #
-# An AMI of this very commit that is already promoted (which needs a passed test) is not tested again:
+# An AMI of this very commit that is already promoted (which needs a passed test) is not tested again, unless IPV6_ONLY=1:
 # "re-run failed jobs" on main re-runs every smoke-test leg, the promoted images' too.
 #
 # Result, as a tag on the AMI (sal-ami:status is left alone; only promotion changes it), unless
-# OBSERVE=1:
+# OBSERVE=1 or IPV6_ONLY=1 (the exit codes are the same):
 #  - checks pass:  sal-ami:smoke-test=passed
 #  - checks fail:  sal-ami:smoke-test=failed, then the AMI is deregistered and its snapshot deleted
 #                  (principle 8; KEEP_FAILED=1 keeps them for debugging). Exit 1.
@@ -46,12 +51,12 @@
 #
 # Usage: tests/ec2-smoke.sh <distro> <release> <arch>
 # Input:  out/<distro>-<release>-<arch>/ami.json   (from publish/publish.sh)
-# Output: out/<distro>-<release>-<arch>/{smoke-test.json,console.log}
+# Output: out/<distro>-<release>-<arch>/{smoke-test.json,console.log}, with IPV6_ONLY=1 {smoke-test-ipv6.json,console-ipv6.log}
 # Env:    AWS_REGION, SUBNET_IDS (one or more, space- or comma-separated; more AZs = more Spot
 #         choices), SECURITY_GROUP_IDS (must allow SSH from the Instance Connect Endpoint),
-#         optional: INSTANCE_CONNECT_ENDPOINT_ID (default: the CLI finds the VPC's endpoint),
+#         optional: INSTANCE_CONNECT_ENDPOINT_ID (default: the CLI finds the VPC's endpoint; IPV6_ONLY=1 needs it),
 #         INSTANCE_TYPES, MIN_MEMORY_MIB (512), MAX_MEMORY_MIB (4096), MAX_ATTEMPTS (5),
-#         ENCRYPTED (0), OBSERVE (0), ON_DEMAND_FALLBACK (1), VOLUME_SIZE (4; the CI role allows up to 8), TIMEOUT (seconds per boot, 600),
+#         ENCRYPTED (0), OBSERVE (0), IPV6_ONLY (0), ON_DEMAND_FALLBACK (1), VOLUME_SIZE (4; the CI role allows up to 8), TIMEOUT (seconds per boot, 600),
 #         LIFETIME_MIN (45), KEEP_FAILED (0), RUN_ID (default: random; tagged sal-ami:smoke-run on the
 #         instance, so a launch whose response got lost can still be found and terminated).
 set -euo pipefail
@@ -73,6 +78,10 @@ LIFETIME_MIN=${LIFETIME_MIN:-45}
 KEEP_FAILED=${KEEP_FAILED:-0}
 ENCRYPTED=${ENCRYPTED:-0}
 OBSERVE=${OBSERVE:-0}
+IPV6_ONLY=${IPV6_ONLY:-0}
+SUFFIX=
+if [[ "$IPV6_ONLY" == 1 ]]; then OBSERVE=1 SUFFIX=-ipv6; fi   # OBSERVE: never change the AMI
+RESULT_JSON=$OUT/smoke-test$SUFFIX.json CONSOLE_LOG=$OUT/console$SUFFIX.log
 GIT_REF=${GITHUB_REF:-local}
 HOSTNAME_WANT=sal-ami-smoke
 ROOT_DEV=/dev/nvme0n1p2      # EBS volumes are NVMe devices on Nitro
@@ -80,6 +89,8 @@ export AWS_PAGER=""
 
 die()  { echo "$*" >&2; exit 2; }   # the test couldn't run; see the header
 [[ -f "$OUT/ami.json" ]] || die "missing $OUT/ami.json; run publish/publish.sh first"
+[[ "$IPV6_ONLY" != 1 || -n "${INSTANCE_CONNECT_ENDPOINT_ID:-}" ]] ||
+  die "IPV6_ONLY=1 needs INSTANCE_CONNECT_ENDPOINT_ID (the CLI takes an IPv6 address only with it)"
 # Sets TEST_*: what this distro's image is expected to look like.
 # shellcheck source=/dev/null
 source "$ROOT_DIR/distros/$DISTRO/config.sh"
@@ -96,24 +107,27 @@ esac
 read -ra SUBNETS <<<"${SUBNET_IDS//,/ }"
 read -ra SGS <<<"${SECURITY_GROUP_IDS//,/ }"
 
-# Only candidates published from this ref (the IAM policy enforces the same).
+# Only AMIs published from this ref, and only candidates or, with IPV6_ONLY=1, promoted ones. The IAM policy lets
+# the role launch both, but tag and delete candidates only.
 tag() { printf "Tags[?Key=='sal-ami:%s'].Value|[0]" "$1"; }
 read -r IMG_STATE IMG_ARCH IMG_STATUS IMG_REF SNAP IMG_SMOKE IMG_COMMIT < <(aws ec2 describe-images --image-ids "$AMI" --output text \
-  --query "Images[0].[State,Architecture,$(tag status),$(tag git-ref),BlockDeviceMappings[0].Ebs.SnapshotId,$(tag smoke-test),$(tag source-commit)]")
+  --query "Images[0].[State,Architecture,$(tag status),$(tag git-ref),BlockDeviceMappings[0].Ebs.SnapshotId,$(tag smoke-test),$(tag source-commit)]") ||
+  die "cannot describe $AMI"
 [[ "$IMG_STATE" == available ]] || die "$AMI is $IMG_STATE, not available"
 [[ "$IMG_ARCH" == "$EC2_ARCH" ]] || die "$AMI is $IMG_ARCH, not $EC2_ARCH"
 [[ "$IMG_REF" == "$GIT_REF" ]] || die "$AMI was published from $IMG_REF, not $GIT_REF"
 # Decided from the AMI's tags (only the AWS roles set them) and this run's ref and commit.
-if [[ "$IMG_STATUS" == promoted && "$IMG_SMOKE" == passed && "$GIT_REF" == refs/heads/main &&
+if [[ "$IPV6_ONLY" != 1 && "$IMG_STATUS" == promoted && "$IMG_SMOKE" == passed && "$GIT_REF" == refs/heads/main &&
       -n "${GITHUB_SHA:-}" && "$IMG_COMMIT" == "$GITHUB_SHA" ]]; then
   detail="already tested and promoted for this commit; not tested again"
   echo "$AMI: $detail"
   [[ -z "${GITHUB_ACTIONS:-}" ]] || echo "::notice title=Already promoted: $DISTRO $RELEASE $ARCH::$AMI was $detail"
   jq -n --arg image_id "$AMI" --arg detail "$detail" '{image_id: $image_id, result: "already-promoted", detail: $detail}' \
-    >"$OUT/smoke-test.json"
+    >"$RESULT_JSON"
   exit 0
 fi
-[[ "$IMG_STATUS" == candidate ]] || die "$AMI has sal-ami:status=$IMG_STATUS, not candidate"
+[[ "$IMG_STATUS" == candidate || ( "$IPV6_ONLY" == 1 && "$IMG_STATUS" == promoted ) ]] ||
+  die "$AMI has sal-ami:status=$IMG_STATUS, not candidate"
 [[ "$SNAP" == snap-* ]] || die "$AMI has no EBS snapshot ($SNAP)"
 # CI's hourly sweep (tests/ec2-smoke-sweep.sh) terminates smoke-test instances older than 90 minutes,
 # whoever launched them: that is an account-wide limit.
@@ -155,8 +169,11 @@ trap 'exit 143' TERM
 # --- Pick the cheapest Spot offer -------------------------------------------------------------
 
 declare -A SUBNET_AZ SUBNET_V6
-while read -r s az vpc v6; do
+while read -r s az vpc v6 native; do
   SUBNET_AZ[$s]=$az; SUBNET_V6[$s]=$v6
+  # In the wrong kind of subnet the checks would fail (and the image be deleted), or prove nothing about IPv6-only.
+  if [[ "$IPV6_ONLY" == 1 ]]; then [[ "$native" == True ]] || die "IPV6_ONLY=1, but subnet $s is not IPv6-only"
+  else [[ "$native" != True ]] || die "subnet $s is IPv6-only: set IPV6_ONLY=1"; fi
   # The guest checks need outbound internet (DNS, apt). Without it they would fail, and the
   # image would be blamed and deleted; refuse to start instead. Without a public IPv4 address, IPv4
   # needs a NAT gateway (an internet gateway route doesn't count); IPv6 needs an internet gateway or
@@ -165,17 +182,17 @@ while read -r s az vpc v6; do
   rt=$(aws ec2 describe-route-tables --filters "Name=association.subnet-id,Values=$s" --output json --query 'RouteTables[0]')
   [[ "$rt" == null ]] && rt=$(aws ec2 describe-route-tables --output json --query 'RouteTables[0]' \
                                --filters "Name=vpc-id,Values=$vpc" "Name=association.main,Values=true")
-  egress=$(jq -r --argjson v6 "$v6" '[.Routes[] | select(.State == "active") |
-      select((.DestinationCidrBlock == "0.0.0.0/0" and .NatGatewayId != null)
+  egress=$(jq -r --argjson v6 "$v6" --arg only "$IPV6_ONLY" '[.Routes[] | select(.State == "active") |
+      select((.DestinationCidrBlock == "0.0.0.0/0" and .NatGatewayId != null and $only != "1")
              or (.DestinationIpv6CidrBlock == "::/0" and $v6 > 0 and
                  (.EgressOnlyInternetGatewayId != null or ((.GatewayId // "") | startswith("igw-")))))]
     | length' <<<"$rt")
   [[ "$egress" -gt 0 ]] || die "subnet $s has no outbound internet route for an instance without a public IPv4 address
-  (needs ::/0 to an (egress-only) internet gateway with an IPv6 CIDR on the subnet, or 0.0.0.0/0 to a NAT gateway)"
+  (needs ::/0 to an (egress-only) internet gateway with an IPv6 CIDR on the subnet, or, unless IPV6_ONLY=1, 0.0.0.0/0 to a NAT gateway)"
 done < <(
   # shellcheck disable=SC2016  # JMESPath literal backticks
   aws ec2 describe-subnets --subnet-ids "${SUBNETS[@]}" --output text \
-    --query 'Subnets[].[SubnetId,AvailabilityZone,VpcId,length(Ipv6CidrBlockAssociationSet[?Ipv6CidrBlockState.State==`associated`])]')
+    --query 'Subnets[].[SubnetId,AvailabilityZone,VpcId,length(Ipv6CidrBlockAssociationSet[?Ipv6CidrBlockState.State==`associated`]),Ipv6Native]')
 
 if [[ -z "$INSTANCE_TYPES" ]]; then
   # Nitro only: Xen types (t2, m4, ...) can't boot UEFI. Bare metal is never the cheapest.
@@ -254,6 +271,9 @@ bdm=$(jq -cn --argjson size "$VOLUME_SIZE" --arg encrypted "$ENCRYPTED" \
   '[{DeviceName: "/dev/xvda", Ebs: ({VolumeSize: $size, VolumeType: "gp3", DeleteOnTermination: true}
      + (if $encrypted == "1" then {Encrypted: true, KmsKeyId: "alias/aws/ebs"} else {} end))}]')
 
+metadata=HttpTokens=required,HttpEndpoint=enabled
+[[ "$IPV6_ONLY" != 1 ]] || metadata+=,HttpProtocolIpv6=enabled
+
 # launch <spot|on-demand> <type> <subnet>: prints the instance id
 launch() {
   local market=$1 type=$2 subnet=$3 args=()
@@ -268,7 +288,7 @@ launch() {
   aws ec2 run-instances --output text --query 'Instances[0].InstanceId' \
     --image-id "$AMI" --instance-type "$type" --count 1 \
     --network-interfaces "$nic" --block-device-mappings "$bdm" \
-    --metadata-options HttpTokens=required,HttpEndpoint=enabled \
+    --metadata-options "$metadata" \
     --instance-initiated-shutdown-behavior terminate \
     --user-data "file://$WORK/user-data" --tag-specifications "$tag_spec" "${args[@]}" </dev/null
 }
@@ -314,20 +334,20 @@ write_result() {  # write_result <passed|failed|error> <detail>
     --arg result "$1" --arg detail "$2" --argjson seconds $((SECONDS - T_START)) --argjson boots "$BOOTS" \
     '{image_id: $image_id, instance_id: $instance_id, instance_type: $instance_type, market: $market,
       spot_price: (if $spot_price == "" then null else $spot_price end), subnet: $subnet, az: $az,
-      result: $result, detail: $detail, seconds: $seconds, boots: $boots}' > "$OUT/smoke-test.json"
-  cat "$OUT/smoke-test.json" >&2
+      result: $result, detail: $detail, seconds: $seconds, boots: $boots}' > "$RESULT_JSON"
+  cat "$RESULT_JSON" >&2
 }
 
 save_console() {
   # Nitro keeps the latest 64 KiB of serial output; it can lag the guest by a few minutes.
   aws ec2 get-console-output --instance-id "$IID" --latest --output text --query Output \
-    > "$OUT/console.log" 2>/dev/null || echo "(no console output)" > "$OUT/console.log"
+    > "$CONSOLE_LOG" 2>/dev/null || echo "(no console output)" > "$CONSOLE_LOG"
 }
 
 # error <detail>: the test couldn't run (exit 2, AMI untouched)
 error() {
   echo "SMOKE TEST ERROR: $*" >&2
-  save_console; echo "--- console tail ---" >&2; tail -n 60 "$OUT/console.log" >&2
+  save_console; echo "--- console tail ---" >&2; tail -n 60 "$CONSOLE_LOG" >&2
   write_result error "$*"
   exit 2
 }
@@ -337,7 +357,7 @@ error() {
 remove_failed() {
   local status attempt
   if [[ "$OBSERVE" == 1 ]]; then
-    echo "OBSERVE=1: $AMI is not tagged, deregistered or deleted" >&2; return
+    echo "$AMI is not tagged, deregistered or deleted (OBSERVE=1 or IPV6_ONLY=1)" >&2; return
   fi
   status=$(aws ec2 describe-images --image-ids "$AMI" --output text \
              --query "Images[0].Tags[?Key=='sal-ami:status'].Value|[0]") ||
@@ -362,7 +382,7 @@ remove_failed() {
 # failed <detail>: the image failed its checks (exit 1, AMI tagged failed and removed)
 failed() {
   echo "SMOKE TEST FAILED: $*" >&2
-  save_console; echo "--- console tail ---" >&2; tail -n 60 "$OUT/console.log" >&2
+  save_console; echo "--- console tail ---" >&2; tail -n 60 "$CONSOLE_LOG" >&2
   write_result failed "$*"
   set +e   # try every step; a failed one makes the exit status 3 (see cleanup)
   remove_failed
@@ -371,7 +391,17 @@ failed() {
 
 # --- SSH over the Instance Connect Endpoint ------------------------------------------------------
 
-tunnel="aws ec2-instance-connect open-tunnel --instance-id $IID --max-tunnel-duration 3600"
+if [[ "$IPV6_ONLY" == 1 ]]; then
+  # Older versions of the CLI look up only the instance's IPv4 address, so give them the address.
+  for _ in 1 2 3 4 5 6; do   # EC2 may not know the new instance everywhere yet
+    IPV6=$(aws ec2 describe-instances --instance-ids "$IID" --output text \
+      --query 'Reservations[0].Instances[0].Ipv6Address') && [[ "$IPV6" == *:* ]] && break
+    IPV6=; sleep 5
+  done
+  [[ -n "$IPV6" ]] || error "cannot find the IPv6 address of $IID"
+  to="--private-ip-address $IPV6"
+else to="--instance-id $IID"; fi
+tunnel="aws ec2-instance-connect open-tunnel $to --max-tunnel-duration 3600"
 [[ -n "${INSTANCE_CONNECT_ENDPOINT_ID:-}" ]] && tunnel+=" --instance-connect-endpoint-id $INSTANCE_CONNECT_ENDPOINT_ID"
 # First boot: accept and pin the host key; later connections require the same key.
 SSH_OPTS=(-i "$WORK/key" -o BatchMode=yes -o ConnectTimeout=30 -o LogLevel=ERROR
@@ -404,6 +434,10 @@ wait_boot() {
         gssh 60 sudo -n systemctl reboot </dev/null || true; asked=$SECONDS
       fi
     fi
+    # The CLI refuses the tunnel command itself; another try won't help.
+    if grep -q 'ParamValidation\|Unknown options' "$WORK/ssh.err"; then
+      error "$(aws --version 2>&1) can't open the tunnel: $(grep -m1 'ParamValidation\|Unknown options' "$WORK/ssh.err")"
+    fi
     grep -q 'REMOTE HOST IDENTIFICATION HAS CHANGED' "$WORK/ssh.err" && failed "SSH host key changed across reboot"
     sleep 5
   done
@@ -414,7 +448,7 @@ wait_boot() {
 }
 
 GUEST_ENV=$(printf '%s=%q ' SAL_USER "$TEST_USER" SAL_KERNEL "$TEST_KERNEL" \
-  SAL_APT_HOST "$TEST_APT_HOST" SAL_INIT "$TEST_INIT" SAL_NO_MODULES "${TEST_NO_MODULES:-}" SAL_NO_PING "${TEST_NO_PING:-}")   # quoted for the guest's shell
+  SAL_APT_HOST "$TEST_APT_HOST" SAL_INIT "$TEST_INIT" SAL_NO_MODULES "${TEST_NO_MODULES:-}" SAL_NO_PING "${TEST_NO_PING:-}" SAL_IPV6_ONLY "$IPV6_ONLY")   # quoted for the guest's shell
 guest_checks() {  # guest_checks <first|second>
   local rc=0
   gssh 900 "$GUEST_ENV" bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$((VOLUME_SIZE * 1024 * 9 / 10))" "$AWS_REGION" \
@@ -442,8 +476,8 @@ guest_checks second
 add_boot second "$SSH_S"
 
 save_console
-grep -aq 'Linux version' "$OUT/console.log" || echo "note: no kernel output in the console log yet (it can lag)"
+grep -aq 'Linux version' "$CONSOLE_LOG" || echo "note: no kernel output in the console log yet (it can lag)"
 [[ "$OBSERVE" == 1 ]] || aws ec2 create-tags --resources "$AMI" --tags Key=sal-ami:smoke-test,Value=passed || {
   echo "could not tag $AMI passed" >&2; CLEANUP_FAILED=1; }
 write_result passed "boots $BOOT1 -> $BOOT2"
-echo "EC2 SMOKE TEST PASSED ($AMI on $TYPE $MARKET, ${SUBNET_AZ[$SUBNET]})"
+echo "EC2 SMOKE TEST PASSED$([[ "$IPV6_ONLY" != 1 ]] || echo ", IPv6-only") ($AMI on $TYPE $MARKET, ${SUBNET_AZ[$SUBNET]})"

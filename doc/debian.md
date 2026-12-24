@@ -73,6 +73,7 @@ so boot setup, SSH and time sync defaults are the same.
   network interfaces only through netplan, and only [on trixie](#debian-12-and-13-compared).
 - **apt sources**: `deb.debian.org`, `main` only, without `deb-src` and backports. Debian's cloud-init leaves the
   image's `/etc/apt/sources.list` alone; for user-data to replace it, set `apt: {preserve_sources_list: false}`.
+- **IPv6-only subnets**: as on Ubuntu, launch with the metadata service's IPv6 endpoint on ([how](ipv6-only.md)).
 - **Not in Debian**: `ec2-instance-connect`. SSH keys come from the launch key pair or user-data. An EC2 Instance
   Connect *Endpoint* works; pushing a temporary key (`aws ec2-instance-connect ssh` without a key file) doesn't.
 - **curl** is installed explicitly, because user-data scripts often need it. The Ubuntu images get it through
