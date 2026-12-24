@@ -1,6 +1,8 @@
 #!/bin/bash
 # Appends this run's measurements to data/metrics.jsonl on the gh-pages branch, together with the current
 # page (site/index.html) and the latest benchmark against the official images. See doc/metrics.md.
+# Also what changed in each image since its last recorded build: data/changes.jsonl and data/packages/
+# (metrics/changes.py, doc/releases.md).
 # Usage: metrics/update.sh <artifacts dir>
 # Env:   GITHUB_SHA, GITHUB_RUN_ID (metrics/record.sh); REMOTE (default origin); BRANCH (default gh-pages);
 #        RETRY_DELAY (seconds, default 5)
@@ -62,6 +64,9 @@ for attempt in 1 2 3 4 5; do
     jq -c --slurpfile old data/metrics.jsonl \
       'select(.image_id as $id | any($old[]; .image_id == $id) | not)' "$TMP/new.jsonl" >"$TMP/add.jsonl"
     cat "$TMP/add.jsonl" >>data/metrics.jsonl
+    # All images of the run: one whose changes could not be recorded earlier gets another chance in a re-run.
+    python3 -I "$ROOT/metrics/changes.py" record "$DIR" "$TMP/new.jsonl" data ||
+      echo "::warning title=Changes not recorded::metrics/changes.py failed, see the log"
     if [[ $newest == 1 ]]; then
       cp "$ROOT/site/index.html" index.html
       if [[ -f "$TMP/bench.json" ]]; then cp "$TMP/bench.json" data/bench.json; fi
