@@ -4,7 +4,7 @@
 smallest EBS offers. The official images need 8 GiB. For amd64 and arm64 (Graviton).
 
 They are still servers you know: the distro's own kernel and packages, `apt`, cloud-init, systemd and SSH.
-The smaller [ubuntu-nano](doc/nano.md) also leaves out cloud-init and Python.
+The smaller [ubuntu-nano and debian-nano](doc/nano.md) also leave out cloud-init and Python.
 
 **Fewer packages is the trade-off.** You don't get AppArmor, automatic security updates, `cron`, `logrotate`, an editor,
 man pages, snaps and the SSM agent, logind sessions for SSH logins (`libpam-systemd`) or Secure Boot. Most are an
@@ -60,7 +60,7 @@ The pipeline puts the newest tested image in the SSM parameter `/sal-ami/<distro
 | `ubuntu/noble`, `ubuntu-nano/noble` | Ubuntu 24.04 | 2029-05-31 |
 | `ubuntu/resolute`, `ubuntu-nano/resolute` | Ubuntu 26.04 | 2031-05-29 |
 | `debian/bookworm` | Debian 12 | 2028-06-30 (LTS) |
-| `debian/trixie` | Debian 13 | 2030-06-30 (LTS) |
+| `debian/trixie`, `debian-nano/trixie` | Debian 13 | 2030-06-30 (LTS) |
 
 That is the last day upstream publishes free updates for the release (for Debian including LTS). After it there are no new
 AMIs, and a maintainer [removes the "latest" parameter](doc/pipeline.md#when-an-image-reaches-its-end-of-life): launches
@@ -79,6 +79,8 @@ Launch it on a 1 GiB volume:
 - Kernel upgrades fit on 1 GiB, one after another: [measured for every image](doc/upgrade-test.md), and repeated in CI, but
   a failure there doesn't stop a release. To make room, `apt-get` removes old kernels by itself. There is no room to count on for your own data: if you store any, take 2 GiB or more.
 - Security updates are not installed automatically. The images are rebuilt every week.
+- In an IPv6-only subnet, add `--metadata-options "HttpTokens=required,HttpEndpoint=enabled,HttpProtocolIpv6=enabled"`. Without it
+  every boot of the images with cloud-init takes 4 minutes longer ([more](doc/ipv6-only.md)).
 - UEFI only: Nitro instance types that support UEFI, so not t2 or m4.
 
 ## Build and test locally
@@ -98,11 +100,12 @@ arm64 hosts, reproducible builds and what is tested: [doc/building.md](doc/build
 
 - [Benchmarks](doc/benchmarks.md): all measurements, the method and its limits ([raw data](bench/README.md))
 - [Boot time](doc/boot-time.md): what the images change to boot faster, and what those settings cost
-- [ubuntu-nano](doc/nano.md): how it differs from the standard image
+- [ubuntu-nano and debian-nano](doc/nano.md): how they differ from the standard images
 - [Metrics](doc/metrics.md): size and boot time of every image built from `main`, [charted over time](https://stouwe.github.io/sal-ami/)
 - [Image size](doc/size.md): what the Ubuntu images leave out, what that affects, and how to get it back
 - [Debian](doc/debian.md): how the Debian images differ from the Ubuntu ones and from Debian's own
 - [Upgrade test](doc/upgrade-test.md): kernel upgrades on 1 GiB, the settings that make them fit, and what those cost
+- [IPv6-only subnets](doc/ipv6-only.md): how to launch there, and what doesn't work
 - [Building and testing locally](doc/building.md), and adding a release or distro
 - [Pipeline](doc/pipeline.md): publishing, EC2 smoke test, promotion, retention, and the AWS setup
 - [Project principles](doc/project_principles.md): the design rules, and what is where in the repository

@@ -48,7 +48,7 @@
 #   user:     login user (default ubuntu; Debian's AMIs use admin)
 #   key mode: how the login key gets in:
 #             user-data  (default) cloud-config, needs cloud-init
-#             script     a shell script as user-data, for images without cloud-init (ubuntu-nano). Images may
+#             script     a shell script as user-data, for images without cloud-init (ubuntu-nano, debian-nano). Images may
 #                        run it after sshd has started, so SSH ready can be later than with an EC2 key pair.
 #             eic        EC2 Instance Connect's send-ssh-public-key, no user-data; needs ec2-instance-connect
 #                        in the image

@@ -2,7 +2,7 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "LaunchOwnCandidateImage",
+      "Sid": "LaunchOwnImage",
       "Effect": "Allow",
       "Action": "ec2:RunInstances",
       "Resource": [
@@ -11,7 +11,10 @@
       ],
       "Condition": {
         "StringEquals": {
-          "aws:ResourceTag/sal-ami:status": "candidate",
+          "aws:ResourceTag/sal-ami:status": [
+            "candidate",
+            "promoted"
+          ],
           "aws:ResourceTag/sal-ami:git-ref": "${aws:TransactionContext/IdentityProvider/ref}"
         }
       }

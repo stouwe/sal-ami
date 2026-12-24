@@ -49,10 +49,13 @@ EOT
 # have unpacked, so those packages look as they will after their first upgrade. Same rules as dpkg's
 # filter_should_skip(): the last matching line decides, but an excluded symlink or directory stays if its path
 # starts with the part of any path-include before its first wildcard. Directories go only when empty.
+# Leaves alone whatever is mounted below $MNT, such as the build host's /dev.
 bootstrap_apply_excludes() {
   python3 - "$MNT" <<'EOPY'
 import fnmatch, glob, os, re, sys
-root = sys.argv[1]
+root = os.path.realpath(sys.argv[1])
+# Field 5 is the mount point, with spaces and the like as \ooo.
+mounts = {re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4]) for line in open("/proc/self/mountinfo")}
 rules = [line.strip().split("=", 1) for conf in sorted(glob.glob(f"{root}/etc/dpkg/dpkg.cfg.d/*"))
          for line in open(conf) if line.startswith(("path-exclude=", "path-include="))]
 prefixes = tuple(re.split(r"[*?[\\]", pattern)[0].rstrip("/") for kind, pattern in rules if kind == "path-include")
@@ -64,14 +67,20 @@ def skipped(path):
         return False
     return not ((os.path.islink(path) or os.path.isdir(path)) and name.startswith(prefixes))
 
-for d, dirs, files in os.walk(root, topdown=False):   # bottom-up: a directory after its contents
-    for path in (os.path.join(d, name) for name in files + dirs):
+def clean(directory):
+    for path in [entry.path for entry in os.scandir(directory)]:
+        if path in mounts:
+            continue
+        is_dir = os.path.isdir(path) and not os.path.islink(path)
+        if is_dir:
+            clean(path)   # first: a directory after its contents
         if skipped(path):
-            if os.path.isdir(path) and not os.path.islink(path):
-                if not os.listdir(path):
-                    os.rmdir(path)
-            else:
+            if not is_dir:
                 os.unlink(path)
+            elif not os.listdir(path):
+                os.rmdir(path)
+
+clean(root)
 EOPY
   # The man section directories must exist: update-alternatives fails when a man page link has no directory to
   # go in, and with it the install of e.g. Java, whose pages are outside /usr/share/man. dpkg doesn't create
@@ -107,6 +116,24 @@ bootstrap_mounts() {
   mount -t tmpfs tmpfs "$MNT/var/lib/apt/lists"
 }
 
+# install_stand_in <package> <provides> <description>: an empty package that satisfies a dependency on something the
+# image leaves out, now and in later upgrades. apt doesn't pull in the real one while this is installed.
+install_stand_in() {
+  local pkg="$MNT/tmp/$1"
+  mkdir -p "$pkg/DEBIAN"
+  cat > "$pkg/DEBIAN/control" <<EOC
+Package: $1
+Version: 1
+Architecture: all
+Maintainer: sal-ami
+Provides: $2
+Description: $3
+EOC
+  dpkg-deb --root-owner-group -b "$pkg" "$pkg.deb" >/dev/null
+  chroot "$MNT" dpkg -i "/tmp/$1.deb"
+  rm -rf "$pkg" "$pkg.deb"
+}
+
 # Run the optional distro_pre_install hook, install PACKAGES, enable SERVICES, apply locale and SSH defaults.
 bootstrap_packages() {
   export DEBIAN_FRONTEND=noninteractive LC_ALL=C
@@ -133,6 +160,7 @@ EOT
   # private subnets without internet access (the distros' default servers need outbound UDP 123).
   # FallbackNTP, not NTP: any server configured elsewhere (an NTP= drop-in such as cloud-init's ntp
   # module writes, or DHCP via networkd) replaces it instead of being listed after it.
+  # EC2 serves this address in IPv6-only subnets too (measured, doc/ipv6-only.md).
   mkdir -p "$MNT/etc/systemd/timesyncd.conf.d"
   cat > "$MNT/etc/systemd/timesyncd.conf.d/60-sal-ami.conf" <<EOT
 [Time]
@@ -253,7 +281,7 @@ EOT
 
   # journald may grow to 10% of the volume, 97 MiB of a 1 GiB one: more than an upgrade there has to spare. It
   # rotates at its minimum of 16 MiB while less than this is free, which is always so on 1 GiB: the smallest image
-  # (nano) has 751 free when built. Measured with 146 MiB written: 17 or 25 MiB on disk (files are 8 each, and the
+  # (debian-nano) has 787 free when built. Measured with 146 MiB written: 17 or 25 MiB on disk (files are 8 each, and the
   # newest comes on top), against 94 without this. The cost is a shorter history there. On larger volumes the 10% is
   # the limit that counts, as by default, as long as 800 MiB is free. (The default is 15% of the volume: less than
   # 800 MiB up to 5.2 GiB, more above.)
