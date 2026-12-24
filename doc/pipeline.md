@@ -11,7 +11,8 @@ these stages. Each one needs only its own privileges (principle 4 in [project_pr
 | [EC2 smoke test](#ec2-smoke-test-ci) | wherever an image was published | `SMOKE_TEST_ROLE_ARN` | AMI tagged `passed`, or deleted |
 | [IPv6-only smoke test](#ipv6-only-smoke-test) | after the smoke test, if a subnet for it is set | `SMOKE_TEST_ROLE_ARN` | a report only |
 | [Promotion](#promotion-ci) | `main` only | `PROMOTE_ROLE_ARN` | `/sal-ami/<distro>/<release>/<arch>/latest` |
-| [Metrics](metrics.md) | `main` only, after the smoke tests | none | a line per image on the `gh-pages` branch |
+| [Metrics](metrics.md) | `main` only, after the smoke tests | none | a line per image on the `gh-pages` branch, and [what changed](releases.md) |
+| [Release](releases.md#a-release) | weekly and manual runs on `main`, after promotion | none | a GitHub Release with the images to download |
 | [Retention](#scheduled-rebuilds-and-retention-ci) | weekly and manual runs on `main` | `RETENTION_ROLE_ARN`, `RETIRE_ROLE_ARN` | old AMIs and snapshots removed |
 
 Each image goes through build → publish → smoke test → promote on its own: a failure of one image doesn't stop
@@ -269,7 +270,8 @@ On pushes, manual runs and the weekly scheduled run on `main`, the `promote` job
 Note the role's SSM permission is not tied to a particular AMI: "latest" is only as trustworthy as
 `promote.sh` and the workflow on `main`, which is why only `main` can assume the role.
 
-The parameter lives in the publishing region (regional copies come later). `promote.json` is in the job summary.
+The parameter lives in the publishing region (regional copies come later). `promote.json` is in the job summary. The
+image's sha256, from the AMI's tags, is in an annotation of the job, for the [release job](releases.md#what-is-checked).
 
 Setup: a third role, with [publish/iam/promote-policy.json](../publish/iam/promote-policy.json) and the trust
 policy [publish/iam/promote-trust-policy.json](../publish/iam/promote-trust-policy.json) (same placeholders as
@@ -290,12 +292,19 @@ and so one you published locally without `GITHUB_REF=refs/heads/main`:
 
     AWS_REGION=eu-north-1 publish/promote.sh ubuntu noble amd64   # -> out/ubuntu-noble-amd64/promote.json
 
+## Release (CI)
+
+After a weekly or manual run on `main`, the `release` job puts the images that were promoted in that run on a GitHub Release,
+compressed, with their manifests, checksums and notes on what changed since the last one. It needs no setup and has no AWS
+credentials. Every run makes a release of its own. What it checks, and what happens in a re-run: [releases.md](releases.md#a-release).
+
 ## Scheduled rebuilds and retention (CI)
 
 `build.yml` has two crons, which jobs tell apart by `github.event.schedule`:
 - hourly (`23 * * * *`): only the smoke-test instance sweep (see above);
 - weekly (`17 5 * * 1`, Monday 05:17 UTC): a full build of `main` (build → publish → smoke test → promote),
-  so promoted AMIs and "latest" pick up security updates without a push (principle 9), plus
+  so promoted AMIs and "latest" pick up security updates without a push (principle 9), then the
+  [release](#release-ci), plus
   `retire old promoted AMIs` and then `prune old main candidates`. A manual run
   (`gh workflow run build.yml --ref main`) does the same.
 

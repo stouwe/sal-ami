@@ -139,6 +139,80 @@ GITHUB_SHA=$old update "$TMP/c"
 check "update: an older run adds its record but not its page" "ami-0ccccccccccccccc3 $page" \
   "$(data | xargs -n1 | tail -1) $(git -C "$TMP/remote.git" rev-parse gh-pages:index.html)"
 
+# What changed since the image's last build (metrics/changes.py has its own test, tests/changes-test.sh).
+GITHUB_SHA=$(git -C "$TMP/repo" rev-parse HEAD)
+changes() { git -C "$TMP/remote.git" show gh-pages:data/changes.jsonl | jq -c '[.image_id, .previous, .upgraded[0].cves]' | xargs; }
+check "update: no change records for builds without source packages" 0 \
+  "$(git -C "$TMP/remote.git" ls-tree -r gh-pages | grep -c 'data/changes.jsonl\|data/packages/' || true)"
+# with_sources <dir> <AMI id> <day of January 2026> <version>
+with_sources() {
+  artifacts "$1" amd64 "$2"
+  jq --arg t "2026-01-$3T00:00:00Z" --arg v "$4" '.built_at = $t | .sources = [{source: "foo", version: $v, packages: ["foo"],
+    changelog: (["2 CVE-2026-0002", "1"] | map(select(.[:1] <= $v)))}]' "$1/$M" >"$TMP/m"; mv "$TMP/m" "$1/$M"
+}
+with_sources "$TMP/d1" ami-0d000001 03 1; with_sources "$TMP/d2" ami-0d000002 04 2; with_sources "$TMP/d3" ami-0d000003 02 3
+update "$TMP/d1"; update "$TMP/d2"
+want="[ami-0d000001,null,null] [ami-0d000002,ami-0d000001,[CVE-2026-0002]]"
+check "update: changes recorded" "$want" "$(changes)"
+n=$(commits); update "$TMP/d2"
+check "update: once" "$n $want" "$(commits) $(changes)"
+update "$TMP/d3"
+check "update: an older build adds its measurements, but no changes" "ami-0d000003 $want" "$(data | xargs -n1 | tail -1) $(changes)"
+check "update: the newest build's packages stay" ami-0d000002 "$(git -C "$TMP/remote.git" show gh-pages:data/packages/d-r-amd64.json | jq -r .image_id)"
+
+with_sources "$TMP/d4" ami-0d000004 05 2
+cat >"$TMP/bin/timeout" <<'FAKE'
+#!/bin/bash
+# Killed after changes.jsonl and the file of another, new image, and halfway that of this image.
+cp data/packages/d-r-amd64.json "$0.old"; "${@:2}" || exit 1
+cp data/packages/d-r-amd64.json data/packages/d-new-amd64.json
+head -c 20 data/packages/d-r-amd64.json >data/packages/d-r-amd64.json.tmp
+mv "$0.old" data/packages/d-r-amd64.json; echo '{"half' >data/changes.jsonl.tmp
+[[ $(wc -l <data/changes.jsonl) == 3 ]] && echo "killed in between"
+exit 124
+FAKE
+chmod +x "$TMP/bin/timeout"
+stored() { git -C "$TMP/remote.git" ls-tree -r gh-pages | grep 'data/changes\|data/packages'; }
+before=$(stored)
+PATH="$TMP/bin:$PATH" update "$TMP/d4"
+check "update: changes.py is killed while it writes: the measurements are pushed, nothing of the changes is" "ami-0d000004 1 1 $before" \
+  "$(data | xargs -n1 | tail -1) $(grep -c 'killed in between' "$TMP/log") $(grep -c 'Changes not recorded' "$TMP/log") $(stored)"
+n=$(data | wc -w); update "$TMP/d4"
+check "update: a re-run records those changes, and no measurements twice" "$n $want [ami-0d000004,ami-0d000002,null] ami-0d000004" \
+  "$(data | wc -w) $(changes) $(git -C "$TMP/remote.git" show gh-pages:data/packages/d-r-amd64.json | jq -r .image_id)"
+
+# --- download.py, with a fake gh that has the artifacts as $TMP/zip/<name>.zip ---
+
+cat >"$TMP/bin/gh" <<'FAKE'
+#!/bin/bash
+echo "$2" >>"$ZIPS/calls"
+case "$2" in
+  *"/artifacts?per_page=100&name="*) f=$ZIPS/${2##*=}.zip; [[ ! -e "$f" ]] ||
+    jq -nc --arg n "${2##*=}" --argjson s "$(stat -c %s "$f")" '{artifacts: [{id: 1, name: $n, size_in_bytes: 9, expired: false}, {id: $n, name: $n, size_in_bytes: $s, expired: false}]
+      | map(.id |= if type == "string" then {"ami-d-r-amd64": 2, "smoke-test-d-r-amd64": 3, "ami-d-r-arm64": 4, "smoke-test-d-r-arm64": 5}[.] else . end)}' | jq -c "$4" ;;
+  */zip) names=(- - ami-d-r-amd64 smoke-test-d-r-amd64 ami-d-r-arm64 smoke-test-d-r-arm64); id=${2%/zip}; cat "$ZIPS/${names[${id##*/}]}.zip" ;;
+esac
+FAKE
+chmod +x "$TMP/bin/gh"
+export ZIPS=$TMP/zip
+# download: its exit status, and what it leaves of the artifacts in $TMP/e
+download() {
+  local rc=0
+  rm -rf "$ZIPS" "$TMP/out"; mkdir "$ZIPS"
+  for d in "$TMP/e"/*; do (cd "$d" && python3 -m zipfile -c "$ZIPS/${d##*/}.zip" ./*); done
+  GITHUB_REPOSITORY=o/r RETRY_DELAY=0 PATH="$TMP/bin:$PATH" python3 -I "$ROOT/metrics/download.py" "$TMP/out" 2>"$TMP/log" || rc=$?
+  echo "$rc $(cd "$TMP/out" && find . -type f | sort | sed 's/^..//; s/-d-r//' | xargs)"
+}
+artifacts "$TMP/e" amd64 ami-0e000001; artifacts "$TMP/e" arm64 ami-0e000002; touch "$TMP/e/smoke-test-d-r-amd64/console.log"
+REST="ami-arm64/ami.json ami-arm64/manifest.json smoke-test-amd64/smoke-test.json smoke-test-arm64/smoke-test.json"
+check "download: the files that are measured" "0 ami-amd64/ami.json ami-amd64/manifest.json $REST" "$(download)"
+head -c 3000000 /dev/urandom >"$TMP/e/ami-d-r-amd64/other"
+check "download: an artifact that is too large is not downloaded, the others are" "0 $REST 0 1" \
+  "$(download) $(grep -c 'artifacts/2/zip' "$ZIPS/calls" || true) $(grep -c '::warning.*too large' "$TMP/log")"
+head -c 3000000 /dev/zero >"$TMP/e/ami-d-r-amd64/manifest.json"; rm "$TMP/e/ami-d-r-amd64/other"
+check "download: nor is a file unpacked that is too large, the others are" "0 ami-amd64/ami.json $REST 1" \
+  "$(download) $(grep -c '::warning.*manifest.json is too large' "$TMP/log")"
+
 # --- ec2-smoke.sh's boot times ---
 
 eval "$(sed -n '/^add_boot() {/,/^}/p' "$ROOT/tests/ec2-smoke.sh")"

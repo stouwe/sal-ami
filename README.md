@@ -47,12 +47,28 @@ of an AMI](doc/benchmarks.md#first-launches-of-an-ami), which are usually slower
 
 ## Get an AMI
 
-The AMIs are **not public yet**: these commands work in the AWS account and region that publish them. To have them in
-yours, fork this repository and [set up the pipeline](doc/pipeline.md#set-it-up-in-your-own-account), or build an image
-locally (below) and register it with [publish/publish.sh](publish/publish.sh), which needs AWS credentials and `coldsnap`
-([how](doc/pipeline.md#publish-ci)). It prints the AMI id to launch.
+The AMIs are **not public yet**. To have one in your own AWS account, do one of these:
 
-The pipeline puts the newest tested image in the SSM parameter `/sal-ami/<distro>/<release>/<arch>/latest`, with
+- **Download an image** from the [weekly releases](https://github.com/stouwe/sal-ami/releases), which also say what changed
+  and which CVEs that fixes, and register it as below.
+- Build an image locally ([below](#build-and-test-locally)) and register it.
+- Fork this repository and [set up the pipeline](doc/pipeline.md#set-it-up-in-your-own-account).
+
+To register a downloaded image, with AWS credentials and [`coldsnap`](doc/pipeline.md#publish-ci), in a checkout of this repository:
+
+    image=ubuntu-noble-arm64
+    gh release download --repo stouwe/sal-ami --pattern "sal-ami-$image-*" --pattern SHA256SUMS    # the latest release
+    sha256sum --check --ignore-missing SHA256SUMS
+    mkdir -p out/$image
+    zstd -d sal-ami-$image-*.raw.zst -o out/$image/image.raw
+    cp sal-ami-$image-*.manifest.json out/$image/manifest.json
+    AWS_REGION=<region> publish/publish.sh ubuntu noble arm64    # prints the AMI id to launch
+
+If that downloads only `SHA256SUMS`, the latest release doesn't have this image, because it failed in that run. Look up the newest one that has it on the
+[releases page](https://github.com/stouwe/sal-ami/releases) and use `gh release download <its tag> --clobber` with the same options.
+
+The commands below work in the account and region of the pipeline. It puts the newest tested image in the SSM parameter
+`/sal-ami/<distro>/<release>/<arch>/latest`, with
 `amd64` or `arm64` as the arch and one of these:
 
 | `<distro>/<release>` | Image | Supported until |
@@ -101,7 +117,8 @@ arm64 hosts, reproducible builds and what is tested: [doc/building.md](doc/build
 - [Benchmarks](doc/benchmarks.md): all measurements, the method and its limits ([raw data](bench/README.md))
 - [Boot time](doc/boot-time.md): what the images change to boot faster, and what those settings cost
 - [ubuntu-nano and debian-nano](doc/nano.md): how they differ from the standard images
-- [Metrics](doc/metrics.md): size and boot time of every image built from `main`, [charted over time](https://stouwe.github.io/sal-ami/)
+- [Metrics](doc/metrics.md): size, boot time and package changes of every image built from `main`, [charted over time](https://stouwe.github.io/sal-ami/)
+- [Release notes and downloads](doc/releases.md): what changed in each build, where the CVEs come from, and what is in a release
 - [Image size](doc/size.md): what the Ubuntu images leave out, what that affects, and how to get it back
 - [Debian](doc/debian.md): how the Debian images differ from the Ubuntu ones and from Debian's own
 - [Upgrade test](doc/upgrade-test.md): kernel upgrades on 1 GiB, the settings that make them fit, and what those cost
