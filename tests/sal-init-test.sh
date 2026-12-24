@@ -523,7 +523,7 @@ neither() {  # neither <IPv4> <IPv6>
 }
 # shellcheck disable=SC2329  # invoked by run
 case_refused() {
-  # AWS doesn't document what an IPv6 endpoint that is off answers, if anything.
+  # EC2 doesn't answer at all if the IPv6 endpoint is off, but that isn't documented.
   pair refused closed imds; echo '{"/api/token": {"status": 403}}' > "$WORK/refused/faults6"; BUDGET=6 agent boot
   check "IPv6 refuses (403): not final" "$NOTHING" "$RC $(todo)"; logged "says so" "[::1]: 403."
 }

@@ -113,7 +113,9 @@ try_http() {
 # pace: IPv6 is only tried in the pauses between the IPv4 tries. Its turn comes when IPv4 has failed for 1.5 s (before
 # that the network is normally still coming up), or when an IPv4 try timed out.
 # The first address that answers is the only one from then on: IPv4 with any status, IPv6 only with a token.
-# Another IPv6 answer, such as 403, may just mean that the IPv6 endpoint is off, which is EC2's default.
+# Another IPv6 answer, such as 403, is not final: IPv4 may still come up. (An IPv6 endpoint that is off, EC2's default,
+# doesn't answer at all.) EC2 has a link-local IPv4 address also for instances in IPv6-only subnets, so there too IPv4
+# normally answers: doc/ipv6-only.md.
 request() {
   local delays=(0.1 0.2 0.4 0.8 1.6) try=0 left status status6='not tried' pause window tried
   while left=$((DEADLINE - $(now))); (( left > 0 )); do
