@@ -82,7 +82,8 @@ flood)
   conf=/run/systemd/journald.conf.d/sal-upgrade-test.conf
   mkdir -p "${conf%/*}"; printf '[Journal]\nRateLimitIntervalSec=0\n' > "$conf"
   systemctl restart systemd-journald
-  seqnum() { journalctl --sync; journalctl -q -n 1 -o export --no-pager | sed -n 's/^__SEQNUM=//p'; }
+  # From the cursor, in hex: systemd before 254 (bookworm) has no __SEQNUM field.
+  seqnum() { journalctl --sync; echo $((16#$(journalctl -q -n 1 -o export --no-pager | sed -n 's/^__CURSOR=.*;i=\([0-9a-f]*\);.*/\1/p'))); }
   from=$(seqnum)
   # 76897 lines of 2000 bytes
   systemd-run -q --wait bash -c 'head -c 110M /dev/urandom | base64 -w 2000'

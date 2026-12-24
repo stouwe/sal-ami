@@ -31,7 +31,7 @@ sal-ami builds minimal-size AMIs for popular OS images: Ubuntu and Debian so far
 
 8. **No AMI is promoted until it has booted.** Every candidate AMI is launched on a real instance and must pass smoke tests: SSH access, the first-boot system finished without errors (`cloud-init status`, or `sal-init.service` on nano), DNS, time sync, size report. A failed AMI is deregistered. A test that couldn't run (no capacity, unreachable, interrupted) is not a failure: it deletes nothing and leaves the AMI untested. The test instance has no public IPv4 address and must always be terminated. QEMU/OVMF boots are a fast local pre-check and never replace the EC2 test.
 
-9. **Builds are reproducible and traceable.** Package sources can be pinned to a dated snapshot mirror. The manifest records the snapshot timestamp, package versions, source commit and image sha256. A weekly scheduled rebuild of `main` (build, test, promote) picks up security updates. Each image goes through the pipeline on its own: one image's failure never holds back another image's update.
+9. **Builds are reproducible and traceable.** Package sources can be pinned to a dated snapshot mirror. The manifest records the snapshot timestamp, package versions, source commit and image sha256. A weekly scheduled rebuild of `main` (build, test, promote) picks up security updates. Each image goes through the pipeline on its own: one image's failure never holds back another image's update. An image is no longer built once upstream stops supporting its release for free: a rebuild without fixes would only look fresh ([pipeline.md](pipeline.md#when-an-image-reaches-its-end-of-life)).
 
 10. **Security defaults are part of the image.** No SSH host keys in the image (generated on first boot). IMDSv2 expected. No baked-in credentials or default passwords. No leftover build logs or caches.
 
@@ -44,7 +44,7 @@ sal-ami builds minimal-size AMIs for popular OS images: Ubuntu and Debian so far
 ## Layout
 
 ```
-images.json                 the images CI builds
+images.json                 the images CI builds, and until when
 build.sh                    <distro> <release> <arch> -> out/<image>/{image.raw,manifest.json,packages.tsv}
 lib/                        shared build steps (disk, bootstrap, bootloader, finalize)
 distros/<distro>/           config.sh (packages, mirrors, what tests expect), excluded files, size budgets
