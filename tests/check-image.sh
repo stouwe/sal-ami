@@ -93,10 +93,14 @@ if [[ ${STATIC_BOOT:-0} == 1 ]]; then
     f=$MNT/etc/kernel/$d/00-sal-ami-boot-links; [[ -x $f ]] && cmp -s "$ROOT_DIR/lib/static-boot-links.sh" "$f" && echo ok; done | xargs)"
   # What the kernel needs to reach the root filesystem before it can load a module from it. If a new
   # kernel turns one of these into a module, the image doesn't boot: fail here, not on EC2. The list is the hook's.
+  # So is what this image does without, if anything: the hook must have the same settings as this repository.
+  check boot-links-conf "${STATIC_BOOT_CONF:-none}" "$(cat "$MNT/etc/kernel/sal-ami-boot-links.conf" 2>/dev/null || echo none)"
   needed=$(sed -n 's/^NEEDED="\(.*\)"$/\1/p' "$ROOT_DIR/lib/static-boot-links.sh"); [[ -n $needed ]] || exit 1
+  without=$(sed -n 's/^WITHOUT=//p' <<<"${STATIC_BOOT_CONF:-}")
   for config in "$MNT"/boot/config-*; do
     missing=
     for o in $needed; do
+      [[ " $without " != *" $o "* ]] || continue
       grep -qx "CONFIG_$o=y" "$config" 2>/dev/null || missing+=" $o"
     done
     [[ -z "$missing" ]] && ok kernel-builtin "${config##*/} has the root disk and filesystem drivers" \
