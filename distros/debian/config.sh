@@ -94,7 +94,8 @@ distro_pre_install() {
   install -D -m 644 "$DISTRO_DIR/cloud-init.cfg" "$MNT/etc/cloud/cloud.cfg.d/10_sal-ami.cfg"
   # LLMNR looks up names without a dot by asking the local network. Debian's systemd-resolved has it on, Ubuntu's
   # doesn't. In a VPC nobody answers, so each such name costs seconds. cloud-init looks up two before the network
-  # is configured (in case the metadata service has another name), which held up SSH by 5 s on every boot.
+  # is configured (in case the metadata service has another name), which held up SSH by 5 s on every boot of trixie.
+  # On bookworm it only just misses that: there it asks some 0.3 s before systemd-resolved is up (doc/boot-time.md).
   mkdir -p "$MNT/etc/systemd/resolved.conf.d"
   cat > "$MNT/etc/systemd/resolved.conf.d/60-sal-ami.conf" <<'EOT'
 # sal-ami: no name lookups by multicast (LLMNR), which a VPC doesn't carry.

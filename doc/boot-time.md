@@ -24,6 +24,7 @@ Medians of 6 runs of `tests/ec2-bench.sh`, old and new images interleaved, amd64
 ([raw data](../bench/results/boot-time)). Of a first boot, the first 5 to 6 s are EC2's: the time until the kernel starts. The SSH column
 includes about 1 s of the measurement itself (the tunnel, and one login attempt after the other), so it can be later than
 "finished". The first launches of any new AMI are slower, because its snapshot is; four of each came before this. arm64 was not measured.
+Nor was Debian 12 on EC2: see [below](#debian-12).
 
 ## What was waiting for what
 
@@ -32,9 +33,9 @@ The settings are in `bootstrap_boot_time` in [lib/bootstrap.sh](../lib/bootstrap
 | Wait | Images | Time per boot | Now |
 |---|---|---|---|
 | EC2 Instance Connect sends the SSH host keys to an address that is IPv4 only. Without IPv4 access to the internet it gives up after 5 s. cloud-init's last stage, with the user-data scripts, came after that | Ubuntu | 5.4 s, not before SSH; only without IPv4 internet access | it still sends them, in the background |
-| LLMNR: `systemd-resolved` asks the local network for names without a dot. cloud-init looks up two of those while it searches for the metadata service | Debian | about 5 s | off, as on Ubuntu ([config.sh](../distros/debian/config.sh)) |
+| LLMNR: `systemd-resolved` asks the local network for names without a dot. cloud-init looks up two of those while it searches for the metadata service | Debian 13 | about 5 s | off, as on Ubuntu, and on Debian 12 too ([config.sh](../distros/debian/config.sh)) |
 | IPv6 duplicate address detection, before `systemd-networkd` calls the network up | all, also `ubuntu-nano` | see below | off for EC2's network interfaces |
-| `ldconfig` and the journal's message catalog, which the build had already done | all, also `ubuntu-nano` | 0.2 s, first boot only | done at build time (`finalize_cleanup` in [lib/finalize.sh](../lib/finalize.sh)) |
+| `ldconfig` and the journal's message catalog, which the build had already done | all but Debian 12, also `ubuntu-nano` | 0.2 s, first boot only | done at build time (`finalize_cleanup` in [lib/finalize.sh](../lib/finalize.sh)) |
 
 ### Duplicate address detection
 
@@ -51,6 +52,21 @@ it and 12 without, alternating. Seconds of userspace, median (min-max):
 The spread is mostly `dhcpcd`, which waits a random time of up to 2 s before its first request.
 `ubuntu-nano` 26.04 was not measured. Raw numbers: [bench/results/boot-time](../bench/results/boot-time).
 
+### Debian 12
+
+It has the same settings, but **no gain was measured on EC2**. In QEMU (amd64, 2 vCPUs, one instance, 8 reboots with and 8 without each
+setting, alternating; medians of userspace):
+
+- **LLMNR: no gain found.** SSH after 5.1 s with it on and 4.8 s with it off, which is within the noise. cloud-init does the same two lookups,
+  but about 0.3 s before `systemd-resolved` is up, so they fail at once: in all of 24 boots. That is a matter of timing, and may
+  differ on EC2. The same test on Debian 13 showed the wait clearly (15.2 → 7.3 s). After the boot the setting does help: looking up a short
+  name that doesn't exist takes 3 ms instead of 4 s.
+- **Duplicate address detection: 1.3 s sooner in QEMU**, for SSH (6.2 → 4.8 s) and for finished. Don't expect the same on EC2: on Debian 13, QEMU
+  showed none and EC2 1.8 s.
+- **The interface that is not new** (below): can't happen as the image is, because cloud-init 22.4 only looks for new
+  interfaces if user-data turns that on. With it on, it didn't happen in 12 reboots with the setting, nor in 12 without.
+- **`ldconfig` and the message catalog**: nothing to save. Debian 12's systemd doesn't have the units that redo them.
+
 ## What this changes for you
 
 - **The host keys may reach EC2 Instance Connect a moment after the boot has finished.** Nothing in the image waits for them.
@@ -63,7 +79,8 @@ The spread is mostly `dhcpcd`, which waits a random time of up to 2 s before its
 
 ## Network interfaces attached while the instance runs
 
-cloud-init configures those through a udev rule and a socket. At boot, udev also announces the interfaces that were there
+cloud-init configures those through a udev rule and a socket. (On Debian 12 only if user-data turns it on, with
+`updates: {network: {when: [boot-new-instance, hotplug]}}`.) At boot, udev also announces the interfaces that were there
 already. If the socket is open by then, cloud-init takes the primary interface for a new one and applies the network
 configuration again and again for half a minute. On 26.04 that happened in 8 of 24 reboots, and 7 of those took over 30 s longer
 to finish. So the socket now opens when udev has handled those events. With that it happened in 0 of 24. (24.04: 0 of 24 with
@@ -72,13 +89,13 @@ and without.)
 `tests/guest-checks.sh` fails when it happens on a reboot, in QEMU and on EC2. It only happens in some boots, so a test that
 passes doesn't prove that the setting still works; `tests/check-image.sh` checks that it is there.
 
-Tried by hand on 2026-12-24, on c7a.medium, with the images of all three releases from before and after this change: after a
+Tried by hand on 2026-12-24, on c7a.medium, with the images of Ubuntu 24.04, 26.04 and Debian 13 from before and after this change: after a
 reboot, attach a second interface, then detach it. With it attached, addresses, routes, routing rules and netplan's file came out
 the same on both, with IPv4 and IPv6. So they did after detaching it, compared on 24.04 and Debian only. No test repeats this.
 
 ## What is left
 
-- **DHCP: up to 2 s.** cloud-init gets an address with `dhcpcd` on every boot, which first waits a random time. The only switch
+- **DHCP: up to 2 s**, not on Debian 12, which has another DHCP client. cloud-init gets an address with `dhcpcd` on every boot, which first waits a random time. The only switch
   is a line in `/etc/dhcpcd.conf`. That file belongs to a package, so after a change `apt-get dist-upgrade` without a terminal fails
   as soon as an update changes it too.
 - About 1 s before cloud-init starts, for udev and for Python to start next to it on one vCPU, and then cloud-init itself.

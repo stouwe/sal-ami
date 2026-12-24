@@ -174,7 +174,7 @@ EOT
   # through this socket. At boot udev also announces the interfaces that are already there, and cloud-init means to miss
   # those, because the socket isn't open yet. In a fast boot it is: then cloud-init "adds" the primary interface again,
   # and runs "netplan apply" every 5 s for half a minute. So open it only when udev has handled those events. (-: a
-  # timeout is no reason to do without the socket.)
+  # timeout is no reason to do without the socket.) Debian 12's cloud-init only has the rule if user-data asks for it.
   if [[ -f "$MNT/usr/lib/systemd/system/cloud-init-hotplugd.socket" ]]; then
     mkdir -p "$MNT/etc/systemd/system/cloud-init-hotplugd.socket.d"
     cat > "$MNT/etc/systemd/system/cloud-init-hotplugd.socket.d/60-sal-ami.conf" <<'EOT'
