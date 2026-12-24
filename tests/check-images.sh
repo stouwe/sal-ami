@@ -11,7 +11,8 @@ set -euo pipefail
 FILE=${1:-$(dirname "${BASH_SOURCE[0]}")/../images.json}
 TODAY=${TODAY:-$(date -u +%F)}
 
-out=$(jq -rs --arg today "$TODAY" '
+# TZ: mktime is meant to take UTC, but don't depend on every jq version agreeing.
+out=$(TZ=UTC jq -rs --arg today "$TODAY" '
   def fail(msg): "images.json: \(msg)\n" | halt_error(1);
   # \A and \z, not ^ and $: $ also matches before a trailing newline.
   def name: type == "string" and test("\\A[a-z0-9][a-z0-9.-]*\\z");
