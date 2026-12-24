@@ -87,17 +87,18 @@ On bare metal the instance sees the whole host, so more hardware counts there. W
 | Type | Devices without a driver in ours that have one in Canonical's |
 |---|---|
 | c5n.metal, m8a.metal-24xl | none |
-| c7i.metal-24xl | Speed select (Intel SST: PCI 8086:3251, 8086:3259), Intel's vendor-specific functions (8086:09a7: telemetry, On Demand), the chipset's GPIO pins (ACPI INTC1071) |
+| c7i.metal-24xl | Speed select (Intel SST: PCI 8086:3251, 8086:3259), Intel's vendor-specific functions (8086:09a7: telemetry, On Demand), the chipset's GPIO pins (ACPI INTC1071). No device, but also missing: in-field scan (`intel_ifs`) |
 
 - The same on both images, on all three: the EDAC controllers (memory errors), RAPL (power limits), temperature sensors, CPU
   frequency drivers, thermal zones. No unit failed.
-- Without a device, but missing too: the driver that sets the uncore frequency of Intel CPUs, and AMD's HSMP drivers (Canonical's
-  image didn't load those on m8a.metal-24xl either).
-- `intel_rapl_tpmi` is installed but can't load, because `intel_vsec` is excluded. It does the power limits of Xeons that have the TPMI
-  interface. No such type was tested.
+- Not tied to a device in that table, but Canonical's image loads them and ours doesn't: `intel_ifs` (in-field scan, a self-test of the CPU) on c7i.metal-24xl, and
+  the driver that sets the uncore frequency on c5n.metal and c7i.metal-24xl.
+- Missing without effect there: AMD's HSMP drivers. Canonical's image didn't load them on m8a.metal-24xl either.
+- `intel_rapl_tpmi` is installed but can't load, because `intel_vsec` and its TPMI module are excluded. It does the power limits of Xeons that have the TPMI
+  interface. No such type was tested ([more](known-gaps.md#intel-bare-metal)).
 - m6g.metal (Graviton) has no device that lacks its driver. Other Graviton `.metal` types were not compared.
-- Every Nitro type has ENA and NVMe disks, bare metal included, and those with a GPU have an NVIDIA one
-  (`describe-instance-types` in 17 regions, 2026-12-24).
+- Every Nitro type has ENA and NVMe disks, bare metal included. The GPUs are NVIDIA's. The one other entry is `trn3.48xlarge`, where the "GPU" is
+  AWS's own accelerator (Annapurna, Trainium3), for which none of the excluded drivers is (`describe-instance-types` in 17 regions, 2026-12-24).
 
 `tests/check-image.sh` fails if an installed module needs an excluded one. The exceptions are in `distros/ubuntu/kernel-modules-dangling`. The header of the exclusion list names
 the kernels it was validated against, which are all aws kernel series noble and resolute offer.

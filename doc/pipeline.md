@@ -297,10 +297,21 @@ to test from `ami.json`; for one that `main` published, promoted or not, write t
   credentials. An account whose policies limit instance types has to allow the type for the test, and the vCPU quotas have
   to be large enough.
 - On a type with instance store the root disk may not be `nvme0n1`, and that check then fails.
-- Tested so far (2026-12-24, by hand, images from before this was merged): c5n.metal (Ubuntu 24.04, Debian 13, ubuntu-nano 24.04), c7i.metal-24xl and
-  m8a.metal-24xl (Ubuntu 24.04), and m6g.metal (Graviton, Ubuntu 24.04).
 
-The other types that boot only by BIOS, such as p4d and trn1, take the same path. None was tested.
+#### Tested by legacy BIOS and on bare metal
+
+By legacy BIOS on EC2 only trial images ran, built before the BIOS boot was merged. No image that `main` published has. In QEMU, by legacy BIOS, all
+seven amd64 images booted (2026-12-24), and CI repeats that.
+
+| Image | Bare metal it booted on | Date | Image from |
+|---|---|---|---|
+| Ubuntu 24.04 amd64 | c5n.metal, c7i.metal-24xl, m8a.metal-24xl | 2026-12-24 | trial build |
+| Debian 13 amd64 | c5n.metal | 2026-12-24 | trial build |
+| `ubuntu-nano` 24.04 amd64 | c5n.metal | 2026-12-24 | trial build |
+| Ubuntu 26.04, Debian 12, `ubuntu-nano` 26.04, `debian-nano`, amd64 | none: by BIOS in QEMU only | | |
+| Ubuntu 24.04 arm64 (Graviton, by UEFI) | m6g.metal | 2026-12-24 | `main` |
+
+Virtualized types that boot only by BIOS (p4d, p4de, trn1, trn1n, some u-*): none was tried, with any image.
 
 ## Promotion (CI)
 

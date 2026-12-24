@@ -9,11 +9,19 @@
   ([more](debian.md#debian-12-and-13-compared)).
 - **Never launched on an encrypted volume.** That the images work there is proven only by static checks and in QEMU
   ([more](pipeline.md#publish-ci)).
-- **Bare metal is tested by hand, not in CI** ([how, and on which types](pipeline.md#bare-metal)). The boot by legacy BIOS, which all x86 bare metal
+- **Bare metal is tested by hand, not in CI** ([how](pipeline.md#bare-metal), and [which image on which type](pipeline.md#tested-by-legacy-bios-and-on-bare-metal)): on x86 so far
+  only with trial images, and not with every image. No virtualized type that boots only by BIOS (p4d, trn1, u-*) was tried. The boot by legacy BIOS, which all x86 bare metal
   uses, is tested in QEMU for every amd64 image, after upgrades too. On EC2 it is not repeated for new images, and there it was never tested
   after an upgrade.
-- **Changing an instance from a type with UEFI to one that boots only by BIOS, or back, was not tested on EC2.** In QEMU it works: CI
-  boots every upgraded amd64 image by UEFI first and then by BIOS.
+- **Changing an instance from a type with UEFI to one that boots only by BIOS, or back, was not tested on EC2.** In QEMU, CI
+  boots every upgraded amd64 image by UEFI first and then by BIOS. BIOS first and UEFI after was only done by hand, on Ubuntu 24.04, Debian 12 and 13 and
+  `debian-nano`, after GRUB had been replaced or its packages reinstalled (2026-12-24 and 25).
+- **Upgrades on a system that booted by BIOS are not in CI**: the upgrade test boots by UEFI until its last boot.
+  By hand in QEMU, once each (2026-12-24 and 25):
+  - Ubuntu 24.04 and Debian 13, booted by BIOS: all GRUB packages reinstalled, and `update-grub`. No errors; GRUB for BIOS was unchanged, the UEFI binary
+    was rewritten, and the system then booted by BIOS and by UEFI.
+  - Trial images of Ubuntu 24.04, `ubuntu-nano` 24.04 and Debian 13, booted by BIOS: one upgrade of all packages with a new kernel, which then booted by BIOS.
+- **On Intel bare metal some of the host's functions have no driver** ([which](#intel-bare-metal)).
 - **No CPU microcode in the images.** That matters only on bare metal, and [there it can be installed](#cpu-microcode).
 - **No update reaches GRUB for legacy BIOS** on an existing instance ([what that means](#grub-for-legacy-bios)).
 - **Xen instance types are not supported**, although EC2 lets you launch the amd64 images on them ([what happens](#xen-instance-types)).
@@ -58,7 +66,25 @@ On Debian the packages are in `non-free-firmware`, so first:
   and reboot.
 - On Ubuntu the empty package `sal-ami-no-microcode`, which the kernel package needs in its place, can stay. It doesn't get in the way.
 - **Debian 12**: installing it has no effect, because its cloud kernel can't load microcode (`CONFIG_MICROCODE` is off).
-- **ubuntu-nano and debian-nano** have no initrd to carry it, and a running kernel no longer loads it. Use the standard image on such types.
+- **ubuntu-nano and debian-nano** have no initrd to carry it, and their kernels can't load it later: `CONFIG_MICROCODE_LATE_LOADING` is off in
+  7.0.0-1021-aws, both 24.04's and 26.04's, and in Debian 13's 6.12.122 cloud kernel. Use the standard image on such types.
+
+## Intel bare metal
+
+The Ubuntu images leave out some drivers that only bare metal can use. Compared on 2026-12-24, Ubuntu 24.04 with Canonical's image, which has all of them:
+
+| Type | Missing in ours |
+|---|---|
+| c7i.metal-24xl | A driver for three parts: speed select (Intel SST), telemetry and On Demand, the chipset's GPIO pins. Also in-field scan (`intel_ifs`, a self-test of the CPU) and control of the uncore frequency |
+| c5n.metal | Control of the uncore frequency |
+
+On both, memory error reporting, power limits (RAPL), CPU frequency scaling and temperatures work; `ubuntu-nano` has no temperature sensors at all.
+
+**Power limits on newer Xeons**: `intel_rapl_tpmi` is in the image but can't load, because `intel_vsec` and its TPMI module are left out. A Xeon whose power
+limits can only be reached that way has no driver for power limits or energy readings. No such type was measured; probably these are the c8i, m8i and
+r8i families and their variants.
+
+[size.md](size.md#kernel-modules) has the devices and how to get all modules back. Debian's cloud kernels lack more than this ([debian.md](debian.md)).
 
 ## GRUB for legacy BIOS
 

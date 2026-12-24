@@ -120,8 +120,9 @@ the same on both, with IPv4 and IPv6. So they did after detaching it, compared o
   as soon as an update changes it too.
 - **The screen console under legacy BIOS: about 2 s of kernel time.** The kernel also prints to the VGA console (`console=tty0`), and under BIOS that
   is slow. On c7a.medium, registered as `legacy-bios` (2026-12-24): 3.5 s in the kernel against 1.8 s without it on Ubuntu, 4.0 against
-  1.6 s on Debian. Under UEFI it costs nothing. It stays, because it is what EC2's instance screenshot shows, and the types that boot only by BIOS
-  take 30 to 50 s to boot anyway. In all, the same type took 3 to 4 s longer to boot by BIOS than by UEFI.
+  1.6 s on Debian. Under UEFI it costs nothing. It stays, because it is what EC2's instance screenshot shows, and bare metal is slow to start anyway:
+  28.2 to 49.6 s from launch to SSH on the three x86 types measured. No virtualized type that boots only by BIOS was
+  measured. In all, the same type took 3 to 4 s longer to boot by BIOS than by UEFI.
 - About 1 s before cloud-init starts, for udev and for Python to start next to it on one vCPU, and then cloud-init itself.
 
 Looked at and left alone:
