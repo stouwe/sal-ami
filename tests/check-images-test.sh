@@ -56,6 +56,9 @@ invalid "shell characters in a name" '.[0].release = "a;b"'
 invalid "unknown architecture" '.[0].arch = "riscv64"'
 invalid "duplicate image" '.[1] = .[0]'
 invalid "no images" '[]'
+invalid "two dates for one release" '. + [.[0] | .distro = "d-nano" | .eol = "2027-06-30"]'
+check "refused: two dates for one release, both named" \
+  "images.json: different eol dates for release old: d old amd64 2028-06-30, d-nano old amd64 2027-06-30" "$(cat "$TMP/err")"
 check "refused: TODAY that is no date" "rc=1 " "$(run tomorrow "$TMP/images.json")"
 
 [[ $FAILS == 0 ]] || { echo "$FAILS test(s) failed"; exit 1; }

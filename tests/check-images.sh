@@ -33,6 +33,10 @@ out=$(jq -rs --arg today "$TODAY" '
   # Compared as joined in artifact and directory names.
   | [group_by("\(.distro)-\(.release)-\(.arch)")[] | select(length > 1)] as $dup
   | if $dup != [] then fail("duplicate image \($dup[0][0] | tojson)") else . end
+  # Upstream ends a release as a whole. Another date for one flavour or arch is a typo, and would drop it early.
+  | [group_by(.release)[] | select(map(.eol) | unique | length > 1)] as $dates
+  | if $dates != [] then fail("different eol dates for release \($dates[0][0].release): "
+      + ($dates[0] | map("\(.distro) \(.release) \(.arch) \(.eol)") | join(", "))) else . end
   | map(. + {days: (((.eol | seconds) - ($today | seconds)) / 86400)}) as $all
   | [$all[] | select(.days >= 0) | del(.eol, .days)]
   # A matrix without images would fail the run with an unclear message.
