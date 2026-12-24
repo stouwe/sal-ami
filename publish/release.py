@@ -427,9 +427,12 @@ def release_images(work):
             entry = describe(image, manifest, files, repo, published, work)
             log(f"{changes.image_of(image)}: uploading {image['name']}, {mib(entry['download_bytes'])}")
             gh("release", "upload", draft, "--repo", repo, "--clobber", *map(str, files))
+            hashes = {}
             for f in files:
                 with open(f, "rb") as stream:
-                    sums[f.name] = sha256(stream)
+                    hashes[f.name] = sha256(stream)
+            signal.alarm(0)   # both of these or neither: publish() keeps the files that are in sums
+            sums.update(hashes)
             entries.append(entry)
         except Exception as e:   # whatever it is, the other images still go on
             log(f"::error title=Not released: {changes.image_of(image)}::{problem(e)}")

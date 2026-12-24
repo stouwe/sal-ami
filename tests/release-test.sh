@@ -113,7 +113,7 @@ image() {
 release() {
   local rc=0
   : >"$FAKE/writes"
-  PATH="$TMP/bin:$PATH" python3 -I "$ROOT/publish/release.py" >"$TMP/log" 2>&1 || rc=$?
+  PATH="$TMP/bin:$PATH" python3 -I "${SCRIPT:-$ROOT/publish/release.py}" >"$TMP/log" 2>&1 || rc=$?
   echo "$rc"
 }
 short() { sed -E 's/sal-ami-ubuntu-r-(a[a-z]*64)-202601([0-9]{2})-([0-9]{2})2000-[0-9a-f]{12}/\1-\2-\3/g'; }   # amd64-05-05: day, hour
@@ -283,6 +283,22 @@ reset; image amd64 05 1; image arm64 05 1; export SLOW=1
 check "refused: an image that takes too long, and the next one gets its own time" "1 $ARM 2" "$(IMAGE_TIME=8 release) $(assets 05) $(wc -l <"$FAKE/downloads")"
 
 export SLOW=""
+# The time is up between the checksums of an image's two files.
+cat >"$TMP/late.py" <<PY
+import signal, sys
+sys.path.insert(0, "$ROOT/publish")
+import release
+sha256 = release.sha256
+def late(stream):
+    if "amd64" in str(stream.name) and str(stream.name).endswith(".manifest.json"):
+        signal.raise_signal(signal.SIGALRM)
+    return sha256(stream)
+release.sha256 = late
+release.main()
+PY
+reset; both 05 1
+check "refused: an image whose time is up between its checksums, with all of its files" "1 $ARM right 1" \
+  "$(SCRIPT=$TMP/late.py release) $(assets 05) $(sums 05) $(file 05 changes.json | jq '.images | length')"
 
 # --- An odd manifest in the last releases ---
 
