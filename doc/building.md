@@ -99,6 +99,10 @@ The AMI names, the SSM parameter and the IAM policies need no change. Add the ne
 add its official counterpart to `OFFICIAL` in [bench/report.py](../bench/report.py), and both images to the list in
 [bench/README.md](../bench/README.md).
 
+`main`'s ruleset requires `lint` and the build job of every image (`<distro> <release> <arch>`). Add a new image's job to
+it once the image is on `main`. Take an image's job out before a pull request removes the image: that pull request
+would wait for a check that never runs.
+
 For a new distro, also write `distros/<distro>/config.sh`. [Debian's](../distros/debian/config.sh) is the example. It gets
 `RELEASE`, `ARCH` and `SNAPSHOT`, and sets:
 
