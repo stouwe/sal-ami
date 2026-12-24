@@ -115,6 +115,12 @@ fi
 unit=ec2-instance-connect-harvest-hostkeys.service
 [[ ! -f "$MNT/usr/lib/systemd/system/$unit" ]] ||
   check harvest-hostkeys Type=exec "$(grep -h '^Type=' "$MNT/usr/lib/systemd/system/$unit" "$MNT/etc/systemd/system/$unit.d/"*.conf 2>/dev/null | tail -n 1)"
+# systemd's ConditionNeedsUpdate: a stamp older than the directory /usr makes the first boot redo work of the build
+# (finalize_cleanup in lib/finalize.sh). A build step after it that adds something to /usr does that.
+for dir in etc var; do
+  check "$dir-up-to-date" ok "$(if [[ ! -f "$MNT/$dir/.updated" ]]; then echo "no /$dir/.updated"
+    elif [[ "$MNT/usr" -nt "$MNT/$dir/.updated" ]]; then echo "/usr is newer than /$dir/.updated"; else echo ok; fi)"
+done
 
 # Inode tables marked as zeroed would be trusted to read as zeros, which omitted snapshot blocks
 # don't on encrypted volumes (lib/disk.sh).
