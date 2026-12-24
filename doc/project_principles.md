@@ -2,7 +2,7 @@
 
 sal-ami builds minimal-size AMIs for popular OS images: Ubuntu and Debian so far.
 
-1. **Smallest image that is still a normal server.** Target is a 1 GiB volume (the EBS minimum). On it, a user who only ever runs `apt-get update` and `apt-get dist-upgrade` can install one kernel upgrade after another. CI tests up to three in a row for every image (it warns when fewer new kernels came out in the 12 weeks it covers). That test doesn't hold back a release; `tests/check-image.sh` does, for an image without the settings or the free space the upgrades need. The price is slower `apt` commands, a short journal, and removal of old kernels by any `apt-get` command that changes packages. The promise is for the image as shipped: there is no room to count on for a user's own data, so anyone who stores some takes a larger volume ([upgrade-test.md](upgrade-test.md)). Never bake in spare space: users grow the volume at launch and the root partition expands on first boot. A smaller flavour may leave out more: what makes the first boot generic, conveniences, and drivers few instances need. It is its own distro next to the standard image and never instead of it, still boots, takes logins and updates by itself, and documents every difference: `ubuntu-nano` ([nano.md](nano.md)).
+1. **Smallest image that is still a normal server.** Target is a 1 GiB volume (the EBS minimum). On it, a user who only ever runs `apt-get update` and `apt-get dist-upgrade` can install one kernel upgrade after another. CI tests up to three in a row for every image (it warns when fewer new kernels came out in the 12 weeks it covers). That test doesn't hold back a release; `tests/check-image.sh` does, for an image without the settings or the free space the upgrades need. The price is slower `apt` commands, a short journal, and removal of old kernels by any `apt-get` command that changes packages. The promise is for the image as shipped: there is no room to count on for a user's own data, so anyone who stores some takes a larger volume ([upgrade-test.md](upgrade-test.md)). Never bake in spare space: users grow the volume at launch and the root partition expands on first boot. A smaller flavour may leave out more: what makes the first boot generic, conveniences, and drivers few instances need. It is its own distro next to the standard image and never instead of it, still boots, takes logins and updates by itself, and documents every difference: `ubuntu-nano` and `debian-nano` ([nano.md](nano.md)).
 
 2. **Size is measured, budgeted and enforced.** Every build emits a manifest (package list, installed sizes, used bytes). CI fails on size regressions. Every size reduction is justified in a comment (e.g. why a kernel module subtree or package is excluded).
 
@@ -17,7 +17,7 @@ sal-ami builds minimal-size AMIs for popular OS images: Ubuntu and Debian so far
    - Promotion (`sal-ami:status=promoted`, the SSM "latest" pointer, later sharing) requires a push, manual or scheduled run on `main`: a separate role only `main` can assume, whose policy also checks the TIP `ref`/`event_name` claims. It promotes only AMIs tagged `sal-ami:git-ref=refs/heads/main` and `sal-ami:smoke-test=passed`, so a PR that tags its own AMI `passed` gains nothing.
    - Retention of old `main` candidates, and of closed PRs' candidates the close event missed, is a separate role too: it can only deregister and delete candidates (`main` or `refs/pull/*`), only from a scheduled or manual run on `main`.
    - Retirement of old promoted AMIs is another role: it can only deprecate, un-deprecate and deregister `promoted` `main` AMIs, only from a scheduled or manual run on `main`. It deprecates first and deregisters only after a grace period, keeps the newest few per image for rollback, and never touches an AMI an SSM "latest" parameter points at.
-   - Recording metrics is the only job that can write to the repository (the `gh-pages` branch). It has no AWS credentials, runs only on `main`, and treats the other jobs' artifacts as untrusted data.
+   - Two jobs can write to the repository: recording metrics (the `gh-pages` branch) and releasing images (GitHub Releases and their tags). Both have no AWS credentials, run only on `main`, and treat the other jobs' artifacts as untrusted data. GitHub has one permission for all of that, so it is the scripts that keep each to its part. The release job only releases an image file whose sha256 is the one in the tags of the AMI that was promoted in the same run. The manifest and the notes made from it come from the build job and are not checked against anything else yet ([what is and isn't checked](releases.md#what-is-checked)). It never changes a published release, except that it deletes old image files.
 
 5. **Nothing environment-specific in the repo.** No hardcoded account, VPC, subnet, instance profile or region. Everything comes from parameters or environment variables, so anyone can fork and run it.
 
@@ -27,11 +27,11 @@ sal-ami builds minimal-size AMIs for popular OS images: Ubuntu and Debian so far
    - Locate the root filesystem and ESP by UUID. An image without an initramfs (`STATIC_BOOT`) locates its root by partition GUID, the only stable identifier the kernel itself understands.
    - Put GRUB at the removable-media path (`EFI/BOOT/BOOT*.EFI`), no NVRAM entries. The standard images use `grub-install --removable`; `STATIC_BOOT` images have a single GRUB binary made from the release's own packages.
    - Nothing probed from the build host may leak into `grub.cfg`: normalize a generated one, or write a fixed one (`STATIC_BOOT`).
-   - The same image must boot on every current Nitro instance type that supports UEFI (x86 and Graviton), from NVMe or virtio disks. The image is UEFI-only: Xen-based types (t2, m4, ...) would need a second, BIOS boot path, which costs size and test effort for legacy hardware.
+   - The same image must boot on every current Nitro instance type that supports UEFI (x86 and Graviton). All of those present disks as NVMe. The standard images boot from virtio disks too; a smaller flavour may be NVMe only if it documents that, as `debian-nano` does. The image is UEFI-only: Xen-based types (t2, m4, ...) would need a second, BIOS boot path, which costs size and test effort for legacy hardware.
 
 8. **No AMI is promoted until it has booted.** Every candidate AMI is launched on a real instance and must pass smoke tests: SSH access, the first-boot system finished without errors (`cloud-init status`, or `sal-init.service` on nano), DNS, time sync, size report. A failed AMI is deregistered. A test that couldn't run (no capacity, unreachable, interrupted) is not a failure: it deletes nothing and leaves the AMI untested. The test instance has no public IPv4 address and must always be terminated. QEMU/OVMF boots are a fast local pre-check and never replace the EC2 test.
 
-9. **Builds are reproducible and traceable.** Package sources can be pinned to a dated snapshot mirror. The manifest records the snapshot timestamp, package versions, source commit and image sha256. A weekly scheduled rebuild of `main` (build, test, promote) picks up security updates. Each image goes through the pipeline on its own: one image's failure never holds back another image's update.
+9. **Builds are reproducible and traceable.** Package sources can be pinned to a dated snapshot mirror. The manifest records the snapshot timestamp, package versions and their recent CVE fixes, source commit and image sha256. A weekly scheduled rebuild of `main` (build, test, promote) picks up security updates. Each image goes through the pipeline on its own: one image's failure never holds back another image's update. An image is no longer built once upstream stops supporting its release for free: a rebuild without fixes would only look fresh ([pipeline.md](pipeline.md#when-an-image-reaches-its-end-of-life)).
 
 10. **Security defaults are part of the image.** No SSH host keys in the image (generated on first boot). IMDSv2 expected. No baked-in credentials or default passwords. No leftover build logs or caches.
 
@@ -39,18 +39,18 @@ sal-ami builds minimal-size AMIs for popular OS images: Ubuntu and Debian so far
 
 12. **Distro-agnostic structure, Ubuntu first.** Pipeline stages (build raw image, publish, test) are generic. Only the bootstrap step is distro-specific, so others can be added without restructuring, as Debian was ([how](building.md#add-a-release-or-distro)).
 
-13. **Public AMIs come later, but we design for them.** No private data in images, deterministic naming, regional copies, an SSM parameter for "latest". Nothing is made public until the pipeline, tests and security posture are solid.
+13. **The images are public, the AMIs are not yet.** Every weekly or manual run on `main` puts the images it promoted on a GitHub Release, for anyone to download. So nothing private goes into an image. The AMIs stay private and in one region. Public AMIs and regional copies come later, and we design for them: deterministic naming, an SSM parameter for "latest". They wait until the pipeline, tests and security posture are solid.
 
 ## Layout
 
 ```
-images.json                 the images CI builds
+images.json                 the images CI builds, and until when
 build.sh                    <distro> <release> <arch> -> out/<image>/{image.raw,manifest.json,packages.tsv}
-lib/                        shared build steps (disk, bootstrap, bootloader, finalize)
+lib/                        shared build steps (disk, bootstrap, nano, bootloader, finalize)
 distros/<distro>/           config.sh (packages, mirrors, what tests expect), excluded files, size budgets
-publish/                    raw image -> snapshot -> AMI, promotion, retention; the IAM policies are in iam/
+publish/                    raw image -> snapshot -> AMI, promotion, GitHub Release, retention; the IAM policies are in iam/
 tests/                      image checks, QEMU boot test, EC2 smoke test and benchmark, lint, script tests
 bench/                      benchmark results, and the script that makes the docs from them
-metrics/, site/             size and boot time of every main build, and the page that charts them
+metrics/, site/             size, boot time and package changes of every main build, and the page that shows them
 .github/workflows/build.yml the pipeline (pipeline.md)
 ```

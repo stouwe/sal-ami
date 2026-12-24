@@ -7,9 +7,14 @@ finalize_cleanup() {
   # Installed packages only (not ones left in config-files state).
   dpkg-query --root="$MNT" -Wf '${db:Status-Abbrev}\t${Installed-Size}\t${Package}\t${Version}\n' \
     | awk -F'\t' -v OFS='\t' '$1 ~ /^ii/ {print $2, $3, $4}' | sort -rn > "$OUT/packages.tsv"
+  # Their source packages and CVEs, for the release notes. Twice: apt's downloads are in the tmpfs mounted over
+  # debootstrap's.
+  rm -f "$OUT/sources.json"
+  python3 "$ROOT_DIR/lib/sources.py" "$MNT" "$OUT/sources.json"
 
   distro_sources_list > "$MNT/etc/apt/sources.list"   # the image uses the live mirror, not the snapshot
   umount "$MNT/var/cache/apt" "$MNT/var/lib/apt/lists"
+  python3 "$ROOT_DIR/lib/sources.py" "$MNT" "$OUT/sources.json"
   # debootstrap's own downloads sit underneath the tmpfs mounts; keep only apt's partial/ dirs.
   find "$MNT/var/cache/apt" "$MNT/var/lib/apt/lists" -mindepth 1 -not -path '*/partial' -not -path '*/partial/*' \
        -not -path "$MNT/var/cache/apt/archives" -delete 2>/dev/null || true
@@ -21,6 +26,10 @@ finalize_cleanup() {
   find "$MNT/etc" -type f \( -name '*.ucf-*' -o -name '*.dpkg-*' \) -delete
   find "$MNT/var/log" -type f -delete
   rm -f "$MNT"/var/cache/debconf/*-old "$MNT"/var/lib/dpkg/*-old   # backups from the last package run
+  # Record that /etc and /var are up to date with /usr. Without it the first boot redoes what the packages did during the
+  # build: ldconfig and the journal's message catalog. Later package upgrades do that work themselves, with dpkg triggers.
+  # Debian 12 has neither this program nor the units for those two.
+  [[ ! -x "$MNT/usr/lib/systemd/systemd-update-done" ]] || chroot "$MNT" /usr/lib/systemd/systemd-update-done
   : > "$MNT/etc/machine-id"          # regenerated on first boot
   rm -f "$MNT/var/lib/dbus/machine-id"
 
@@ -48,6 +57,9 @@ out = sys.argv[1]
 e = os.environ
 with open(f"{out}/packages.tsv") as f:
     pkgs = dict(l.rstrip("\n").split("\t")[1:3] for l in f if l.strip())
+with open(f"{out}/sources.json") as f:
+    sources = json.load(f)
+os.remove(f.name)
 with open(f"{out}/manifest.json", "w") as f:
     json.dump({
         "distro": e["DISTRO"], "release": e["RELEASE"], "arch": e["ARCH"],
@@ -55,6 +67,7 @@ with open(f"{out}/manifest.json", "w") as f:
         "root_used_bytes": int(e["USED_BYTES"]),
         "package_count": len(pkgs),
         "packages": dict(sorted(pkgs.items())),
+        "sources": sources,   # lib/sources.py
         "esp_grub_version": e["GRUB_VERSION"],   # nano's packages don't include it
         "snapshot": e.get("SNAPSHOT") or None,
         "image_sha256": e["IMG_SHA"],

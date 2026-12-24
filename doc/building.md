@@ -1,6 +1,7 @@
 # Build and test locally
 
-[images.json](../images.json) lists the images CI builds: one distro, release and arch per entry.
+[images.json](../images.json) lists the images CI builds: one distro, release and arch per entry, and the last
+day upstream supports the release (`eol`).
 
 Host needs, as packages on Ubuntu or Debian: `debootstrap ubuntu-keyring debian-archive-keyring distro-info-data
 qemu-system-x86 qemu-utils ovmf gdisk parted dosfstools e2fsprogs uuid-runtime zstd python3 jq openssh-client kmod
@@ -14,7 +15,7 @@ Read/write access to `/dev/kvm` makes the boot test fast; without it QEMU falls 
     ./build.sh ubuntu noble amd64              # -> out/ubuntu-noble-amd64/{image.raw,manifest.json,packages.tsv}
     tests/check-image.sh ubuntu noble amd64    # static checks, no boot (uses sudo)
     tests/boot.sh ubuntu noble amd64           # boots in QEMU/OVMF, NVMe root disk
-    DISK=virtio tests/boot.sh ubuntu noble amd64
+    DISK=grow tests/boot.sh ubuntu noble amd64 # the same on a 4 GiB disk (virtio, if the image boots from that)
 
 Set `SNAPSHOT=<YYYYMMDDTHHMMSSZ>` (e.g. `SNAPSHOT=20261201T000000Z ./build.sh ubuntu noble amd64`) to build
 from the distro's snapshot service (snapshot.ubuntu.com or snapshot.debian.org) for reproducible package versions. The image's own
@@ -46,7 +47,8 @@ It is informational and never fails the build. To compare two build directories 
 `tests/boot.sh` fakes EC2: SMBIOS identifies the VM as Amazon EC2 and `tests/imds.py` serves an
 IMDSv2 (token-required) metadata service on 169.254.169.254. The guest boots from a qcow2 overlay
 (the image itself is never modified): 1 GiB on NVMe (the default), as large as the image, or 4 GiB with
-`DISK=virtio`, where the first boot must grow the root filesystem. If `check-image.sh` ran before and
+`DISK=grow`, where the first boot must grow the root filesystem. That disk is virtio-blk, which `DISK=virtio` also gives,
+or NVMe for an image that boots only from that (`debian-nano`). If `check-image.sh` ran before and
 proved that the all-zero blocks are unused, the overlay is on a copy with random data in them. Over SSH,
 `tests/guest-checks.sh` then checks:
 - systemd reports `running` (no failed units);
@@ -55,6 +57,7 @@ proved that the all-zero blocks are unused, the overlay is on a copy with random
 - `sudo`, locked passwords, key-only sshd, generated host keys and machine-id;
 - the root device and filesystem, and that the root fs fills the volume;
 - no filesystem errors after reading every file, and packaged files unchanged;
+- the settings that keep the boot short, and, for information, where its time went ([boot-time.md](boot-time.md));
 - networking from IMDS metadata, a default route, DNS via systemd-resolved, NTP sync from the expected server, `apt-get update`.
   The image syncs from Amazon Time Sync (169.254.169.123), which QEMU can't provide, so this test's user-data
   switches the guest to ntp.ubuntu.com; the EC2 smoke test checks the real server.
@@ -81,7 +84,7 @@ locally, and its limits.
 
 `tests/lint.sh` runs CI's `lint` job: shellcheck on every `*.sh` (settings in `.shellcheckrc`), actionlint on
 the workflow (a pinned container image), syntax checks of `publish/iam/*.json` and every `*.py`, the
-`images.json` check, whether the benchmark docs match [bench/results](../bench/README.md), and the script tests (size diff, upstream leg, publish retries, smoke-test skip and launch, nano's boot links, metrics). It needs
+`images.json` check, whether the benchmark docs match [bench/results](../bench/README.md), and the script tests (`images.json` and end-of-life dates, size diff, upstream leg, publish retries, smoke-test skip and launch, nano's boot links, metrics). It needs
 `jq`, `python3` and `docker` (shellcheck runs from a pinned container image too). The job also runs `tests/sal-init-test.sh`.
 
 ## Add a release or distro
@@ -89,8 +92,10 @@ the workflow (a pinned container image), syntax checks of `publish/iam/*.json` a
 A release of a distro that is already here:
 
 1. Add it to [images.json](../images.json), one entry per arch. All CI jobs and the metrics take their images from there.
+   `eol` is the last day upstream supports it for free ([sources](pipeline.md#when-an-image-reaches-its-end-of-life)); after it, CI
+   stops building the image.
 2. Add a line per arch to `distros/<distro>/size-budgets`; the comments in Ubuntu's file explain the numbers. Start with an
-   estimate (`~`) for the upgrade column, and replace it with what the upgrade test reports. `ubuntu-nano` has its own
+   estimate (`~`) for the upgrade column, and replace it with what the upgrade test reports. `ubuntu-nano` and `debian-nano` have their own
    entries and budgets.
 3. Build and test it as above. The host's debootstrap must know the release. If a package differs per release, use
    `$RELEASE` in `config.sh`, as [ubuntu-nano's](../distros/ubuntu-nano/config.sh) does. If a new Ubuntu kernel fails the
@@ -102,7 +107,8 @@ add its official counterpart to `OFFICIAL` in [bench/report.py](../bench/report.
 
 `main`'s ruleset requires `lint` and the build job of every image (`<distro> <release> <arch>`). Add a new image's job to
 it once the image is on `main`. Take an image's job out before a pull request removes the image: that pull request
-would wait for a check that never runs.
+would wait for a check that never runs. The same happens to every pull request
+[after an image's end of life](pipeline.md#when-an-image-reaches-its-end-of-life).
 
 For a new distro, also write `distros/<distro>/config.sh`. [Debian's](../distros/debian/config.sh) is the example. It gets
 `RELEASE`, `ARCH` and `SNAPSHOT`, and sets:
@@ -115,11 +121,24 @@ For a new distro, also write `distros/<distro>/config.sh`. [Debian's](../distros
 | `GRUB_PKG`, `GRUB_TARGET` | per arch |
 | `TEST_*` | what the tests expect: login user, kernel name, first-boot system, ... |
 | `distro_sources_list` | function that prints `sources.list` |
-| `distro_pre_install` | optional function that runs before the packages are installed |
+| `distro_pre_install` | optional function that runs before the packages are installed. `install_stand_in` ([lib/bootstrap.sh](../lib/bootstrap.sh)) makes an empty package for a dependency the image leaves out |
 
 Next to it: `dpkg-nodoc.conf`, `dpkg-unused-data.conf` and `dpkg-kernel-modules.conf`, the files dpkg leaves out. The
 build works without them, but `tests/check-image.sh` fails an image that has man pages, locales or package changelogs,
 so copy `dpkg-nodoc.conf` from an existing distro.
+
+A nano flavour is its own distro too, whose `config.sh` sources the standard one's, as [debian-nano's](../distros/debian-nano/config.sh) does. It also sets:
+
+| Name | What |
+|---|---|
+| `NANO_DIR` | its own directory, with `dpkg-nano.conf`. `DISTRO_DIR` points at the standard distro's |
+| `STATIC_BOOT=1` | no GRUB packages and no initramfs ([lib/bootloader.sh](../lib/bootloader.sh)) |
+| `STATIC_BOOT_CONF` | optional: which of the built-in drivers in [lib/static-boot-links.sh](../lib/static-boot-links.sh) its kernel does without |
+| `STATIC_BOOT_ARGS` | optional: more kernel arguments |
+| `TEST_NVME_ONLY=1` | if it can't boot from virtio-blk |
+
+and its `distro_pre_install` calls `nano_setup` ([lib/nano.sh](../lib/nano.sh)), which adds sal-init and the login user.
+
 The shared steps expect debootstrap, apt, systemd and GRUB, and the tests know two first-boot systems: cloud-init and
 nano's `sal-init`. The distro's archive keyring must be on the build host: add its package to the list at the top of this
 page, to the README's and to [build.yml](../.github/workflows/build.yml).

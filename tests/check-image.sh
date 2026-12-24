@@ -93,19 +93,43 @@ if [[ ${STATIC_BOOT:-0} == 1 ]]; then
     f=$MNT/etc/kernel/$d/00-sal-ami-boot-links; [[ -x $f ]] && cmp -s "$ROOT_DIR/lib/static-boot-links.sh" "$f" && echo ok; done | xargs)"
   # What the kernel needs to reach the root filesystem before it can load a module from it. If a new
   # kernel turns one of these into a module, the image doesn't boot: fail here, not on EC2. The list is the hook's.
+  # So is what this image does without, if anything: the hook must have the same settings as this repository.
+  check boot-links-conf "${STATIC_BOOT_CONF:-none}" "$(cat "$MNT/etc/kernel/sal-ami-boot-links.conf" 2>/dev/null || echo none)"
   needed=$(sed -n 's/^NEEDED="\(.*\)"$/\1/p' "$ROOT_DIR/lib/static-boot-links.sh"); [[ -n $needed ]] || exit 1
+  without=$(sed -n 's/^WITHOUT=//p' <<<"${STATIC_BOOT_CONF:-}")
   for config in "$MNT"/boot/config-*; do
     missing=
     for o in $needed; do
+      [[ " $without " != *" $o "* ]] || continue
       grep -qx "CONFIG_$o=y" "$config" 2>/dev/null || missing+=" $o"
     done
     [[ -z "$missing" ]] && ok kernel-builtin "${config##*/} has the root disk and filesystem drivers" \
       || bad kernel-builtin "not =y in ${config##*/}:$missing"
+    # systemd needs a /dev when it starts. A kernel that doesn't mount it by itself has to be told to, in every entry.
+    grep -qx CONFIG_DEVTMPFS_MOUNT=y "$config" 2>/dev/null ||
+      check devtmpfs-mount-arg "" "$(awk '$1 == "linux" && !/ devtmpfs\.mount=1( |$)/' "$GRUB_CFG")"
   done
 fi
 
 check ntp-server FallbackNTP=169.254.169.123 \
   "$(grep -hE '^(Fallback)?NTP=' "$MNT"/etc/systemd/timesyncd.conf{,.d/*.conf} 2>/dev/null | xargs)"
+
+# No waits at boot that have no use on EC2 (bootstrap_boot_time in lib/bootstrap.sh). The guest checks look at the network
+# interface's setting. Here only what goes unnoticed in QEMU.
+if [[ $TEST_INIT == cloud-init ]]; then
+  check hotplug-settle 1 "$(grep -c '^ExecStartPre=.*udevadm settle' "$MNT/etc/systemd/system/cloud-init-hotplugd.socket.d/60-sal-ami.conf" 2>/dev/null)"
+fi
+unit=ec2-instance-connect-harvest-hostkeys.service
+[[ ! -f "$MNT/usr/lib/systemd/system/$unit" ]] ||
+  check harvest-hostkeys Type=exec "$(grep -h '^Type=' "$MNT/usr/lib/systemd/system/$unit" "$MNT/etc/systemd/system/$unit.d/"*.conf 2>/dev/null | tail -n 1)"
+# systemd's ConditionNeedsUpdate: a stamp older than the directory /usr makes the first boot redo work of the build
+# (finalize_cleanup in lib/finalize.sh). A build step after it that adds something to /usr does that. Debian 12 has no
+# units that redo such work, nor the program that writes the stamps.
+dirs=(etc var); [[ -x "$MNT/usr/lib/systemd/systemd-update-done" || -f "$MNT/usr/lib/systemd/system/ldconfig.service" ]] || dirs=()
+for dir in "${dirs[@]}"; do
+  check "$dir-up-to-date" ok "$(if [[ ! -f "$MNT/$dir/.updated" ]]; then echo "no /$dir/.updated"
+    elif [[ "$MNT/usr" -nt "$MNT/$dir/.updated" ]]; then echo "/usr is newer than /$dir/.updated"; else echo ok; fi)"
+done
 
 # Inode tables marked as zeroed would be trusted to read as zeros, which omitted snapshot blocks
 # don't on encrypted volumes (lib/disk.sh).

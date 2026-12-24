@@ -82,7 +82,8 @@ flood)
   conf=/run/systemd/journald.conf.d/sal-upgrade-test.conf
   mkdir -p "${conf%/*}"; printf '[Journal]\nRateLimitIntervalSec=0\n' > "$conf"
   systemctl restart systemd-journald
-  seqnum() { journalctl --sync; journalctl -q -n 1 -o export --no-pager | sed -n 's/^__SEQNUM=//p'; }
+  # From the cursor, in hex: systemd before 254 (bookworm) has no __SEQNUM field.
+  seqnum() { journalctl --sync; echo $((16#$(journalctl -q -n 1 -o export --no-pager | sed -n 's/^__CURSOR=.*;i=\([0-9a-f]*\);.*/\1/p'))); }
   from=$(seqnum)
   # 76897 lines of 2000 bytes
   systemd-run -q --wait bash -c 'head -c 110M /dev/urandom | base64 -w 2000'
@@ -160,13 +161,18 @@ verify)
   # shellcheck disable=SC2034  # read by content_checks
   MNT=/
   content_checks "$new" "$2" "$3" "$4"
-  # Nothing left to do. Ubuntu phases some updates in, and may not offer them to this machine-id yet: those are
-  # reported. With phasing off apt has to be able to upgrade everything.
-  apt update
+  # Nothing left to do, judged by the package lists the upgrade used: a package that reached the live mirror since
+  # then says nothing about the image. Without lists apt would find nothing to do either, so they have to be there.
+  # Ubuntu phases some updates in, and may not offer them to this machine-id yet: those are reported. With phasing
+  # off apt has to be able to upgrade everything.
+  check package-lists "kept" "$(find /var/lib/apt/lists -maxdepth 1 -name '*_Packages*' | grep -q . && echo kept || echo missing)"
   check upgrade-again "0 pending" "$(apt-get -s upgrade | grep -c '^Inst') pending"
   sim=$(apt-get -s -o APT::Get::Always-Include-Phased-Updates=true dist-upgrade)
   check held-back "0 not upgraded" "$(grep -oE '[0-9]+ not upgraded' <<<"$sim")"
   echo "INFO phased updates not offered to this machine: $(awk '/^Inst/ {print $2}' <<<"$sim" | xargs)"
+  # The upgraded apt still reads its mirrors. What they got since the upgrade is reported, not failed.
+  apt update
+  echo "INFO published since the upgrade: $(apt-get -s upgrade | awk '/^Inst/ {print $2}' | xargs)"
   ;;
 autoremove)
   apt -y autoremove --purge

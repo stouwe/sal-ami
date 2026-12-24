@@ -1,8 +1,8 @@
 #!/bin/bash
 # Boot an image under QEMU/OVMF as a fake EC2 instance and smoke-test it over SSH.
 #
-#  - The image is never modified: the guest writes to a qcow2 overlay. With virtio that is 4 GiB by
-#    default, so the root fs must grow on first boot. With nvme it has the image's own size, 1 GiB, the
+#  - The image is never modified: the guest writes to a qcow2 overlay. With DISK=virtio or grow that is 4 GiB
+#    by default, so the root fs must grow on first boot. With nvme it has the image's own size, 1 GiB, the
 #    smallest volume people use: nothing to grow, and that must not fail either. The EC2 smoke test
 #    (tests/ec2-smoke.sh, 4 GiB) covers growth on NVMe.
 #  - If check-image.sh proved the image safe to upload without its zero blocks
@@ -18,8 +18,8 @@
 #    result after it; more than once with UPGRADE_VIA (tests/guest-upgrade.sh, doc/upgrade-test.md).
 #
 # Usage: tests/boot.sh <distro> <release> <arch>
-# Env:   DISK=nvme|virtio (root disk bus, default nvme),
-#        DISK_SIZE (overlay size, default 1G with nvme and 4G with virtio),
+# Env:   DISK=nvme|virtio|grow (root disk bus, default nvme. grow: virtio, or nvme for an image that boots only from that),
+#        DISK_SIZE (overlay size, default 1G with nvme and 4G with virtio and grow),
 #        TIMEOUT (seconds per boot, default 300), KEEP_LOG (copy serial log here),
 #        SCRAMBLE (1/0: force the scrambled or the plain image), SCRAMBLE_SEED (default random),
 #        OUT_DIR (build directory, default out/<distro>-<release>-<arch>),
@@ -38,7 +38,7 @@ OUT=$(realpath -m "${OUT_DIR:-$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH}")
 IMG="$OUT/image.raw"
 UPGRADE=${UPGRADE:-}
 DISK=${DISK:-nvme}
-case "$DISK$UPGRADE" in virtio) DISK_SIZE=${DISK_SIZE:-4G} ;; *) DISK_SIZE=${DISK_SIZE:-1G} ;; esac
+case "$DISK$UPGRADE" in virtio | grow) DISK_SIZE=${DISK_SIZE:-4G} ;; *) DISK_SIZE=${DISK_SIZE:-1G} ;; esac
 MEM=${MEM:-$([[ -n $UPGRADE ]] && echo 512 || echo 1024)}   # 512: the smallest instances (t3.nano, t4g.nano)
 TIMEOUT=${TIMEOUT:-300}
 IID="i-0123456789abcdef0"
@@ -48,6 +48,8 @@ DISTRO_DIR=$ROOT_DIR/distros/$DISTRO       # as in build.sh: a config may point 
 # Sets TEST_*: what this distro's image is expected to look like.
 # shellcheck source=/dev/null
 source "$ROOT_DIR/distros/$DISTRO/config.sh"
+if [[ $DISK == grow ]]; then DISK=virtio; [[ -z ${TEST_NVME_ONLY:-} ]] || DISK=nvme; fi
+if [[ $DISK == virtio && -n ${TEST_NVME_ONLY:-} ]]; then echo "$DISTRO boots from NVMe only; DISK=grow tests the larger disk" >&2; exit 1; fi
 
 if [[ -n $UPGRADE ]]; then
   # shellcheck disable=SC2206  # a list of timestamps

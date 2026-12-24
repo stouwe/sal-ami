@@ -1,10 +1,10 @@
 # sal-ami
 
-**Thinly sliced Linux images.** Ubuntu 24.04, Ubuntu 26.04 and Debian 13 as AMIs that fit a **1 GiB** root volume, the
+**Thinly sliced Linux images.** Ubuntu 24.04 and 26.04, and Debian 12 and 13, as AMIs that fit a **1 GiB** root volume, the
 smallest EBS offers. The official images need 8 GiB. For amd64 and arm64 (Graviton).
 
 They are still servers you know: the distro's own kernel and packages, `apt`, cloud-init, systemd and SSH.
-The smaller [ubuntu-nano](doc/nano.md) also leaves out cloud-init and Python.
+The smaller [ubuntu-nano and debian-nano](doc/nano.md) also leave out cloud-init and Python.
 
 **Fewer packages is the trade-off.** You don't get AppArmor, automatic security updates, `cron`, `logrotate`, an editor,
 man pages, snaps and the SSM agent, logind sessions for SSH logins (`libpam-systemd`) or Secure Boot. Most are an
@@ -47,13 +47,40 @@ of an AMI](doc/benchmarks.md#first-launches-of-an-ami), which are usually slower
 
 ## Get an AMI
 
-The AMIs are **not public yet**: these commands work in the AWS account and region that publish them. To have them in
-yours, fork this repository and [set up the pipeline](doc/pipeline.md#set-it-up-in-your-own-account), or build an image
-locally (below) and register it with [publish/publish.sh](publish/publish.sh), which needs AWS credentials and `coldsnap`
-([how](doc/pipeline.md#publish-ci)). It prints the AMI id to launch.
+The AMIs are **not public yet**. To have one in your own AWS account, do one of these:
 
-The pipeline puts the newest tested image in the SSM parameter `/sal-ami/<distro>/<release>/<arch>/latest`, with
-`ubuntu/noble` (24.04), `ubuntu/resolute` (26.04), the same two under `ubuntu-nano`, or `debian/trixie` (13), and `amd64` or `arm64`:
+- **Download an image** from the [weekly releases](https://github.com/stouwe/sal-ami/releases), which also say what changed
+  and which CVEs that fixes, and register it as below.
+- Build an image locally ([below](#build-and-test-locally)) and register it.
+- Fork this repository and [set up the pipeline](doc/pipeline.md#set-it-up-in-your-own-account).
+
+To register a downloaded image, with AWS credentials and [`coldsnap`](doc/pipeline.md#publish-ci), in a checkout of this repository:
+
+    image=ubuntu-noble-arm64
+    gh release download --repo stouwe/sal-ami --pattern "sal-ami-$image-*" --pattern SHA256SUMS    # the latest release
+    sha256sum --check --ignore-missing SHA256SUMS
+    mkdir -p out/$image
+    zstd -d sal-ami-$image-*.raw.zst -o out/$image/image.raw
+    cp sal-ami-$image-*.manifest.json out/$image/manifest.json
+    AWS_REGION=<region> publish/publish.sh ubuntu noble arm64    # prints the AMI id to launch
+
+If that downloads only `SHA256SUMS`, the latest release doesn't have this image, because it failed in that run. Look up the newest one that has it on the
+[releases page](https://github.com/stouwe/sal-ami/releases) and use `gh release download <its tag> --clobber` with the same options.
+
+The commands below work in the account and region of the pipeline. It puts the newest tested image in the SSM parameter
+`/sal-ami/<distro>/<release>/<arch>/latest`, with
+`amd64` or `arm64` as the arch and one of these:
+
+| `<distro>/<release>` | Image | Supported until |
+| --- | --- | --- |
+| `ubuntu/noble`, `ubuntu-nano/noble` | Ubuntu 24.04 | 2029-05-31 |
+| `ubuntu/resolute`, `ubuntu-nano/resolute` | Ubuntu 26.04 | 2031-05-29 |
+| `debian/bookworm` | Debian 12 | 2028-06-30 (LTS) |
+| `debian/trixie`, `debian-nano/trixie` | Debian 13 | 2030-06-30 (LTS) |
+
+That is the last day upstream publishes free updates for the release (for Debian including LTS). After it there are no new
+AMIs, and a maintainer [removes the "latest" parameter](doc/pipeline.md#when-an-image-reaches-its-end-of-life): launches
+through `resolve:ssm:` then fail, so move to a newer release before that day.
 
     aws ssm get-parameter --name /sal-ami/ubuntu/noble/arm64/latest --query Parameter.Value --output text
 
@@ -68,6 +95,8 @@ Launch it on a 1 GiB volume:
 - Kernel upgrades fit on 1 GiB, one after another: [measured for every image](doc/upgrade-test.md), and repeated in CI, but
   a failure there doesn't stop a release. To make room, `apt-get` removes old kernels by itself. There is no room to count on for your own data: if you store any, take 2 GiB or more.
 - Security updates are not installed automatically. The images are rebuilt every week.
+- In an IPv6-only subnet, add `--metadata-options "HttpTokens=required,HttpEndpoint=enabled,HttpProtocolIpv6=enabled"`. Without it
+  every boot of the images with cloud-init takes 4 minutes longer ([more](doc/ipv6-only.md)).
 - UEFI only: Nitro instance types that support UEFI, so not t2 or m4.
 
 ## Build and test locally
@@ -86,11 +115,14 @@ arm64 hosts, reproducible builds and what is tested: [doc/building.md](doc/build
 ## Documentation
 
 - [Benchmarks](doc/benchmarks.md): all measurements, the method and its limits ([raw data](bench/README.md))
-- [ubuntu-nano](doc/nano.md): how it differs from the standard image
-- [Metrics](doc/metrics.md): size and boot time of every image built from `main`, [charted over time](https://stouwe.github.io/sal-ami/)
+- [Boot time](doc/boot-time.md): what the images change to boot faster, and what those settings cost
+- [ubuntu-nano and debian-nano](doc/nano.md): how they differ from the standard images
+- [Metrics](doc/metrics.md): size, boot time and package changes of every image built from `main`, [charted over time](https://stouwe.github.io/sal-ami/)
+- [Release notes and downloads](doc/releases.md): what changed in each build, where the CVEs come from, and what is in a release
 - [Image size](doc/size.md): what the Ubuntu images leave out, what that affects, and how to get it back
 - [Debian](doc/debian.md): how the Debian images differ from the Ubuntu ones and from Debian's own
 - [Upgrade test](doc/upgrade-test.md): kernel upgrades on 1 GiB, the settings that make them fit, and what those cost
+- [IPv6-only subnets](doc/ipv6-only.md): how to launch there, and what doesn't work
 - [Building and testing locally](doc/building.md), and adding a release or distro
 - [Pipeline](doc/pipeline.md): publishing, EC2 smoke test, promotion, retention, and the AWS setup
 - [Project principles](doc/project_principles.md): the design rules, and what is where in the repository

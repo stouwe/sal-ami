@@ -4,7 +4,7 @@
 `apt-get dist-upgrade` can install one kernel upgrade after another, without `clean` or `autoremove`, whether or not
 they reboot in between.
 
-**Tested**: three kernel upgrades in a row with a full journal, in QEMU, for all ten images (2026-12-23). CI repeats
+**Tested**: three kernel upgrades in a row with a full journal, in QEMU, for all images (2026-12-23 and 24). CI repeats
 that on every run that builds them, with as many new kernels as came out in the 12 weeks it covers; it warns when that
 is fewer than three.
 
@@ -31,7 +31,8 @@ of them for a while. If you store anything, use a larger volume. 2 GiB is plenty
 
 Lowest free space of the root filesystem during each upgrade, in MiB as `df` shows it. 1 GiB disk, 512 MiB of
 memory, a journal filled to its limit first. The images are built from packages of 2026-09-30 and upgraded to
-2026-10-28, 2026-11-25 and 2026-12-23, each time with a new kernel. This is what CI runs: no reboot until the end.
+2026-10-28, 2026-11-25 and 2026-12-23 (bookworm: a day later each), each time with a new kernel. This is what CI runs: no
+reboot until the end.
 
 | Image | 1st | 2nd | 3rd | Free after the 3rd | After autoremove | Lowest, worst month |
 |---|---|---|---|---|---|---|
@@ -41,12 +42,14 @@ memory, a journal filled to its limit first. The images are built from packages 
 | resolute arm64 | 185 | 124 | **76** | 280 | 407 | **26** |
 | trixie amd64 | 525 | 428 | 436 | 491 | 558 | 371 |
 | trixie arm64 | 459 | 360 | 362 | 417 | 494 | 303 |
+| bookworm amd64 | 338 | 245 | 231 | 289 | 413 | 170 |
 | nano noble amd64 | 430 | 340 | 327 | 507 | 614 | 291 |
 | nano noble arm64 | 385 | 294 | 277 | 469 | 575 | 241 |
 | nano resolute amd64 | 405 | 328 | 281 | 487 | 600 | 231 |
 | nano resolute arm64 | 369 | 295 | 250 | 460 | 569 | 200 |
+| nano trixie amd64 | 681 | 615 | 610 | 656 | 714 | 553 |
 
-With a reboot after each upgrade (amd64 only, run locally):
+With a reboot after each upgrade (amd64 only, run locally; not done for bookworm):
 
 | Image | 1st | 2nd | 3rd | Free after the 3rd | After autoremove |
 |---|---|---|---|---|---|
@@ -55,6 +58,7 @@ With a reboot after each upgrade (amd64 only, run locally):
 | trixie | 524 | 436 | 448 | 503 | 554 |
 | nano noble | 430 | 350 | 342 | 522 | 612 |
 | nano resolute | 405 | 344 | 301 | 506 | 600 |
+| nano trixie | 681 | 615 | 622 | 668 | 714 |
 
 Before the settings below, both Ubuntu images ran out of space in their first kernel upgrade (289 and 303 MiB free
 before it, 0 during it). trixie passed one upgrade, down to 300. The failed instance still booted its old
@@ -76,7 +80,8 @@ then on only the size of the month's updates changes the lowest point, not the n
 
 The third upgrade is the largest: a month of updates plus a kernel. About 25 to 28 MiB of its download is other
 packages. If all of them were updated at once, that would be 61 (noble), 70 (resolute) and 74 MiB (trixie), so
-the worst month takes 36, 42 and 49 MiB more. nano has fewer packages, so Ubuntu's numbers are an upper bound for it.
+the worst month takes 36, 42 and 49 MiB more. nano has fewer packages, so its distro's numbers are an upper bound for it.
+On bookworm it was 14 of 75 MiB, so 61 more, and the journal had its maximum already.
 The journal took 25 MiB, its maximum here, in the noble runs of both flavours, and 17 in the others, where it can take 8
 more. The last column is the lowest value minus both: computed, not measured. Root, and so dpkg, has 10 MiB beyond
 what `df` shows.
@@ -127,7 +132,7 @@ Added after that: a hook that deletes the kernel's own packages (170 of the 190 
 unpacked, before its initrd is built.
 
 **The journal** may grow to 10% of the volume by default, 97 MiB. `SystemKeepFree=800M` makes it rotate at journald's minimum
-of 16 on 1 GiB, where less than that is always free: 751 MiB at most, on nano. (With 700M, nano's journal grew to 49 MiB.)
+of 16 on 1 GiB, where less than that is always free: 787 MiB at most, on debian-nano. (With 700M, ubuntu-nano's journal grew to 49 MiB.)
 Measured by writing 146 MiB to it, all of which arrived: 17 or 25 MiB on disk with the setting (files are 8 MiB, and the
 newest comes on top), 94 without. On a 4 GiB volume it grew to 229. Good to know when testing this:
 
@@ -178,7 +183,7 @@ is needed for that: of 1013 (running), 1014 and 1018 it removes 1014. After a re
 - `apt-get upgrade`, which otherwise never removes a package, does it too.
 - After that two kernels are left: the running one and the newest, or if those are the same, one older one to go back to.
 
-On a volume with room for it (110 MiB each on Ubuntu, 55 on Debian), to have
+On a volume with room for it (110 MiB each on Ubuntu, 55 on trixie, 125 on bookworm), to have
 
 - one specific kernel stay, mark all its packages, not only the image (on Ubuntu 26.04, `linux-main-modules-zfs-<version>`
   is removed otherwise). For the running one:
@@ -238,8 +243,9 @@ the SSM parameter at the image before it (the newest three are kept):
 4. Reboots (in CI only after the last upgrade: files still in use stay on the disk, so that takes the most space) and
    runs the usual second-boot checks. The newest installed kernel must be running and pass the module,
    data file and initrd checks of `tests/check-image.sh` ([tests/content-checks.sh](../tests/content-checks.sh)).
-   Another update must find nothing left to do; updates that Ubuntu phases in and doesn't offer this machine
-   yet are listed, not failed.
+   Another upgrade must find nothing left to do, with the package lists the upgrade used; updates that Ubuntu
+   phases in and doesn't offer this machine yet are listed, not failed, and so are packages that reached the
+   mirror after the upgrade.
 5. After the last upgrade, runs `apt-get autoremove --purge` and reports free space again.
 
 The result says how many of the upgrades had a new kernel, as in `Kernel upgrades tested: 3 of 3`. With fewer than
@@ -274,7 +280,8 @@ or snapshot service that couldn't be reached during the build or the upgrade ste
 - QEMU, not EC2.
 - CI's arm64 runners have no KVM. The test takes 25 minutes (trixie, nano noble) to an hour (resolute) there and takes fewer samples of
   the free space.
-- The result depends on what is pending that day. A mirror that changes or fails during the run can fail it.
+- The result depends on what is pending that day. A mirror that changes during `apt-get dist-upgrade` or fails
+  during the run can fail it.
 - Very short dips in free space can fall between two samples.
 - A reboot can hang in QEMU's firmware, before anything of the image runs: the last line in the serial log is
   `reboot: machine restart` and one CPU stays busy. Seen on one machine, with OVMF 2025.11 and KVM, in 4 of about 35

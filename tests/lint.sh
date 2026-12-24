@@ -1,5 +1,5 @@
 #!/bin/bash
-# Lint, as CI's `lint` job runs it. Needs jq, python3 and docker.
+# Lint, as CI's `lint` job runs it. Needs jq, python3, dpkg, zstd and docker.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -24,7 +24,7 @@ docker run --rm -v "$PWD:/mnt:ro" -w /mnt "$ACTIONLINT"
 
 echo "JSON"
 for f in publish/iam/*.json; do jq empty "$f"; done
-tests/check-images.sh >/dev/null
+GITHUB_ACTIONS='' tests/check-images.sh >/dev/null   # empty: the workflow's plan job shows the end-of-life warnings
 
 echo "Benchmark docs"   # doc/benchmarks.md and the README's table match bench/results
 bench/report.py --check
@@ -34,6 +34,7 @@ cache=$(mktemp -d); trap 'rm -rf "$cache"' EXIT
 git ls-files -z --cached --others --exclude-standard '*.py' | PYTHONPYCACHEPREFIX="$cache" xargs -0 python3 -m py_compile
 
 echo "Script tests"
+tests/check-images-test.sh
 tests/size-diff-test.sh
 tests/upstream-leg-test.sh
 tests/publish-test.sh
@@ -41,5 +42,8 @@ tests/ec2-smoke-skip-test.sh
 tests/ec2-smoke-launch-test.sh
 tests/boot-links-test.sh
 tests/metrics-test.sh
+tests/changes-test.sh
+tests/release-test.sh
+tests/promote-test.sh
 
 echo "LINT PASSED"

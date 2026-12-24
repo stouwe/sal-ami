@@ -9,8 +9,10 @@ these stages. Each one needs only its own privileges (principle 4 in [project_pr
 | Upgrade test ([upgrade-test.md](upgrade-test.md)) | the same | none | only a result: no other stage waits for it, so [an image can become latest while it fails](upgrade-test.md#when-it-fails-on-main) |
 | [Publish](#publish-ci) | the same on `main`, and PRs from branches in this repository | `PUBLISH_ROLE_ARN` | private candidate AMI |
 | [EC2 smoke test](#ec2-smoke-test-ci) | wherever an image was published | `SMOKE_TEST_ROLE_ARN` | AMI tagged `passed`, or deleted |
+| [IPv6-only smoke test](#ipv6-only-smoke-test) | after the smoke test, if a subnet for it is set | `SMOKE_TEST_ROLE_ARN` | a report only |
 | [Promotion](#promotion-ci) | `main` only | `PROMOTE_ROLE_ARN` | `/sal-ami/<distro>/<release>/<arch>/latest` |
-| [Metrics](metrics.md) | `main` only, after the smoke tests | none | a line per image on the `gh-pages` branch |
+| [Metrics](metrics.md) | `main` only, after the smoke tests | none | a line per image on the `gh-pages` branch, and [what changed](releases.md) |
+| [Release](releases.md#a-release) | weekly and manual runs on `main`, after promotion | none | a GitHub Release with the images to download |
 | [Retention](#scheduled-rebuilds-and-retention-ci) | weekly and manual runs on `main` | `RETENTION_ROLE_ARN`, `RETIRE_ROLE_ARN` | old AMIs and snapshots removed |
 
 Each image goes through build → publish → smoke test → promote on its own: a failure of one image doesn't stop
@@ -19,6 +21,9 @@ green, with a "Nothing done for this image" warning on the run page. Each publis
 first asks GitHub whether the same image's previous leg did its work in this run attempt
 ([publish/upstream-leg.sh](../publish/upstream-leg.sh)). A failing `lint` job stops publishing, and so the smoke
 test and promotion, but not the build legs; a failing `plan` job stops everything that uses the image list.
+
+Every image has an end-of-life date, `eol` in `images.json`. After that day it is
+[no longer built](#when-an-image-reaches-its-end-of-life).
 
 ## Runners
 
@@ -206,6 +211,36 @@ and Graviton without emulation.
   whatever the result, cleanup didn't finish (an instance, or a failed AMI or snapshot, may remain); the
   workflow then runs its own cleanup.
 
+### IPv6-only smoke test
+
+If the variable `SMOKE_TEST_IPV6_ONLY_SUBNET_IDS` is set, the `smoke-test-ipv6` job runs the same test in that subnet
+(`IPV6_ONLY=1`), with the metadata service's IPv6 endpoint on ([why](ipv6-only.md)). It starts after all the normal smoke
+tests, because of the account's limit on Spot vCPUs, and tests only images that passed theirs.
+
+- **A red one means "look at it", not "image withdrawn".** No other job waits for it or looks at it, and it never tags,
+  deregisters or deletes an AMI. An image that fails it is promoted all the same.
+- **It also tests promoted images.** On `main` promotion starts at the same moment and is usually quicker. The role may
+  launch a promoted image, but not tag or delete it. The weekly rebuild is where a package update could break this.
+
+| What happens | Job | AMI |
+|---|---|---|
+| The checks pass | green | untouched |
+| The checks fail | red, exit code 1 | untouched |
+| The test couldn't run: no capacity, no login, or the AMI is gone or neither candidate nor promoted | red, exit code 2 | untouched |
+| The instance may still run | red, exit code 3, and the workflow cleans up | untouched |
+| The AMI is promoted or removed after the launch | the test goes on | as that left it |
+
+- The checks differ in two things: the default route must be IPv6 only, and cloud-init's warnings about its token requests
+  to the metadata service are accepted.
+- The tunnel goes to the instance's IPv6 address, given explicitly: older versions of the AWS CLI look up only the IPv4 one.
+  If the CLI refuses that, the test "couldn't run" (exit code 2), and says why.
+- It takes a minute or two per image, on a Spot instance of about $0.01 per hour.
+- Its result is in `smoke-test-ipv6.json` and `console-ipv6.log`, in an artifact of its own. The metrics don't use it.
+
+Locally: `IPV6_ONLY=1 SUBNET_IDS=<IPv6-only subnet> INSTANCE_CONNECT_ENDPOINT_ID=<endpoint> ...`, as below.
+
+### Setup
+
 One-time setup in the account (all free):
 1. A VPC with an IPv6 CIDR, one or more private subnets (one per AZ for more Spot choices) with an IPv6 CIDR,
    and an egress-only internet gateway with a `::/0` route in their route table.
@@ -221,7 +256,7 @@ One-time setup in the account (all free):
    Nor is `DeleteOnTermination` (IAM has no condition key for it); every launched volume must carry the
    `sal-ami:role=smoke-test` tag, and the sweep also deletes detached volumes with it. Likewise termination
    protection: the sweep may clear it (that attribute only, only to false) before terminating.
-   It can launch only candidate AMIs published from the run's own git ref (TIP `ref` claim), tag instances
+   It can launch only candidate and promoted AMIs published from the run's own git ref (TIP `ref` claim), tag instances
    and volumes `sal-ami:role=smoke-test`, terminate and read the console of only those, set only the
    `sal-ami:smoke-test` tag on its own candidate AMIs, and deregister/delete only those. A PR can change the
    workflow and tag its own AMI `passed`; that is harmless
@@ -230,6 +265,10 @@ One-time setup in the account (all free):
 4. Repository variables: `SMOKE_TEST_ROLE_ARN`, `SMOKE_TEST_SUBNET_IDS` (comma-separated),
    `SMOKE_TEST_SECURITY_GROUP_IDS`, and optionally `SMOKE_TEST_INSTANCE_CONNECT_ENDPOINT_ID` (default: the
    CLI finds the VPC's endpoint). Without the first three, the job is skipped.
+5. Optional, for the [IPv6-only smoke test](#ipv6-only-smoke-test): one or more IPv6-only subnets in the same VPC (one per
+   AZ for more Spot choices), with the same `::/0` route, in the variable `SMOKE_TEST_IPV6_ONLY_SUBNET_IDS`
+   (comma-separated). It needs `SMOKE_TEST_INSTANCE_CONNECT_ENDPOINT_ID` too, and that endpoint must be dual-stack: the
+   normal test uses it over IPv4.
 
 Locally, after `publish/publish.sh` (it reads `out/<distro>-<release>-<arch>/ami.json`):
 
@@ -255,7 +294,8 @@ On pushes, manual runs and the weekly scheduled run on `main`, the `promote` job
 Note the role's SSM permission is not tied to a particular AMI: "latest" is only as trustworthy as
 `promote.sh` and the workflow on `main`, which is why only `main` can assume the role.
 
-The parameter lives in the publishing region (regional copies come later). `promote.json` is in the job summary.
+The parameter lives in the publishing region (regional copies come later). `promote.json` is in the job summary. The
+image's sha256, from the AMI's tags, is in an annotation of the job, for the [release job](releases.md#what-is-checked).
 
 Setup: a third role, with [publish/iam/promote-policy.json](../publish/iam/promote-policy.json) and the trust
 policy [publish/iam/promote-trust-policy.json](../publish/iam/promote-trust-policy.json) (same placeholders as
@@ -276,12 +316,19 @@ and so one you published locally without `GITHUB_REF=refs/heads/main`:
 
     AWS_REGION=eu-north-1 publish/promote.sh ubuntu noble amd64   # -> out/ubuntu-noble-amd64/promote.json
 
+## Release (CI)
+
+After a weekly or manual run on `main`, the `release` job puts the images that were promoted in that run on a GitHub Release,
+compressed, with their manifests, checksums and notes on what changed since the last one. It needs no setup and has no AWS
+credentials. Every run makes a release of its own. What it checks, and what happens in a re-run: [releases.md](releases.md#a-release).
+
 ## Scheduled rebuilds and retention (CI)
 
 `build.yml` has two crons, which jobs tell apart by `github.event.schedule`:
 - hourly (`23 * * * *`): only the smoke-test instance sweep (see above);
 - weekly (`17 5 * * 1`, Monday 05:17 UTC): a full build of `main` (build → publish → smoke test → promote),
-  so promoted AMIs and "latest" pick up security updates without a push (principle 9), plus
+  so promoted AMIs and "latest" pick up security updates without a push (principle 9), then the
+  [release](#release-ci), plus
   `retire old promoted AMIs` and then `prune old main candidates`. A manual run
   (`gh workflow run build.yml --ref main`) does the same.
 
@@ -341,3 +388,69 @@ Locally (`DRY_RUN=1` lists what would go):
     AWS_REGION=eu-north-1 DRY_RUN=1 publish/prune-candidates.sh
     AWS_REGION=eu-north-1 DRY_RUN=1 GITHUB_REPOSITORY=owner/repo publish/delete-closed-pr-candidates.sh
     AWS_REGION=eu-north-1 DRY_RUN=1 publish/retire-promoted.sh
+
+## When an image reaches its end of life
+
+`eol` in [images.json](../images.json) is the last day upstream supports the release for free: the end of standard
+security maintenance for Ubuntu (Ubuntu Pro needs a subscription, so it doesn't count), the end of Debian LTS for Debian.
+After it a weekly rebuild would still look fresh, but contain no new fixes.
+[check-images.sh](../tests/check-images.sh) compares the date with the day of the run, in UTC:
+
+- From 60 days before it, every run that builds has a warning per image, with the date.
+- The last build is on the day itself. From the day after, the image is in none of the jobs, and the warning says so. The
+  other images go on as usual.
+- **Nothing is deleted.** "latest" keeps pointing at the last AMI until a maintainer does the steps below.
+
+The dates are from [distro-info-data](https://packages.debian.org/sid/distro-info-data) (`ubuntu.csv`: `eol`, `debian.csv`:
+`eol-lts`), checked on 2026-12-24 against [Ubuntu's release cycle](https://ubuntu.com/about/release-cycle), which gives
+only the month, and [Debian's releases](https://www.debian.org/releases/). If upstream moves a date, change it here too.
+
+Steps for a maintainer. They need admin rights on the repository and in the AWS account: no role of the pipeline can delete
+a parameter, and the one that retires AMIs keeps the newest three of every image and the one "latest" points at.
+
+A release ends for all its images at once: every architecture, and flavours such as `ubuntu-nano`. The commands take them
+from `images.json`, so run them in bash, in a checkout of `main`, with the release's name filled in. Start every session with:
+
+    release=noble
+    images=$(jq -r --arg release "$release" '.[] | select(.release == $release) | "\(.distro)/\(.release)/\(.arch)"' images.json)
+    echo "$images"
+
+Do them in this order. The images stay in `images.json` until the end, because their warning on every run is the only reminder
+that something is left to do.
+
+1. **On the last day**, take the images' build jobs out of `main`'s required checks. After it they never run, and every pull
+   request would wait for them. `gh api repos/<owner>/<repo>/rulesets` shows the ruleset's id.
+
+       r=repos/<owner>/<repo>/rulesets/<id>
+       gh api $r | jq --arg images "$images" '{name, target, enforcement, bypass_actors, conditions, rules}
+           | (.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks)
+             |= map(select(.context | gsub(" "; "/") | IN($images | split("\n")[]) | not))' > ruleset.json
+       gh api -X PUT $r --input ruleset.json
+
+2. **From the day after**, once the runs that still built the images are done (they could set "latest" again), delete the
+   "latest" parameters. New launches through `resolve:ssm:` fail from then on, which is the point:
+
+       for image in $images; do aws ssm delete-parameter --name /sal-ami/$image/latest; done
+
+3. Deprecate the AMIs: they still launch by id, but other accounts no longer find them in searches. First give them another
+   status. With `promoted`, the weekly `retire old promoted AMIs` would undo the deprecation of the newest three.
+
+       amis=$(aws ec2 describe-images --owners self --include-deprecated --include-disabled --output text \
+         --filters Name=tag:sal-ami:release,Values=$release Name=tag:sal-ami:git-ref,Values=refs/heads/main \
+         --query 'Images[].[ImageId]')
+       for ami in $amis; do
+         aws ec2 create-tags --resources $ami --tags Key=sal-ami:status,Value=retired
+         aws ec2 enable-image-deprecation --image-id $ami --deprecate-at $(date -u -d '+5 minutes' +%FT%TZ)
+       done
+
+   This takes all flavours and architectures, and candidates that were never promoted too. The weekly run leaves AMIs with
+   the status `retired` alone, and their snapshots as long as the AMIs exist.
+4. After a grace period (the pipeline's own is 30 days), deregister them. This can't be undone; running instances are not affected.
+   Set `amis` again as in step 3, then:
+
+       for ami in $amis; do aws ec2 deregister-image --image-id $ami; done
+
+   Leave the snapshots: they are still tagged `candidate`, so the next weekly
+   [`prune old main candidates`](#scheduled-rebuilds-and-retention-ci) deletes them once no AMI uses them.
+5. **Last**, remove the images from `images.json`, the `size-budgets` files and the README with a pull request. That ends the
+   warnings.

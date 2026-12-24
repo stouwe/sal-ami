@@ -31,7 +31,7 @@ run() {
   rm -f "$TMP/calls" "$TMP/out/d-r-amd64/smoke-test.json"
   printf 'available\tx86_64\t%s\t%s\tsnap-1\t%s\t%s\n' "$3" "$5" "$4" "$6" >"$TMP/image"
   PATH="$TMP/bin:$PATH" FAKE=$TMP GITHUB_ACTIONS='' GITHUB_REF=$7 GITHUB_SHA=$8 AWS_REGION=x SUBNET_IDS=s \
-    SECURITY_GROUP_IDS=g "$TMP/tests/ec2-smoke.sh" d r amd64 >"$TMP/log" 2>&1 || rc=$?
+    SECURITY_GROUP_IDS=g INSTANCE_CONNECT_ENDPOINT_ID=e "$TMP/tests/ec2-smoke.sh" d r amd64 >"$TMP/log" 2>&1 || rc=$?
   if [[ $rc == 0 && ! -f "$TMP/calls" ]] &&
      [[ $(jq -r .result "$TMP/out/d-r-amd64/smoke-test.json") == already-promoted ]]; then got=skip
   elif [[ $rc != 0 && -s "$TMP/calls" ]]; then got=tested
@@ -41,6 +41,7 @@ run() {
 }
 
 run "promoted by this commit: skipped"      skip    promoted  passed $main c1 $main c1
+IPV6_ONLY=1 run "promoted by this commit, IPV6_ONLY: tested" tested promoted passed $main c1 $main c1
 run "candidate: tested"                     tested  candidate None   $main c1 $main c1
 run "candidate already passed: tested"      tested  candidate passed $main c1 $main c1
 run "PR candidate: tested"                  tested  candidate None   refs/pull/1/merge c1 refs/pull/1/merge c2

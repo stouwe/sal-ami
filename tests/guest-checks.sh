@@ -3,11 +3,11 @@
 # Every check runs; the script exits non-zero if any failed.
 # Usage: bash -s -- <boot: first|second> <hostname> <instance-id> <root-dev> <min-root-mib> [region] [ntp-server]
 # Env (from the distro config's TEST_*, see distros/ubuntu/config.sh; defaults are Ubuntu's):
-#   SAL_USER, SAL_KERNEL, SAL_APT_HOST, SAL_INIT, SAL_NO_MODULES, SAL_NO_PING
+#   SAL_USER, SAL_KERNEL, SAL_APT_HOST, SAL_INIT, SAL_NO_MODULES, SAL_NO_PING; SAL_IPV6_ONLY=1 in an IPv6-only subnet
 set -uo pipefail
 BOOT=$1 WANT_HOST=$2 WANT_IID=$3 WANT_ROOT=$4 MIN_ROOT_MIB=$5 WANT_REGION=${6:-us-east-1} WANT_NTP=${7:-169.254.169.123}
 SAL_USER=${SAL_USER:-ubuntu} SAL_KERNEL=${SAL_KERNEL:--aws$} SAL_APT_HOST=${SAL_APT_HOST:-archive.ubuntu.com}
-SAL_INIT=${SAL_INIT:-cloud-init} SAL_NO_MODULES=${SAL_NO_MODULES:-} SAL_NO_PING=${SAL_NO_PING:-}
+SAL_INIT=${SAL_INIT:-cloud-init} SAL_NO_MODULES=${SAL_NO_MODULES:-} SAL_NO_PING=${SAL_NO_PING:-} SAL_IPV6_ONLY=${SAL_IPV6_ONLY:-0}
 FAILS=0
 ok()   { echo "PASS $1: $2"; }
 bad()  { echo "FAIL $1: $2"; FAILS=$((FAILS + 1)); }
@@ -24,12 +24,18 @@ iid='' region=''
 case "$SAL_INIT" in
 cloud-init)
 # Finished without errors or warnings ("recoverable errors").
+# In an IPv6-only subnet one kind of warning is normal: cloud-init asks the metadata service for a token over an address
+# that doesn't work yet, and says so for every try. Those are left out, only there, however cloud-init words them.
 ci=$(timeout 300 cloud-init status --wait --format json 2>/dev/null)
-ci_summary=$(python3 - "$ci" <<'EOF'
+ci_summary=$(python3 - "$ci" "$SAL_IPV6_ONLY" <<'EOF'
 import json, sys
 s = json.loads(sys.argv[1] or "{}")
 errs = s.get("errors") or []
-rec = {k: v for k, v in (s.get("recoverable_errors") or {}).items() if v}
+def expected(warning):
+    address = "fd00:ec2::254" in warning or "169.254.169.254" in warning
+    return sys.argv[2] == "1" and address and "token" in warning.lower()
+rec = {k: [w for w in v if not expected(w)] for k, v in (s.get("recoverable_errors") or {}).items()}
+rec = {k: v for k, v in rec.items() if v}
 print("status=%s errors=%d recoverable=%s" % (s.get("status"), len(errs), json.dumps(rec, sort_keys=True)))
 EOF
 )
@@ -84,8 +90,15 @@ gap=$(( $(sudo -n blockdev --getsize64 "$src") - $(sudo -n dumpe2fs -h "$src" 2>
 # Networking: network config from IMDS (written by the first-boot system), default route, DNS via resolved stub.
 if [[ $SAL_INIT == cloud-init ]]; then
   check netplan present "$(ls /etc/netplan/50-cloud-init.yaml >/dev/null 2>&1 && echo present)"
+  # Nobody attached an interface, so if cloud-init's hook for that ran, it took the interface the instance booted with for a
+  # new one (lib/bootstrap.sh). Its udev rule is there from the second boot on. Zero: not started in this boot.
+  [[ $BOOT == first ]] || check no-hotplug-at-boot 0 "$(systemctl show -P ExecMainStartTimestampMonotonic cloud-init-hotplugd.service)"
 fi
-check default-route present "$(ip -4 route show default | grep -q . && echo present)"
+if [[ $SAL_IPV6_ONLY == 1 ]]; then   # EC2 gives a link-local IPv4 address there, for its own services, but no way out
+  check default-route "IPv6 only" "$(ip -6 route show default | grep -q . && echo IPv6)$(ip -4 route show default | grep -q . && echo ' and IPv4' || echo ' only')"
+else
+  check default-route present "$(ip -4 route show default | grep -q . && echo present)"
+fi
 check resolv-conf /run/systemd/resolve/stub-resolv.conf "$(readlink -f /etc/resolv.conf)"
 # DNS and the package mirror are outside the image, and one that fails its checks on EC2 is deleted. So those
 # two get three tries, 10 and 20 s apart: a hiccup passes, a broken configuration fails all of them.
@@ -95,6 +108,14 @@ for wait in 10 20 0; do
   echo "INFO dns: no answer for $SAL_APT_HOST, trying again in $wait s"; sleep "$wait"
 done
 check dns ok "$dns"
+
+# The boot doesn't wait for checks and lookups that nobody in a VPC answers (lib/bootstrap.sh, distros/debian/config.sh).
+# The interface with a default route, IPv4 or else IPv6: an IPv6-only subnet gives no IPv4 one.
+nic=$({ ip -4 -o route show default; ip -6 -o route show default; } | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n 1)
+check no-ipv6-dad 0 "$(cat "/proc/sys/net/ipv6/conf/$nic/accept_dad" 2>&1)"
+# What is in effect: "resolvectl llmnr" shows the interface's own setting on Debian 12, also when it is off for all.
+scopes=$(resolvectl status "$nic" 2>&1 | sed -n 's/^ *Current Scopes: //p')
+[[ -n $scopes && $scopes != *LLMNR* ]] && ok no-llmnr "$scopes" || bad no-llmnr "scopes of $nic: '$scopes'"
 
 # Unprivileged ping: needs the file capability on ping (kept by the build) or net.ipv4.ping_group_range.
 if [[ -z $SAL_NO_PING ]]; then check ping ok "$(ping -c1 -W5 127.0.0.1 >/dev/null 2>&1 && echo ok)"; fi
@@ -169,6 +190,24 @@ echo "INFO kernel: $(uname -r)"
 echo "INFO boot time: $(systemd-analyze 2>&1 | head -1)"
 # The same times, for tests/ec2-smoke.sh: microseconds since the kernel started (doc/metrics.md).
 systemctl show -p UserspaceTimestampMonotonic -p FinishTimestampMonotonic | sed 's/^/METRIC /'
+# When a login with the key of an EC2 key pair could first work, which is the last of these: sshd listens (or ssh.socket
+# for it), systemd-user-sessions has lifted the refusal of everybody but root, and the keys are installed. With cloud-init
+# the second waits for the third. sal-init only holds up ssh.service, not a socket. Not recorded if one of them is unknown.
+# The smoke test's own key on a sal-init image comes later, with its user-data script. That is the test's doing, not the
+# image's, so it is not counted.
+unit=ssh.service; [[ $(systemctl is-active ssh.socket) != active ]] || unit=ssh.socket
+units=("$unit" systemd-user-sessions.service); [[ $SAL_INIT != sal-init ]] || units+=(sal-init.service)
+times=$(systemctl show -P ActiveEnterTimestampMonotonic "${units[@]}" | grep . | sort -n)
+[[ $(head -n 1 <<<"$times") -eq 0 ]] || echo "METRIC LoginPossibleTimestampMonotonic=$(tail -n 1 <<<"$times")"
+# Where the boot's time went. For whoever looks into a slow boot in a CI log: no check reads it.
+echo "INFO slowest units:"; systemd-analyze blame --no-pager 2>&1 | head -n 15 | sed 's/^/  /'
+echo "INFO what the end of the boot waited for:"; systemd-analyze critical-chain --no-pager 2>&1 | grep -v '^The time' | sed 's/^/  /'
+echo "INFO what $unit waited for:"; systemd-analyze critical-chain "$unit" --no-pager 2>&1 | grep -v '^The time' | sed 's/^/  /'
+if [[ $SAL_INIT == cloud-init ]]; then
+  echo "INFO slowest cloud-init steps of this boot:"
+  # cloud-init lists all boots in its log, this one last.
+  cloud-init analyze blame 2>&1 | awk '/^-- Boot Record/ {n = 0} /^ / {line[n++] = $0} END {for (i = 0; i < n && i < 10; i++) print line[i]}'
+fi
 echo "INFO root: $src $((size / 1048576)) MiB, $(df -m --output=avail / | tail -1 | tr -d ' ') MiB free"
 echo "INFO journal errors this boot: $(sudo -n journalctl -b -p err --no-pager -q | wc -l)"
 sudo -n journalctl -b -p err --no-pager -q | sed 's/^/  /' | head -20
