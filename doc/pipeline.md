@@ -337,41 +337,52 @@ The dates are from [distro-info-data](https://packages.debian.org/sid/distro-inf
 `eol-lts`), checked on 2026-12-24 against [Ubuntu's release cycle](https://ubuntu.com/about/release-cycle), which gives
 only the month, and [Debian's releases](https://www.debian.org/releases/). If upstream moves a date, change it here too.
 
-Steps for a maintainer, with Ubuntu 24.04 as the example. They need admin rights on the repository and in the AWS account: no
-role of the pipeline can delete a parameter, and the one that retires AMIs keeps the newest three of every image and the
-one "latest" points at.
+Steps for a maintainer. They need admin rights on the repository and in the AWS account: no role of the pipeline can delete
+a parameter, and the one that retires AMIs keeps the newest three of every image and the one "latest" points at.
 
-1. **On the last day**, take the image's build jobs out of `main`'s required checks. After it they never run, and every pull
+A release ends for all its images at once: every architecture, and flavours such as `ubuntu-nano`. The commands take them
+from `images.json`, so run them in bash, in a checkout of `main`, with the release's name filled in. Start every session with:
+
+    release=noble
+    images=$(jq -r --arg release "$release" '.[] | select(.release == $release) | "\(.distro)/\(.release)/\(.arch)"' images.json)
+    echo "$images"
+
+Do them in this order. The images stay in `images.json` until the end, because their warning on every run is the only reminder
+that something is left to do.
+
+1. **On the last day**, take the images' build jobs out of `main`'s required checks. After it they never run, and every pull
    request would wait for them. `gh api repos/<owner>/<repo>/rulesets` shows the ruleset's id.
 
        r=repos/<owner>/<repo>/rulesets/<id>
-       gh api $r | jq '{name, target, enforcement, bypass_actors, conditions, rules}
+       gh api $r | jq --arg images "$images" '{name, target, enforcement, bypass_actors, conditions, rules}
            | (.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks)
-             |= map(select(.context | IN("ubuntu noble amd64", "ubuntu noble arm64") | not))' > ruleset.json
+             |= map(select(.context | gsub(" "; "/") | IN($images | split("\n")[]) | not))' > ruleset.json
        gh api -X PUT $r --input ruleset.json
 
-2. Remove the image from `images.json`, `size-budgets` and the README with a pull request. `ubuntu-nano` has its own
-   entries, with the same date. Wait until the runs on `main` that still built the image are done.
-3. Delete its "latest" parameter, one per arch. New launches through `resolve:ssm:` fail from then on, which is the point:
+2. **From the day after**, once the runs that still built the images are done (they could set "latest" again), delete the
+   "latest" parameters. New launches through `resolve:ssm:` fail from then on, which is the point:
 
-       aws ssm delete-parameter --name /sal-ami/ubuntu/noble/amd64/latest
+       for image in $images; do aws ssm delete-parameter --name /sal-ami/$image/latest; done
 
-4. Deprecate its AMIs: they still launch by id, but other accounts no longer find them in searches. First give them another
+3. Deprecate the AMIs: they still launch by id, but other accounts no longer find them in searches. First give them another
    status. With `promoted`, the weekly `retire old promoted AMIs` would undo the deprecation of the newest three.
 
        amis=$(aws ec2 describe-images --owners self --include-deprecated --include-disabled --output text \
-         --filters Name=tag:sal-ami:distro,Values=ubuntu Name=tag:sal-ami:release,Values=noble \
-           Name=tag:sal-ami:git-ref,Values=refs/heads/main --query 'Images[].[ImageId]')
+         --filters Name=tag:sal-ami:release,Values=$release Name=tag:sal-ami:git-ref,Values=refs/heads/main \
+         --query 'Images[].[ImageId]')
        for ami in $amis; do
          aws ec2 create-tags --resources $ami --tags Key=sal-ami:status,Value=retired
          aws ec2 enable-image-deprecation --image-id $ami --deprecate-at $(date -u -d '+5 minutes' +%FT%TZ)
        done
 
-   This takes both architectures, and candidates that were never promoted too.
-5. After a grace period (the pipeline's own is 30 days), deregister them. This can't be undone; running instances are not affected.
-   Set `amis` again as in step 4, then:
+   This takes all flavours and architectures, and candidates that were never promoted too. The weekly run leaves AMIs with
+   the status `retired` alone, and their snapshots as long as the AMIs exist.
+4. After a grace period (the pipeline's own is 30 days), deregister them. This can't be undone; running instances are not affected.
+   Set `amis` again as in step 3, then:
 
        for ami in $amis; do aws ec2 deregister-image --image-id $ami; done
 
    Leave the snapshots: they are still tagged `candidate`, so the next weekly
    [`prune old main candidates`](#scheduled-rebuilds-and-retention-ci) deletes them once no AMI uses them.
+5. **Last**, remove the images from `images.json`, the `size-budgets` files and the README with a pull request. That ends the
+   warnings.

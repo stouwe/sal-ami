@@ -62,8 +62,9 @@ The pipeline puts the newest tested image in the SSM parameter `/sal-ami/<distro
 | `debian/bookworm` | Debian 12 | 2028-06-30 (LTS) |
 | `debian/trixie` | Debian 13 | 2030-06-30 (LTS) |
 
-That is the last day upstream publishes free updates for the release (for Debian including LTS). After it, the image is
-[no longer built](doc/pipeline.md#when-an-image-reaches-its-end-of-life).
+That is the last day upstream publishes free updates for the release (for Debian including LTS). After it there are no new
+AMIs, and a maintainer [removes the "latest" parameter](doc/pipeline.md#when-an-image-reaches-its-end-of-life): launches
+through `resolve:ssm:` then fail, so move to a newer release before that day.
 
     aws ssm get-parameter --name /sal-ami/ubuntu/noble/arm64/latest --query Parameter.Value --output text
 
