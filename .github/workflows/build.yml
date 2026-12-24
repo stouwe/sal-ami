@@ -51,6 +51,7 @@ jobs:
 
   # The images to build, from images.json, as the matrices of the four jobs below. Same `if` as
   # build-and-boot. A matrix job's `if` is evaluated first, so a skipped job never reads an empty output.
+  # Images past their end of life are left out, with a warning on the run (doc/pipeline.md).
   plan:
     name: plan
     if: github.event.action != 'closed' && (github.event_name != 'schedule' || github.event.schedule == '17 5 * * 1')

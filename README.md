@@ -1,6 +1,6 @@
 # sal-ami
 
-**Thinly sliced Linux images.** Ubuntu 24.04, Ubuntu 26.04 and Debian 13 as AMIs that fit a **1 GiB** root volume, the
+**Thinly sliced Linux images.** Ubuntu 24.04 and 26.04, and Debian 12 and 13, as AMIs that fit a **1 GiB** root volume, the
 smallest EBS offers. The official images need 8 GiB. For amd64 and arm64 (Graviton).
 
 They are still servers you know: the distro's own kernel and packages, `apt`, cloud-init, systemd and SSH.
@@ -53,7 +53,18 @@ locally (below) and register it with [publish/publish.sh](publish/publish.sh), w
 ([how](doc/pipeline.md#publish-ci)). It prints the AMI id to launch.
 
 The pipeline puts the newest tested image in the SSM parameter `/sal-ami/<distro>/<release>/<arch>/latest`, with
-`ubuntu/noble` (24.04), `ubuntu/resolute` (26.04), the same two under `ubuntu-nano`, `debian/trixie` (13) or `debian-nano/trixie`, and `amd64` or `arm64`:
+`amd64` or `arm64` as the arch and one of these:
+
+| `<distro>/<release>` | Image | Supported until |
+| --- | --- | --- |
+| `ubuntu/noble`, `ubuntu-nano/noble` | Ubuntu 24.04 | 2029-05-31 |
+| `ubuntu/resolute`, `ubuntu-nano/resolute` | Ubuntu 26.04 | 2031-05-29 |
+| `debian/bookworm` | Debian 12 | 2028-06-30 (LTS) |
+| `debian/trixie`, `debian-nano/trixie` | Debian 13 | 2030-06-30 (LTS) |
+
+That is the last day upstream publishes free updates for the release (for Debian including LTS). After it there are no new
+AMIs, and a maintainer [removes the "latest" parameter](doc/pipeline.md#when-an-image-reaches-its-end-of-life): launches
+through `resolve:ssm:` then fail, so move to a newer release before that day.
 
     aws ssm get-parameter --name /sal-ami/ubuntu/noble/arm64/latest --query Parameter.Value --output text
 
