@@ -68,6 +68,8 @@ Launch it on a 1 GiB volume:
 - Kernel upgrades fit on 1 GiB, one after another: [measured for every image](doc/upgrade-test.md), and repeated in CI, but
   a failure there doesn't stop a release. To make room, `apt-get` removes old kernels by itself. There is no room to count on for your own data: if you store any, take 2 GiB or more.
 - Security updates are not installed automatically. The images are rebuilt every week.
+- In an IPv6-only subnet, add `--metadata-options "HttpTokens=required,HttpEndpoint=enabled,HttpProtocolIpv6=enabled"`. Without it
+  every boot of the images with cloud-init takes 4 minutes longer ([more](doc/ipv6-only.md)).
 - UEFI only: Nitro instance types that support UEFI, so not t2 or m4.
 
 ## Build and test locally
@@ -91,6 +93,7 @@ arm64 hosts, reproducible builds and what is tested: [doc/building.md](doc/build
 - [Image size](doc/size.md): what the Ubuntu images leave out, what that affects, and how to get it back
 - [Debian](doc/debian.md): how the Debian images differ from the Ubuntu ones and from Debian's own
 - [Upgrade test](doc/upgrade-test.md): kernel upgrades on 1 GiB, the settings that make them fit, and what those cost
+- [IPv6-only subnets](doc/ipv6-only.md): how to launch there, and what doesn't work
 - [Building and testing locally](doc/building.md), and adding a release or distro
 - [Pipeline](doc/pipeline.md): publishing, EC2 smoke test, promotion, retention, and the AWS setup
 - [Project principles](doc/project_principles.md): the design rules, and what is where in the repository

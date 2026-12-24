@@ -99,17 +99,15 @@ in between waits rather than being refused.
 
 ### IPv6-only subnets
 
-The metadata service has an IPv4 address (169.254.169.254) and an IPv6 one (fd00:ec2::254). **EC2 turns the IPv6 one off
-by default, also in an IPv6-only subnet.** Launch with
-`--metadata-options "HttpEndpoint=enabled,HttpProtocolIpv6=enabled"` there (Nitro instances only).
+nano works there [without any option](ipv6-only.md): EC2 gives the instance a link-local IPv4 address, so the metadata
+service answers over IPv4.
 
-sal-init tries IPv4 first. It tries IPv6 when IPv4 has failed for 1.5 s, or when an IPv4 request timed out (5 s), and
-from then on in the pauses between the IPv4 tries. The time limits are the same as with one address. The first one that
-answers is used for the rest of that boot. An error over IPv4 counts as an answer. Over IPv6 only a token does: a refusal
-may just mean that the IPv6 address is off. If neither answers, the warning says what happened with each, and
-`sal-init.service` fails and tries again on the next boot, also if the metadata service is disabled on purpose.
-
-Not tested on EC2 yet.
+sal-init can also use the service's IPv6 address (fd00:ec2::254), if that is turned on for the instance
+(`HttpProtocolIpv6=enabled`). It tries IPv4 first. It tries IPv6 when IPv4 has failed for 1.5 s, or when an IPv4 request
+timed out (5 s), and from then on in the pauses between the IPv4 tries. The time limits are the same as with one address.
+The first one that answers is used for the rest of that boot. An error over IPv4 counts as an answer. Over IPv6 only a
+token does. If neither answers, the warning says what happened with each, and `sal-init.service` fails and tries again on
+the next boot. EC2 has not needed this so far; it is tested with a fake service only.
 
 ## Kernel and bootloader
 
@@ -236,6 +234,5 @@ no user-data:
 - The console output has the host key fingerprints, and they match the key sshd presents. For this one the new
   sal-init was copied onto the instance, its record removed, and the instance rebooted.
 
-Not tested on EC2: [IPv6-only subnets](#ipv6-only-subnets). In QEMU, on a network with IPv6 only and a fake metadata
-service and time server on EC2's IPv6 addresses, the first boot installed the login key, ran the script and set the
-clock (noble, amd64, 2026-12-24, by hand).
+In an [IPv6-only subnet](ipv6-only.md), nano noble and resolute were set up over IPv4 at once, with the metadata service's
+IPv6 endpoint on or off (noble; resolute only with it on). CI tests it with the endpoint on.
