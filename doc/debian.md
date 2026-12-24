@@ -21,7 +21,7 @@ Debian LTS counts as support here: its updates are free and come through the sam
 | trixie amd64 | 297 | 231 |
 | trixie arm64 | 345 | 231 |
 | bookworm amd64 | 372 | 229 |
-| bookworm arm64 | about 395, not measured yet | 229 |
+| bookworm arm64 | 394 | 229 |
 
 On trixie, arm64 is larger mostly because its kernel image is not compressed (30 MB against 12) and its libraries are
 aligned to 64 KiB pages.

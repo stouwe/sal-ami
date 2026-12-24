@@ -4,8 +4,7 @@
 `apt-get dist-upgrade` can install one kernel upgrade after another, without `clean` or `autoremove`, whether or not
 they reboot in between.
 
-**Tested**: three kernel upgrades in a row with a full journal, in QEMU, for all images (2026-12-23 and 24), except
-bookworm and debian-nano on arm64, whose first CI runs are still to come. CI repeats
+**Tested**: three kernel upgrades in a row with a full journal, in QEMU, for all images (2026-12-23 and 24). CI repeats
 that on every run that builds them, with as many new kernels as came out in the 12 weeks it covers; it warns when that
 is fewer than three.
 

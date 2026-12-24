@@ -226,8 +226,8 @@ Debian 13 (trixie), amd64 and arm64. Log in as `admin`. All of the above holds, 
 - **Rebuilding GRUB** as above doesn't install Python.
 - **Also missing**, compared with the standard Debian image: `gdisk`, `eject` and `locales` (the locale is `C.UTF-8`).
 
-arm64 is built the same way, and its kernel has the same drivers built in. It uses ~205 MiB: CI measured
-187 without the converters for character sets, which take 19 there, against 8 on amd64. Its kernel image isn't compressed
+arm64 is built the same way, and its kernel has the same drivers built in. It uses 205 MiB, of which
+the converters for character sets take 19, against 8 on amd64. Its kernel image isn't compressed
 and its libraries are aligned to 64 KiB pages. Only CI runs it.
 
 ## Size
