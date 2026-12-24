@@ -78,6 +78,15 @@ EOS
 distro_pre_install() {
   # cloud-init settings that differ from the Debian package's.
   install -D -m 644 "$DISTRO_DIR/cloud-init.cfg" "$MNT/etc/cloud/cloud.cfg.d/10_sal-ami.cfg"
+  # LLMNR looks up names without a dot by asking the local network. Debian's systemd-resolved has it on, Ubuntu's
+  # doesn't. In a VPC nobody answers, so each such name costs seconds. cloud-init looks up two before the network
+  # is configured (in case the metadata service has another name), which held up SSH by 5 s on every boot.
+  mkdir -p "$MNT/etc/systemd/resolved.conf.d"
+  cat > "$MNT/etc/systemd/resolved.conf.d/60-sal-ami.conf" <<'EOT'
+# sal-ami: no name lookups by multicast (LLMNR), which a VPC doesn't carry.
+[Resolve]
+LLMNR=no
+EOT
   # Let upgrades of the GRUB package update the fallback loader too; see bootloader_defaults in lib/bootloader.sh.
   echo "$GRUB_PKG grub2/force_efi_extra_removable boolean true" | chroot "$MNT" debconf-set-selections
 }

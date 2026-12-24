@@ -138,7 +138,62 @@ EOT
 [Time]
 FallbackNTP=169.254.169.123
 EOT
+  bootstrap_boot_time
   bootstrap_upgrade_space
+}
+
+# Waits at boot that have no use on EC2 (doc/boot-time.md has the measurements).
+bootstrap_boot_time() {
+  # Duplicate address detection: the kernel asks the network whether someone else has the interface's IPv6 address
+  # before using it. That takes 1 to 2 s on every boot, systemd-networkd reports the network as up only afterwards,
+  # and cloud-init, and with it SSH, waits for that. In a VPC it can't find anything: AWS assigns the addresses, and an
+  # instance's neighbours don't see its packets. "en*" is udev's name for EC2's network interfaces. Others, such as
+  # bridges and containers, keep the kernel's default.
+  mkdir -p "$MNT/etc/sysctl.d"
+  cat > "$MNT/etc/sysctl.d/60-sal-ami.conf" <<'EOT'
+# sal-ami: use IPv6 addresses of EC2's network interfaces at once, without duplicate address detection.
+net.ipv6.conf.en*.accept_dad = 0
+EOT
+
+  # cloud-init gets an address with dhcpcd before it reads the instance's metadata, on every boot. dhcpcd first waits a
+  # random time of up to 2 s, so that machines that start together don't flood a DHCP server. In a VPC each
+  # instance gets its answer from its own host. There is no conf.d directory, so this edits the package's file: should an
+  # update change that file too, dpkg asks which one to keep.
+  if [[ -f "$MNT/etc/dhcpcd.conf" ]]; then
+    cat >> "$MNT/etc/dhcpcd.conf" <<'EOT'
+
+# sal-ami: don't wait up to 2 s before the first request.
+nodelay
+EOT
+  fi
+
+  # ec2-instance-connect publishes the instance's SSH host keys at every boot, for clients that check them. It
+  # sends them to an address that has IPv4 only, so without IPv4 access to the internet it gives up after 5 s. The
+  # end of the boot, and cloud-init's last stage with the user-data scripts, waited for that. With "exec" the
+  # unit counts as started once the script runs. Nothing else depends on it.
+  local unit=ec2-instance-connect-harvest-hostkeys.service
+  if [[ -f "$MNT/usr/lib/systemd/system/$unit" ]]; then
+    mkdir -p "$MNT/etc/systemd/system/$unit.d"
+    cat > "$MNT/etc/systemd/system/$unit.d/60-sal-ami.conf" <<'EOT'
+# sal-ami: publish the host keys in the background, don't hold up the boot.
+[Service]
+Type=exec
+EOT
+  fi
+
+  # cloud-init configures network interfaces that are attached while the instance runs: a udev rule reports every new one
+  # through this socket. At boot udev also announces the interfaces that are already there, and cloud-init means to miss
+  # those, because the socket isn't open yet. In a fast boot it is: then cloud-init "adds" the primary interface again,
+  # and runs "netplan apply" every 5 s for half a minute. So open it only when udev has handled those events. (-: a
+  # timeout is no reason to do without the socket.)
+  if [[ -f "$MNT/usr/lib/systemd/system/cloud-init-hotplugd.socket" ]]; then
+    mkdir -p "$MNT/etc/systemd/system/cloud-init-hotplugd.socket.d"
+    cat > "$MNT/etc/systemd/system/cloud-init-hotplugd.socket.d/60-sal-ami.conf" <<'EOT'
+# sal-ami: first let udev finish with the interfaces that were there at boot. They are not new.
+[Socket]
+ExecStartPre=-/usr/bin/udevadm settle --timeout=30
+EOT
+  fi
 }
 
 # Settings that let an instance on a 1 GiB volume take kernel upgrades for as long as it runs, for someone who
