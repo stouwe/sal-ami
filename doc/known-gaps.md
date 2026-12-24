@@ -101,9 +101,10 @@ To replace it on a standard image by one that GRUB's own tools maintain:
 
     sudo apt-get update
     sudo apt-get install grub-pc-bin
-    sudo grub-install --target=i386-pc /dev/nvme0n1
+    disk=/dev/$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")   # the disk the root is on: not always nvme0n1
+    sudo grub-install --target=i386-pc "$disk"
 
-It takes about 6 MiB. It warns that the BIOS boot partition is under 1 MiB; the image fits all the same. Repeat the last line after an update of `grub-pc-bin`.
+It takes about 6 MiB. It warns that the BIOS boot partition is under 1 MiB; the image fits all the same. Repeat the last two lines after an update of `grub-pc-bin`.
 Tested in QEMU on Ubuntu 24.04, Debian 12 and 13: the system then boots by BIOS, and still by UEFI. For nano, see
 [nano.md](nano.md#kernel-and-bootloader).
 

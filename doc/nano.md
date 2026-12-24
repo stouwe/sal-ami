@@ -163,7 +163,8 @@ And the one for legacy BIOS (amd64 only), which matters on instance types that b
     sudo cp /usr/lib/grub/i386-pc/boot.img /var/tmp/grub
     sudo grub-mkimage -O i386-pc -p '(,gpt1)/EFI/BOOT' -o /var/tmp/grub/core.img biosdisk \
       normal part_gpt fat ext2 search search_fs_uuid linux gzio echo ls cat test reboot halt serial terminal
-    sudo /usr/lib/grub/i386-pc/grub-bios-setup -d /var/tmp/grub /dev/nvme0n1
+    disk=/dev/$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")   # the disk the root is on: not always nvme0n1
+    sudo /usr/lib/grub/i386-pc/grub-bios-setup -d /var/tmp/grub "$disk"
     sudo rm -r /var/tmp/grub
     sudo apt-get purge --autoremove grub-pc-bin grub2-common grub-common
 
