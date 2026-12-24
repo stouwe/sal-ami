@@ -155,18 +155,6 @@ bootstrap_boot_time() {
 net.ipv6.conf.en*.accept_dad = 0
 EOT
 
-  # cloud-init gets an address with dhcpcd before it reads the instance's metadata, on every boot. dhcpcd first waits a
-  # random time of up to 2 s, so that machines that start together don't flood a DHCP server. In a VPC each
-  # instance gets its answer from its own host. There is no conf.d directory, so this edits the package's file: should an
-  # update change that file too, dpkg asks which one to keep.
-  if [[ -f "$MNT/etc/dhcpcd.conf" ]]; then
-    cat >> "$MNT/etc/dhcpcd.conf" <<'EOT'
-
-# sal-ami: don't wait up to 2 s before the first request.
-nodelay
-EOT
-  fi
-
   # ec2-instance-connect publishes the instance's SSH host keys at every boot, for clients that check them. It
   # sends them to an address that has IPv4 only, so without IPv4 access to the internet it gives up after 5 s. The
   # end of the boot, and cloud-init's last stage with the user-data scripts, waited for that. With "exec" the

@@ -110,7 +110,6 @@ check ntp-server FallbackNTP=169.254.169.123 \
 # No waits at boot that have no use on EC2 (bootstrap_boot_time in lib/bootstrap.sh). The guest checks look at the network
 # interface's setting. Here only what goes unnoticed in QEMU, or could be lost with a package's file.
 if [[ $TEST_INIT == cloud-init ]]; then
-  check dhcpcd-nodelay nodelay "$(grep -x nodelay "$MNT/etc/dhcpcd.conf" 2>/dev/null)"
   check hotplug-settle 1 "$(grep -c '^ExecStartPre=.*udevadm settle' "$MNT/etc/systemd/system/cloud-init-hotplugd.socket.d/60-sal-ami.conf" 2>/dev/null)"
 fi
 unit=ec2-instance-connect-harvest-hostkeys.service
