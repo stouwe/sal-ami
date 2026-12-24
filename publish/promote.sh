@@ -3,7 +3,7 @@
 # stays "candidate": AWS won't delete a snapshot an AMI uses), and point the SSM "latest" parameter for its distro/release/arch at the newest promoted AMI.
 # Usage: publish/promote.sh <distro> <release> <arch>     e.g. publish/promote.sh ubuntu noble amd64
 # Input:  out/<distro>-<release>-<arch>/ami.json   (from publish/publish.sh), or AMI_ID=ami-...
-# Output: out/<distro>-<release>-<arch>/promote.json
+# Output: out/<distro>-<release>-<arch>/promote.json   (publish/release.py releases what it calls promoted)
 # Env:    AWS_REGION, SSM_PREFIX (default /sal-ami; the promote policy allows only parameter/sal-ami/*).
 #         The parameter is $SSM_PREFIX/<distro>/<release>/<arch>/latest (data type aws:ec2:image).
 #
@@ -41,9 +41,9 @@ fi
 [[ "$AMI" =~ ^ami-[0-9a-f]+$ ]] || die "not an AMI id: $AMI"
 
 tag() { printf "Tags[?Key=='sal-ami:%s'].Value|[0]" "$1"; }
-read -r STATE IMG_DISTRO IMG_RELEASE IMG_ARCH IMG_REF IMG_STATUS IMG_SMOKE IMG_COMMIT NAME < <(
+read -r STATE IMG_DISTRO IMG_RELEASE IMG_ARCH IMG_REF IMG_STATUS IMG_SMOKE IMG_COMMIT IMG_SHA NAME < <(
   aws ec2 describe-images --owners self --image-ids "$AMI" --output text --query "Images[0].[State,\
-$(tag distro),$(tag release),$(tag arch),$(tag git-ref),$(tag status),$(tag smoke-test),$(tag source-commit),Name]") ||
+$(tag distro),$(tag release),$(tag arch),$(tag git-ref),$(tag status),$(tag smoke-test),$(tag source-commit),$(tag image-sha256),Name]") ||
   die "cannot describe $AMI"
 [[ "$STATE" == available ]] || die "$AMI is $STATE, not available"
 [[ "$IMG_DISTRO/$IMG_RELEASE/$IMG_ARCH" == "$DISTRO/$RELEASE/$ARCH" ]] ||
@@ -127,6 +127,6 @@ fi
 
 mkdir -p "$OUT"
 jq -n --arg image_id "$AMI" --arg name "$NAME" --arg region "$AWS_REGION" --arg parameter "$PARAM" \
-  --arg latest "$NEWEST_AMI" '{image_id: $image_id, name: $name, region: $region, status: "promoted",
-  latest_parameter: $parameter, latest: $latest}' > "$OUT/promote.json"
+  --arg latest "$NEWEST_AMI" --arg sha "$IMG_SHA" '{image_id: $image_id, name: $name, region: $region, status: "promoted",
+  image_sha256: $sha, latest_parameter: $parameter, latest: $latest}' > "$OUT/promote.json"
 cat "$OUT/promote.json"
