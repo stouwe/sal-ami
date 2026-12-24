@@ -22,9 +22,10 @@
 #    infrastructure role, also with administrator credentials and a stock AMI), most likely by an
 #    organization policy.
 #  - IPV6_ONLY=1 runs the same test in IPv6-only subnets (SUBNET_IDS then has to name such subnets, and without it
-#    must not). It launches with the metadata service's IPv6 endpoint on, which cloud-init needs there. A pass does
-#    not tag the AMI: it is a condition for the normal test, which CI runs after it and which does. A failed check
-#    counts as in the normal test: the AMI is removed. The output files get the suffix -ipv6.
+#    must not). It launches with the metadata service's IPv6 endpoint on, which cloud-init needs there. It only
+#    reports, like OBSERVE=1: CI runs it after the normal test, on an AMI that may be promoted meanwhile. An AMI that
+#    is promoted before the launch is not tested: CI's role can launch candidates only. After the launch the test
+#    doesn't use the AMI any more. Needs INSTANCE_CONNECT_ENDPOINT_ID. The output files get the suffix -ipv6.
 #  - OBSERVE=1 only reports: the AMI is not tagged, deregistered or deleted, whatever the result.
 #  - First boot: guest checks. Then the guest reboots, must come back with the same SSH host keys
 #    and pass the checks again.
@@ -37,8 +38,8 @@
 # "re-run failed jobs" on main re-runs every smoke-test leg, the promoted images' too.
 #
 # Result, as a tag on the AMI (sal-ami:status is left alone; only promotion changes it), unless
-# OBSERVE=1:
-#  - checks pass:  sal-ami:smoke-test=passed (not with IPV6_ONLY=1)
+# OBSERVE=1 or IPV6_ONLY=1 (the exit codes are the same):
+#  - checks pass:  sal-ami:smoke-test=passed
 #  - checks fail:  sal-ami:smoke-test=failed, then the AMI is deregistered and its snapshot deleted
 #                  (principle 8; KEEP_FAILED=1 keeps them for debugging). Exit 1.
 #                  An AMI that is no longer a candidate by then is not tagged or removed.
@@ -53,7 +54,7 @@
 # Output: out/<distro>-<release>-<arch>/{smoke-test.json,console.log}, with IPV6_ONLY=1 {smoke-test-ipv6.json,console-ipv6.log}
 # Env:    AWS_REGION, SUBNET_IDS (one or more, space- or comma-separated; more AZs = more Spot
 #         choices), SECURITY_GROUP_IDS (must allow SSH from the Instance Connect Endpoint),
-#         optional: INSTANCE_CONNECT_ENDPOINT_ID (default: the CLI finds the VPC's endpoint),
+#         optional: INSTANCE_CONNECT_ENDPOINT_ID (default: the CLI finds the VPC's endpoint; IPV6_ONLY=1 needs it),
 #         INSTANCE_TYPES, MIN_MEMORY_MIB (512), MAX_MEMORY_MIB (4096), MAX_ATTEMPTS (5),
 #         ENCRYPTED (0), OBSERVE (0), IPV6_ONLY (0), ON_DEMAND_FALLBACK (1), VOLUME_SIZE (4; the CI role allows up to 8), TIMEOUT (seconds per boot, 600),
 #         LIFETIME_MIN (45), KEEP_FAILED (0), RUN_ID (default: random; tagged sal-ami:smoke-run on the
@@ -78,7 +79,8 @@ KEEP_FAILED=${KEEP_FAILED:-0}
 ENCRYPTED=${ENCRYPTED:-0}
 OBSERVE=${OBSERVE:-0}
 IPV6_ONLY=${IPV6_ONLY:-0}
-SUFFIX=; [[ "$IPV6_ONLY" != 1 ]] || SUFFIX=-ipv6
+SUFFIX=
+if [[ "$IPV6_ONLY" == 1 ]]; then OBSERVE=1 SUFFIX=-ipv6; fi   # OBSERVE: never change the AMI
 RESULT_JSON=$OUT/smoke-test$SUFFIX.json CONSOLE_LOG=$OUT/console$SUFFIX.log
 GIT_REF=${GITHUB_REF:-local}
 HOSTNAME_WANT=sal-ami-smoke
@@ -87,6 +89,8 @@ export AWS_PAGER=""
 
 die()  { echo "$*" >&2; exit 2; }   # the test couldn't run; see the header
 [[ -f "$OUT/ami.json" ]] || die "missing $OUT/ami.json; run publish/publish.sh first"
+[[ "$IPV6_ONLY" != 1 || -n "${INSTANCE_CONNECT_ENDPOINT_ID:-}" ]] ||
+  die "IPV6_ONLY=1 needs INSTANCE_CONNECT_ENDPOINT_ID (the CLI takes an IPv6 address only with it)"
 # Sets TEST_*: what this distro's image is expected to look like.
 # shellcheck source=/dev/null
 source "$ROOT_DIR/distros/$DISTRO/config.sh"
@@ -106,20 +110,29 @@ read -ra SGS <<<"${SECURITY_GROUP_IDS//,/ }"
 # Only candidates published from this ref (the IAM policy enforces the same).
 tag() { printf "Tags[?Key=='sal-ami:%s'].Value|[0]" "$1"; }
 read -r IMG_STATE IMG_ARCH IMG_STATUS IMG_REF SNAP IMG_SMOKE IMG_COMMIT < <(aws ec2 describe-images --image-ids "$AMI" --output text \
-  --query "Images[0].[State,Architecture,$(tag status),$(tag git-ref),BlockDeviceMappings[0].Ebs.SnapshotId,$(tag smoke-test),$(tag source-commit)]")
+  --query "Images[0].[State,Architecture,$(tag status),$(tag git-ref),BlockDeviceMappings[0].Ebs.SnapshotId,$(tag smoke-test),$(tag source-commit)]") ||
+  die "cannot describe $AMI"
 [[ "$IMG_STATE" == available ]] || die "$AMI is $IMG_STATE, not available"
 [[ "$IMG_ARCH" == "$EC2_ARCH" ]] || die "$AMI is $IMG_ARCH, not $EC2_ARCH"
 [[ "$IMG_REF" == "$GIT_REF" ]] || die "$AMI was published from $IMG_REF, not $GIT_REF"
+# skip_promoted <notice|warning> <detail>: ends the script without a test
+skip_promoted() {
+  echo "$AMI: $2"
+  [[ -z "${GITHUB_ACTIONS:-}" ]] || echo "::$1 title=Already promoted: $DISTRO $RELEASE $ARCH::$AMI was $2"
+  jq -n --arg image_id "$AMI" --arg detail "$2" '{image_id: $image_id, result: "already-promoted", detail: $detail}' \
+    >"$RESULT_JSON"
+  exit 0
+}
+skip_ipv6() { skip_promoted warning "promoted before the IPv6-only test could launch it; not tested in an IPv6-only subnet"; }
+[[ "$IPV6_ONLY" != 1 || "$IMG_STATUS" != promoted ]] || skip_ipv6
 # Decided from the AMI's tags (only the AWS roles set them) and this run's ref and commit.
 if [[ "$IMG_STATUS" == promoted && "$IMG_SMOKE" == passed && "$GIT_REF" == refs/heads/main &&
       -n "${GITHUB_SHA:-}" && "$IMG_COMMIT" == "$GITHUB_SHA" ]]; then
-  detail="already tested and promoted for this commit; not tested again"
-  echo "$AMI: $detail"
-  [[ -z "${GITHUB_ACTIONS:-}" ]] || echo "::notice title=Already promoted: $DISTRO $RELEASE $ARCH::$AMI was $detail"
-  jq -n --arg image_id "$AMI" --arg detail "$detail" '{image_id: $image_id, result: "already-promoted", detail: $detail}' \
-    >"$RESULT_JSON"
-  exit 0
+  skip_promoted notice "already tested and promoted for this commit; not tested again"
 fi
+image_status() {
+  aws ec2 describe-images --image-ids "$AMI" --output text --query "Images[0].Tags[?Key=='sal-ami:status'].Value|[0]"
+}
 [[ "$IMG_STATUS" == candidate ]] || die "$AMI has sal-ami:status=$IMG_STATUS, not candidate"
 [[ "$SNAP" == snap-* ]] || die "$AMI has no EBS snapshot ($SNAP)"
 # CI's hourly sweep (tests/ec2-smoke-sweep.sh) terminates smoke-test instances older than 90 minutes,
@@ -303,6 +316,8 @@ for market in "${markets[@]}"; do
       MARKET=$market TYPE=$type SUBNET=$subnet PRICE=$price; break 2
     fi
     IID=; UNSURE=1; sed 's/^/  /' "$WORK/launch.err" >&2   # it may have launched anyway
+    # Promoted since the check above: every further launch would be refused.
+    [[ "$IPV6_ONLY" != 1 || $(image_status) != promoted ]] || skip_ipv6
   done < <(head -n "$MAX_ATTEMPTS" "$WORK/offers")
 done
 [[ -n "$IID" ]] || die "could not launch an instance (tried: ${markets[*]})"
@@ -350,10 +365,9 @@ error() {
 remove_failed() {
   local status attempt
   if [[ "$OBSERVE" == 1 ]]; then
-    echo "OBSERVE=1: $AMI is not tagged, deregistered or deleted" >&2; return
+    echo "$AMI is not tagged, deregistered or deleted (OBSERVE=1 or IPV6_ONLY=1)" >&2; return
   fi
-  status=$(aws ec2 describe-images --image-ids "$AMI" --output text \
-             --query "Images[0].Tags[?Key=='sal-ami:status'].Value|[0]") ||
+  status=$(image_status) ||
     { echo "cannot read the status of $AMI; leaving it alone" >&2; CLEANUP_FAILED=1; return; }
   [[ "$status" == candidate ]] ||
     { echo "$AMI has sal-ami:status=$status, not candidate; leaving it alone" >&2; return; }
@@ -384,7 +398,17 @@ failed() {
 
 # --- SSH over the Instance Connect Endpoint ------------------------------------------------------
 
-tunnel="aws ec2-instance-connect open-tunnel --instance-id $IID --max-tunnel-duration 3600"
+if [[ "$IPV6_ONLY" == 1 ]]; then
+  # Older versions of the CLI look up only the instance's IPv4 address, so give them the address.
+  for _ in 1 2 3 4 5 6; do   # EC2 may not know the new instance everywhere yet
+    IPV6=$(aws ec2 describe-instances --instance-ids "$IID" --output text \
+      --query 'Reservations[0].Instances[0].Ipv6Address') && [[ "$IPV6" == *:* ]] && break
+    IPV6=; sleep 5
+  done
+  [[ -n "$IPV6" ]] || error "cannot find the IPv6 address of $IID"
+  to="--private-ip-address $IPV6"
+else to="--instance-id $IID"; fi
+tunnel="aws ec2-instance-connect open-tunnel $to --max-tunnel-duration 3600"
 [[ -n "${INSTANCE_CONNECT_ENDPOINT_ID:-}" ]] && tunnel+=" --instance-connect-endpoint-id $INSTANCE_CONNECT_ENDPOINT_ID"
 # First boot: accept and pin the host key; later connections require the same key.
 SSH_OPTS=(-i "$WORK/key" -o BatchMode=yes -o ConnectTimeout=30 -o LogLevel=ERROR
@@ -416,6 +440,10 @@ wait_boot() {
         echo "still the previous boot after $((SECONDS - start))s: asking for the reboot again"
         gssh 60 sudo -n systemctl reboot </dev/null || true; asked=$SECONDS
       fi
+    fi
+    # The CLI refuses the tunnel command itself; another try won't help.
+    if grep -q 'ParamValidation\|Unknown options' "$WORK/ssh.err"; then
+      error "$(aws --version 2>&1) can't open the tunnel: $(grep -m1 'ParamValidation\|Unknown options' "$WORK/ssh.err")"
     fi
     grep -q 'REMOTE HOST IDENTIFICATION HAS CHANGED' "$WORK/ssh.err" && failed "SSH host key changed across reboot"
     sleep 5
@@ -456,7 +484,7 @@ add_boot second "$SSH_S"
 
 save_console
 grep -aq 'Linux version' "$CONSOLE_LOG" || echo "note: no kernel output in the console log yet (it can lag)"
-[[ "$OBSERVE" == 1 || "$IPV6_ONLY" == 1 ]] || aws ec2 create-tags --resources "$AMI" --tags Key=sal-ami:smoke-test,Value=passed || {
+[[ "$OBSERVE" == 1 ]] || aws ec2 create-tags --resources "$AMI" --tags Key=sal-ami:smoke-test,Value=passed || {
   echo "could not tag $AMI passed" >&2; CLEANUP_FAILED=1; }
 write_result passed "boots $BOOT1 -> $BOOT2"
 echo "EC2 SMOKE TEST PASSED$([[ "$IPV6_ONLY" != 1 ]] || echo ", IPv6-only") ($AMI on $TYPE $MARKET, ${SUBNET_AZ[$SUBNET]})"

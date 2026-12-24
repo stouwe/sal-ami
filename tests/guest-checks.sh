@@ -24,15 +24,16 @@ iid='' region=''
 case "$SAL_INIT" in
 cloud-init)
 # Finished without errors or warnings ("recoverable errors").
-# In an IPv6-only subnet one warning is normal: cloud-init asks the metadata service for a token before IPv6 has a
-# route, and again until it has. Only that one is left out, and only there.
+# In an IPv6-only subnet one kind of warning is normal: cloud-init asks the metadata service for a token over an address
+# that doesn't work yet, and says so for every try. Those are left out, only there, however cloud-init words them.
 ci=$(timeout 300 cloud-init status --wait --format json 2>/dev/null)
 ci_summary=$(python3 - "$ci" "$SAL_IPV6_ONLY" <<'EOF'
 import json, sys
 s = json.loads(sys.argv[1] or "{}")
 errs = s.get("errors") or []
 def expected(warning):
-    return sys.argv[2] == "1" and "'http://[fd00:ec2::254]/latest/api/token' failed" in warning and "Network is unreachable" in warning
+    address = "fd00:ec2::254" in warning or "169.254.169.254" in warning
+    return sys.argv[2] == "1" and address and "token" in warning.lower()
 rec = {k: [w for w in v if not expected(w)] for k, v in (s.get("recoverable_errors") or {}).items()}
 rec = {k: v for k, v in rec.items() if v}
 print("status=%s errors=%d recoverable=%s" % (s.get("status"), len(errs), json.dumps(rec, sort_keys=True)))
