@@ -9,6 +9,7 @@ these stages. Each one needs only its own privileges (principle 4 in [project_pr
 | Upgrade test ([upgrade-test.md](upgrade-test.md)) | the same | none | only a result: no other stage waits for it, so [an image can become latest while it fails](upgrade-test.md#when-it-fails-on-main) |
 | [Publish](#publish-ci) | the same on `main`, and PRs from branches in this repository | `PUBLISH_ROLE_ARN` | private candidate AMI |
 | [EC2 smoke test](#ec2-smoke-test-ci) | wherever an image was published | `SMOKE_TEST_ROLE_ARN` | AMI tagged `passed`, or deleted |
+| [IPv6-only smoke test](#ipv6-only-smoke-test) | after the smoke test, if a subnet for it is set | `SMOKE_TEST_ROLE_ARN` | a report only |
 | [Promotion](#promotion-ci) | `main` only | `PROMOTE_ROLE_ARN` | `/sal-ami/<distro>/<release>/<arch>/latest` |
 | [Metrics](metrics.md) | `main` only, after the smoke tests | none | a line per image on the `gh-pages` branch |
 | [Retention](#scheduled-rebuilds-and-retention-ci) | weekly and manual runs on `main` | `RETENTION_ROLE_ARN`, `RETIRE_ROLE_ARN` | old AMIs and snapshots removed |
@@ -155,7 +156,7 @@ and Graviton without emulation.
   SSH goes through an [EC2 Instance Connect Endpoint](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/connect-with-ec2-instance-connect-endpoint.html)
   (`aws ec2-instance-connect open-tunnel`, free), with a throwaway key passed in user-data.
 - **The guest needs outbound internet** for the DNS and `apt-get update` checks (time sync uses Amazon Time
-  Sync at 169.254.169.123 or fd00:ec2::123, which needs none; the check also verifies that one of those is in use). The cheapest way is
+  Sync at 169.254.169.123, which needs none; the check also verifies that server is the one in use). The cheapest way is
   IPv6: a dual-stack subnet whose route table sends `::/0` to an egress-only internet gateway (free; the
   instance gets an IPv6 address automatically). A NAT gateway for `0.0.0.0/0` works too but costs money.
   The script refuses to start unless each subnet has one of those two routes (other targets, such as a transit
@@ -182,20 +183,25 @@ and Graviton without emulation.
   whatever the result, cleanup didn't finish (an instance, or a failed AMI or snapshot, may remain); the
   workflow then runs its own cleanup.
 
-### IPv6-only launch
+### IPv6-only smoke test
 
-If the variable `SMOKE_TEST_IPV6_ONLY_SUBNET_IDS` is set, each `smoke-test` leg first runs the same test in that subnet
-(`IPV6_ONLY=1`), with the metadata service's IPv6 endpoint on ([why](ipv6-only.md)). Without the variable the step is skipped.
+If the variable `SMOKE_TEST_IPV6_ONLY_SUBNET_IDS` is set, the `smoke-test-ipv6` job runs the same test in that subnet
+(`IPV6_ONLY=1`), with the metadata service's IPv6 endpoint on ([why](ipv6-only.md)). It starts after all the normal smoke
+tests, because of the account's limit on Spot vCPUs, and tests only images that passed theirs.
 
-- It counts: an image that fails it is removed, and one that couldn't be tested there is not promoted. Only the normal
-  test, which runs after it, tags the AMI `passed`.
-- The checks differ in two things: the default route must be IPv6 only, and cloud-init's `Network is unreachable` warnings
-  about the metadata service's IPv6 address are accepted.
-- It takes a minute or two per image, on a Spot instance of about $0.01 per hour. With one subnet there is one AZ to find
-  capacity in; add one per AZ if that turns out to be too few.
-- Its result is in `smoke-test-ipv6.json` and `console-ipv6.log`. The metrics have the normal test's boot times only.
+- **A red one means "look at it", not "image withdrawn".** No other job waits for it or looks at it, and it never tags,
+  deregisters or deletes an AMI. An image that fails it is promoted all the same.
+- **On `main` it usually tests nothing.** Promotion starts at the same moment and is quicker, and the role can launch
+  candidates only. The job is then green, with an "Already promoted" warning on the run page. So the images are really
+  tested in pull requests. An AMI that is promoted, or removed, after the launch doesn't disturb the test.
+- The checks differ in two things: the default route must be IPv6 only, and cloud-init's warnings about its token requests
+  to the metadata service are accepted.
+- The tunnel goes to the instance's IPv6 address, given explicitly: older versions of the AWS CLI look up only the IPv4 one.
+  If the CLI refuses that, the test "couldn't run" (exit code 2), and says why.
+- It takes a minute or two per image, on a Spot instance of about $0.01 per hour.
+- Its result is in `smoke-test-ipv6.json` and `console-ipv6.log`, in an artifact of its own. The metrics don't use it.
 
-Locally: `IPV6_ONLY=1 SUBNET_IDS=<IPv6-only subnet> ...`, as below.
+Locally: `IPV6_ONLY=1 SUBNET_IDS=<IPv6-only subnet> INSTANCE_CONNECT_ENDPOINT_ID=<endpoint> ...`, as below.
 
 ### Setup
 
@@ -223,9 +229,10 @@ One-time setup in the account (all free):
 4. Repository variables: `SMOKE_TEST_ROLE_ARN`, `SMOKE_TEST_SUBNET_IDS` (comma-separated),
    `SMOKE_TEST_SECURITY_GROUP_IDS`, and optionally `SMOKE_TEST_INSTANCE_CONNECT_ENDPOINT_ID` (default: the
    CLI finds the VPC's endpoint). Without the first three, the job is skipped.
-5. Optional, for the [IPv6-only launch](#ipv6-only-launch): one or more IPv6-only subnets in the same VPC, with the same
-   `::/0` route, in the variable `SMOKE_TEST_IPV6_ONLY_SUBNET_IDS` (comma-separated). The Instance Connect Endpoint must
-   be dual-stack (or IPv6). The role's policy needs no change.
+5. Optional, for the [IPv6-only smoke test](#ipv6-only-smoke-test): one or more IPv6-only subnets in the same VPC (one per
+   AZ for more Spot choices), with the same `::/0` route, in the variable `SMOKE_TEST_IPV6_ONLY_SUBNET_IDS`
+   (comma-separated). It needs `SMOKE_TEST_INSTANCE_CONNECT_ENDPOINT_ID` too, and that endpoint must be dual-stack: the
+   normal test uses it over IPv4. The role's policy needs no change.
 
 Locally, after `publish/publish.sh` (it reads `out/<distro>-<release>-<arch>/ami.json`):
 

@@ -25,7 +25,7 @@ network interfaces.
 | EC2 Instance Connect | yes | no (an Instance Connect *Endpoint* works, with your own key) |
 | apt mirror | Ubuntu's EC2 mirror in the region | `archive.ubuntu.com` / `ports.ubuntu.com` |
 | Metadata unreachable | keeps trying for minutes | sshd starts anyway, after 60 s on the first boot. Later boots don't need it |
-| Data sources | EC2 and many others | EC2, IMDSv2 only, over IPv4 or [IPv6](#ipv6-only-subnets) |
+| Data sources | EC2 and many others | EC2, IMDSv2 only |
 | Kernels | any: an initrd has the drivers for the root disk | **only those with these drivers built in**, such as `linux-image-aws`, [not `linux-image-generic`](#kernel-and-bootloader) |
 | Commands and data | | [several left out](#also-left-out) |
 
@@ -100,14 +100,7 @@ in between waits rather than being refused.
 ### IPv6-only subnets
 
 nano works there [without any option](ipv6-only.md): EC2 gives the instance a link-local IPv4 address, so the metadata
-service answers over IPv4.
-
-sal-init can also use the service's IPv6 address (fd00:ec2::254), if that is turned on for the instance
-(`HttpProtocolIpv6=enabled`). It tries IPv4 first. It tries IPv6 when IPv4 has failed for 1.5 s, or when an IPv4 request
-timed out (5 s), and from then on in the pauses between the IPv4 tries. The time limits are the same as with one address.
-The first one that answers is used for the rest of that boot. An error over IPv4 counts as an answer. Over IPv6 only a
-token does. If neither answers, the warning says what happened with each, and `sal-init.service` fails and tries again on
-the next boot. EC2 has not needed this so far; it is tested with a fake service only.
+service answers over IPv4. sal-init doesn't use the service's IPv6 address.
 
 ## Kernel and bootloader
 
@@ -235,4 +228,4 @@ no user-data:
   sal-init was copied onto the instance, its record removed, and the instance rebooted.
 
 In an [IPv6-only subnet](ipv6-only.md), nano noble and resolute were set up over IPv4 at once, with the metadata service's
-IPv6 endpoint on or off (noble; resolute only with it on). CI tests it with the endpoint on.
+IPv6 endpoint on or off (noble; resolute only with it on).
