@@ -155,7 +155,7 @@ and Graviton without emulation.
   SSH goes through an [EC2 Instance Connect Endpoint](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/connect-with-ec2-instance-connect-endpoint.html)
   (`aws ec2-instance-connect open-tunnel`, free), with a throwaway key passed in user-data.
 - **The guest needs outbound internet** for the DNS and `apt-get update` checks (time sync uses Amazon Time
-  Sync at 169.254.169.123, which needs none; the check also verifies that server is the one in use). The cheapest way is
+  Sync at 169.254.169.123 or fd00:ec2::123, which needs none; the check also verifies that one of those is in use). The cheapest way is
   IPv6: a dual-stack subnet whose route table sends `::/0` to an egress-only internet gateway (free; the
   instance gets an IPv6 address automatically). A NAT gateway for `0.0.0.0/0` works too but costs money.
   The script refuses to start unless each subnet has one of those two routes (other targets, such as a transit

@@ -25,7 +25,7 @@ network interfaces.
 | EC2 Instance Connect | yes | no (an Instance Connect *Endpoint* works, with your own key) |
 | apt mirror | Ubuntu's EC2 mirror in the region | `archive.ubuntu.com` / `ports.ubuntu.com` |
 | Metadata unreachable | keeps trying for minutes | sshd starts anyway, after 60 s on the first boot. Later boots don't need it |
-| Data sources | EC2 and many others | EC2, IMDSv2 only |
+| Data sources | EC2 and many others | EC2, IMDSv2 only, over IPv4 or [IPv6](#ipv6-only-subnets) |
 | Kernels | any: an initrd has the drivers for the root disk | **only those with these drivers built in**, such as `linux-image-aws`, [not `linux-image-generic`](#kernel-and-bootloader) |
 | Commands and data | | [several left out](#also-left-out) |
 
@@ -96,6 +96,20 @@ and the script waits for a boot that has the id. If the instance turns out to be
 
 sshd waits for sal-init. On both releases systemd listens on port 22 earlier, so a client that connects
 in between waits rather than being refused.
+
+### IPv6-only subnets
+
+The metadata service has an IPv4 address (169.254.169.254) and an IPv6 one (fd00:ec2::254). **EC2 turns the IPv6 one off
+by default, also in an IPv6-only subnet.** Launch with
+`--metadata-options "HttpEndpoint=enabled,HttpProtocolIpv6=enabled"` there (Nitro instances only).
+
+sal-init tries IPv4 first. It tries IPv6 when IPv4 has failed for 1.5 s, or when an IPv4 request timed out (5 s), and
+from then on in the pauses between the IPv4 tries. The time limits are the same as with one address. The first one that
+answers is used for the rest of that boot. An error over IPv4 counts as an answer. Over IPv6 only a token does: a refusal
+may just mean that the IPv6 address is off. If neither answers, the warning says what happened with each, and
+`sal-init.service` fails and tries again on the next boot, also if the metadata service is disabled on purpose.
+
+Not tested on EC2 yet.
 
 ## Kernel and bootloader
 
@@ -222,4 +236,6 @@ no user-data:
 - The console output has the host key fingerprints, and they match the key sshd presents. For this one the new
   sal-init was copied onto the instance, its record removed, and the instance rebooted.
 
-Not tested: IPv6-only subnets. sal-init uses the metadata service's IPv4 address only.
+Not tested on EC2: [IPv6-only subnets](#ipv6-only-subnets). In QEMU, on a network with IPv6 only and a fake metadata
+service and time server on EC2's IPv6 addresses, the first boot installed the login key, ran the script and set the
+clock (noble, amd64, 2026-12-24, by hand).
