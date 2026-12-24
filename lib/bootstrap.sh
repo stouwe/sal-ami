@@ -49,10 +49,13 @@ EOT
 # have unpacked, so those packages look as they will after their first upgrade. Same rules as dpkg's
 # filter_should_skip(): the last matching line decides, but an excluded symlink or directory stays if its path
 # starts with the part of any path-include before its first wildcard. Directories go only when empty.
+# Leaves alone whatever is mounted below $MNT, such as the build host's /dev.
 bootstrap_apply_excludes() {
   python3 - "$MNT" <<'EOPY'
 import fnmatch, glob, os, re, sys
-root = sys.argv[1]
+root = os.path.realpath(sys.argv[1])
+# Field 5 is the mount point, with spaces and the like as \ooo.
+mounts = {re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4]) for line in open("/proc/self/mountinfo")}
 rules = [line.strip().split("=", 1) for conf in sorted(glob.glob(f"{root}/etc/dpkg/dpkg.cfg.d/*"))
          for line in open(conf) if line.startswith(("path-exclude=", "path-include="))]
 prefixes = tuple(re.split(r"[*?[\\]", pattern)[0].rstrip("/") for kind, pattern in rules if kind == "path-include")
@@ -64,14 +67,20 @@ def skipped(path):
         return False
     return not ((os.path.islink(path) or os.path.isdir(path)) and name.startswith(prefixes))
 
-for d, dirs, files in os.walk(root, topdown=False):   # bottom-up: a directory after its contents
-    for path in (os.path.join(d, name) for name in files + dirs):
+def clean(directory):
+    for path in [entry.path for entry in os.scandir(directory)]:
+        if path in mounts:
+            continue
+        is_dir = os.path.isdir(path) and not os.path.islink(path)
+        if is_dir:
+            clean(path)   # first: a directory after its contents
         if skipped(path):
-            if os.path.isdir(path) and not os.path.islink(path):
-                if not os.listdir(path):
-                    os.rmdir(path)
-            else:
+            if not is_dir:
                 os.unlink(path)
+            elif not os.listdir(path):
+                os.rmdir(path)
+
+clean(root)
 EOPY
   # The man section directories must exist: update-alternatives fails when a man page link has no directory to
   # go in, and with it the install of e.g. Java, whose pages are outside /usr/share/man. dpkg doesn't create
