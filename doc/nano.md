@@ -213,12 +213,6 @@ Debian 13 (trixie), amd64 and arm64. Log in as `admin`. All of the above holds, 
   `systemctl reload ssh` works in a user-data script.
 - **The host's own name** resolves through `libnss-myhostname`. Programs that ask the DNS server for it, past the system's
   resolver library, get no answer. `apt install libidn2-0` changes that.
-- **Legacy character sets** are left out: `iconv` and the C library convert between UTF-8, UTF-16, UTF-32, UTF-7,
-  Latin-1, Latin-9 and CP1252 only. To have the others (8 MiB), such as KOI8-R or Shift JIS:
-
-      sudo sed -i '/gconv/d' /etc/dpkg/dpkg.cfg.d/04-nano
-      sudo apt-get update && sudo apt-get install --reinstall libc6
-
 - **Completions for zsh** that other packages bring are left out. `apt install zsh` gives a complete zsh, with its own
   completions. For the others, delete the zsh line from `/etc/dpkg/dpkg.cfg.d/04-nano` and reinstall those packages.
 - **Kernel modules** left out: bcachefs, comedi, and drivers for brands of keyboards, mice and gamepads.
@@ -227,8 +221,9 @@ Debian 13 (trixie), amd64 and arm64. Log in as `admin`. All of the above holds, 
 - **Rebuilding GRUB** as above doesn't install Python.
 - **Also missing**, compared with the standard Debian image: `gdisk`, `eject` and `locales` (the locale is `C.UTF-8`).
 
-arm64 is built the same way, and its kernel has the same drivers built in. It uses about 186 MiB, estimated from its
-packages, mostly because its kernel image isn't compressed. Only CI runs it.
+arm64 is built the same way, and its kernel has the same drivers built in. It uses ~205 MiB: CI measured
+187 without the converters for character sets, which take 19 there, against 8 on amd64. Its kernel image isn't compressed
+and its libraries are aligned to 64 KiB pages. Only CI runs it.
 
 ## Size
 
@@ -241,7 +236,7 @@ Kernel 7.0.0-1021-aws, 2026-12-23, amd64. Debian: kernel 6.12.122, 2026-12-24.
 | ubuntu resolute | 353 | 594 | 238 |
 | ubuntu-nano resolute | 213 | 734 | 143 |
 | debian trixie | 297 | 651 | 230 |
-| debian-nano trixie | 153 | 795 | 140 |
+| debian-nano trixie | 161 | 787 | 140 |
 
 Where the difference comes from, in MiB of files on disk (the filesystem itself accounts for 2 more):
 
@@ -265,14 +260,13 @@ From Debian to debian-nano, in MiB of files on amd64:
 | initrd, initramfs-tools, zstd | 13 |
 | cloud-init, netplan and their libraries | 11.4 |
 | curl and its libraries, libidn2 | 10.3 |
-| Converters for legacy character sets | 7.9 |
 | tzdata | 2.2 |
 | Kernel modules | 2.1 |
 | Everything else (hwdb, package database, less, ping, ...) | 3 |
 
-A first version that did only what ubuntu-nano does used 161. Then the converters saved 8, kernel modules 2, and
-completions for other shells 0.4. `e2fsprogs` added 2: `minbase` lacks it on trixie, and without it there is no `fsck` for
-the root filesystem. `libnss-myhostname` adds 0.2, where libidn2 would have added 2.4.
+Without the converters for legacy character sets (`iconv`) it would use 8 MiB less. They stay: programs that read old
+files or mail fail without them, and the image has room enough. `e2fsprogs` takes 2: `minbase` lacks it on trixie, and without it there is no `fsck` for
+the root filesystem. `libnss-myhostname` takes 0.2, where libidn2 would take 2.4.
 
 debian-nano is smaller than ubuntu-nano mostly because of its kernel: 34 MiB with its modules, against 74.
 
