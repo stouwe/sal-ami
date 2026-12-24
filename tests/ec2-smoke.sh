@@ -219,6 +219,19 @@ aws ec2 describe-spot-price-history --start-time "$(date -u +%FT%TZ)" --product-
 [[ -s "$WORK/offers" ]] || die "no Spot prices for ${TYPES[*]} in the AZs of ${SUBNETS[*]}"
 echo "Cheapest Spot offers (USD/hour):"; head -n "$MAX_ATTEMPTS" "$WORK/offers" | sed 's/^/  /'
 
+# What an instance of each type that may be launched must boot by. The AMI asks for UEFI or prefers it, so EC2 has to use
+# that where the type has it. Read before the launch: without it the test can't be finished.
+declare -A FIRMWARE
+mapfile -t TYPES < <(head -n "$MAX_ATTEMPTS" "$WORK/offers" | awk '!seen[$2]++ {print $2}')
+while read -r type modes; do
+  case "$modes" in
+    *uefi*) FIRMWARE[$type]=uefi ;;
+    *legacy-bios*) FIRMWARE[$type]=bios ;;
+  esac
+done < <(aws ec2 describe-instance-types --instance-types "${TYPES[@]}" --output text \
+  --query "InstanceTypes[].[InstanceType,join(',',SupportedBootModes)]")
+for type in "${TYPES[@]}"; do [[ -n "${FIRMWARE[$type]:-}" ]] || die "cannot read the boot modes of $type"; done
+
 # --- Launch -------------------------------------------------------------------------------------
 
 ssh-keygen -q -t ed25519 -N '' -f "$WORK/key" -C sal-ami-smoke
@@ -453,15 +466,8 @@ wait_boot() {
   error "no SSH login within ${TIMEOUT}s (last error: $(tail -1 "$WORK/ssh.err")); check the security group, the Instance Connect Endpoint and the console log"
 }
 
-# What the instance must have booted by. The AMI asks for UEFI or prefers it, so EC2 has to use that where the type has it.
-modes=$(aws ec2 describe-instance-types --instance-types "$TYPE" --output text --query 'InstanceTypes[0].SupportedBootModes') || modes=
-case "$modes" in
-  *uefi*) FIRMWARE=uefi ;;
-  *legacy-bios*) FIRMWARE=bios ;;
-  *) error "cannot read the boot modes of $TYPE" ;;
-esac
 GUEST_ENV=$(printf '%s=%q ' SAL_USER "$TEST_USER" SAL_KERNEL "$TEST_KERNEL" \
-  SAL_APT_HOST "$TEST_APT_HOST" SAL_INIT "$TEST_INIT" SAL_NO_MODULES "${TEST_NO_MODULES:-}" SAL_NO_PING "${TEST_NO_PING:-}" SAL_IPV6_ONLY "$IPV6_ONLY" SAL_FIRMWARE "$FIRMWARE")   # quoted for the guest's shell
+  SAL_APT_HOST "$TEST_APT_HOST" SAL_INIT "$TEST_INIT" SAL_NO_MODULES "${TEST_NO_MODULES:-}" SAL_NO_PING "${TEST_NO_PING:-}" SAL_IPV6_ONLY "$IPV6_ONLY" SAL_FIRMWARE "${FIRMWARE[$TYPE]}")   # quoted for the guest's shell
 guest_checks() {  # guest_checks <first|second>
   local rc=0
   gssh 900 "$GUEST_ENV" bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$((VOLUME_SIZE * 1024 * 9 / 10))" "$AWS_REGION" \
