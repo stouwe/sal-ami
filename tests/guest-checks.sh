@@ -103,7 +103,9 @@ check dns ok "$dns"
 # The interface with a default route, IPv4 or else IPv6: an IPv6-only subnet gives no IPv4 one.
 nic=$({ ip -4 -o route show default; ip -6 -o route show default; } | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n 1)
 check no-ipv6-dad 0 "$(cat "/proc/sys/net/ipv6/conf/$nic/accept_dad" 2>&1)"
-check no-llmnr no "$(resolvectl llmnr "$nic" 2>&1 | awk '{print $NF}')"
+# What is in effect: "resolvectl llmnr" shows the interface's own setting on Debian 12, also when it is off for all.
+scopes=$(resolvectl status "$nic" 2>&1 | sed -n 's/^ *Current Scopes: //p')
+[[ -n $scopes && $scopes != *LLMNR* ]] && ok no-llmnr "$scopes" || bad no-llmnr "scopes of $nic: '$scopes'"
 
 # Unprivileged ping: needs the file capability on ping (kept by the build) or net.ipv4.ping_group_range.
 if [[ -z $SAL_NO_PING ]]; then check ping ok "$(ping -c1 -W5 127.0.0.1 >/dev/null 2>&1 && echo ok)"; fi
