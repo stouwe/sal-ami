@@ -3,8 +3,8 @@
 - **The AMIs are private, and in one region.** Public AMIs and regional copies come later (principle 13 in
   [project_principles.md](project_principles.md)).
 - **IPv6-only subnets: the standard images need the metadata service's IPv6 endpoint**, or every boot takes 4 minutes
-  longer. That is a fault in cloud-init, which the images can't fix. Hosts without an IPv6 address can't be reached, and EC2
-  Instance Connect's upload of the host keys fails ([what happens and what works](ipv6-only.md)).
+  longer. That is a fault in cloud-init, which the images can't fix. Hosts without an IPv6 address can't be reached, and on
+  Ubuntu EC2 Instance Connect's upload of the host keys fails ([what happens and what works](ipv6-only.md)).
 - **On Debian 12 a second network interface doesn't work by itself**: its cloud-init sets up no policy routing for it
   ([more](debian.md#debian-12-and-13-compared)).
 - **Never launched on an encrypted volume.** That the images work there is proven only by static checks and in QEMU

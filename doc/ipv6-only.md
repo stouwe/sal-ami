@@ -32,11 +32,12 @@ To turn it on for an instance that has it off (it counts from the next boot):
     aws ec2 modify-instance-metadata-options --instance-id <id> --http-endpoint enabled --http-protocol-ipv6 enabled
 
 **What works** (checked on EC2, eu-north-1, 2026-12-24): SSH through an EC2 Instance Connect Endpoint, EC2 Instance
-Connect's key push (standard images), DNS, `apt-get update`, and time sync.
+Connect's key push (standard Ubuntu images; Debian and nano don't have it: log in with your own key), DNS,
+`apt-get update`, and time sync.
 
 **What doesn't:**
 - Anything outside that has no IPv6 address, `github.com` for example, unless the subnet has DNS64 and a NAT64 route.
-- EC2 Instance Connect's upload of the instance's host keys, on the standard images: its service has no IPv6 address. The
+- EC2 Instance Connect's upload of the instance's host keys, on the standard Ubuntu images: its service has no IPv6 address. The
   key push doesn't need it.
 
 The hostname follows the subnet's setting, which there is the instance id (`i-...`), not `ip-10-...`.
