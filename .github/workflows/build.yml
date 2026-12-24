@@ -98,7 +98,7 @@ jobs:
           d=out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
           {
             echo "### ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}"
-            echo '```'; jq 'del(.packages)' $d/manifest.json; echo '```'
+            echo '```'; jq 'del(.packages, .sources)' $d/manifest.json; echo '```'
             echo "Largest packages (installed KiB):"
             echo '```'; head -15 $d/packages.tsv; echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
