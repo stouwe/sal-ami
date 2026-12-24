@@ -1,7 +1,7 @@
-# Disk steps. Sourced by build.sh; uses IMG, IMG_SIZE, ESP_SIZE, MNT, LOOP.
+# Disk steps. Sourced by build.sh; uses IMG, IMG_SIZE, ESP_SIZE, ARCH, MNT, LOOP.
 # Sets LOOP, ROOT_UUID, ROOT_PARTUUID, EFI_UUID.
 
-# Create the sparse image, partition it (ESP + root), format and mount under $MNT.
+# Create the sparse image, partition it (ESP + root, on amd64 also BIOS boot), format and mount under $MNT.
 disk_create() {
   local end
   truncate -s "$IMG_SIZE" "$IMG"
@@ -13,6 +13,10 @@ disk_create() {
   # rounds the size up, and that doesn't fit.
   end=$(( ($(blockdev --getsz "$LOOP") - 33) / 8 * 8 - 1 ))
   sgdisk -n "2:0:$end"       -t 2:8300 -c 2:root "$LOOP" >/dev/null
+  # amd64: a place for GRUB's BIOS core image (bootloader_install_bios), in the gap before the ESP that is unused
+  # otherwise. Numbered last, so that the ESP and the root are 1 and 2 on both architectures. Up to sector 1023, not
+  # 2047: then all of it is in the first 512 KiB block, which is never all zeros (tests/check-sparse.py).
+  if [[ $ARCH == amd64 ]]; then sgdisk -a 1 -n 3:34:1023 -t 3:ef02 -c 3:BIOS "$LOOP" >/dev/null; fi
   partprobe "$LOOP"; udevadm settle
 
   ROOT_UUID=$(uuidgen)

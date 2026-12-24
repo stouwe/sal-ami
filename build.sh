@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build a minimal raw disk image (GPT: ESP + ext4 root, UEFI/GRUB).
+# Build a minimal raw disk image (GPT: ESP + ext4 root; GRUB for UEFI, on amd64 also for legacy BIOS).
 # Usage: ./build.sh <distro> <release> <arch>     e.g. ./build.sh ubuntu noble amd64
 # Output: out/<distro>-<release>-<arch>/{image.raw,manifest.json,packages.tsv}
 # Env:    OUT_DIR (another output directory), SNAPSHOT, MIRROR, IMG_SIZE, ESP_SIZE
