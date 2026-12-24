@@ -84,6 +84,9 @@ gap=$(( $(sudo -n blockdev --getsize64 "$src") - $(sudo -n dumpe2fs -h "$src" 2>
 # Networking: network config from IMDS (written by the first-boot system), default route, DNS via resolved stub.
 if [[ $SAL_INIT == cloud-init ]]; then
   check netplan present "$(ls /etc/netplan/50-cloud-init.yaml >/dev/null 2>&1 && echo present)"
+  # Nobody attached an interface, so if cloud-init's hook for that ran, it took the interface the instance booted with for a
+  # new one (lib/bootstrap.sh). Its udev rule is there from the second boot on. Zero: not started in this boot.
+  [[ $BOOT == first ]] || check no-hotplug-at-boot 0 "$(systemctl show -P ExecMainStartTimestampMonotonic cloud-init-hotplugd.service)"
 fi
 check default-route present "$(ip -4 route show default | grep -q . && echo present)"
 check resolv-conf /run/systemd/resolve/stub-resolv.conf "$(readlink -f /etc/resolv.conf)"
@@ -97,7 +100,8 @@ done
 check dns ok "$dns"
 
 # The boot doesn't wait for checks and lookups that nobody in a VPC answers (lib/bootstrap.sh, distros/debian/config.sh).
-nic=$(ip -4 -o route show default | awk '{print $5; exit}')
+# The interface with a default route, IPv4 or else IPv6: an IPv6-only subnet gives no IPv4 one.
+nic=$({ ip -4 -o route show default; ip -6 -o route show default; } | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n 1)
 check no-ipv6-dad 0 "$(cat "/proc/sys/net/ipv6/conf/$nic/accept_dad" 2>&1)"
 check no-llmnr no "$(resolvectl llmnr "$nic" 2>&1 | awk '{print $NF}')"
 
@@ -186,9 +190,6 @@ echo "INFO slowest units:"; systemd-analyze blame --no-pager 2>&1 | head -n 15 |
 echo "INFO what the end of the boot waited for:"; systemd-analyze critical-chain --no-pager 2>&1 | grep -v '^The time' | sed 's/^/  /'
 echo "INFO what $unit waited for:"; systemd-analyze critical-chain "$unit" --no-pager 2>&1 | grep -v '^The time' | sed 's/^/  /'
 if [[ $SAL_INIT == cloud-init ]]; then
-  # "ran" on a reboot: cloud-init took the interface it booted with for a new one (lib/bootstrap.sh).
-  ran=ran; [[ $(systemctl show -P ExecMainStartTimestampMonotonic cloud-init-hotplugd.service) != 0 ]] || ran="did not run"
-  echo "INFO cloud-init's hotplug hook $ran this boot"
   echo "INFO slowest cloud-init steps of this boot:"
   # cloud-init lists all boots in its log, this one last.
   cloud-init analyze blame 2>&1 | awk '/^-- Boot Record/ {n = 0} /^ / {line[n++] = $0} END {for (i = 0; i < n && i < 10; i++) print line[i]}'
