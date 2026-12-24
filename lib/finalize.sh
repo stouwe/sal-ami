@@ -23,7 +23,8 @@ finalize_cleanup() {
   rm -f "$MNT"/var/cache/debconf/*-old "$MNT"/var/lib/dpkg/*-old   # backups from the last package run
   # Record that /etc and /var are up to date with /usr. Without it the first boot redoes what the packages did during the
   # build: ldconfig and the journal's message catalog. Later package upgrades do that work themselves, with dpkg triggers.
-  chroot "$MNT" /usr/lib/systemd/systemd-update-done
+  # Debian 12 has neither this program nor the units for those two.
+  [[ ! -x "$MNT/usr/lib/systemd/systemd-update-done" ]] || chroot "$MNT" /usr/lib/systemd/systemd-update-done
   : > "$MNT/etc/machine-id"          # regenerated on first boot
   rm -f "$MNT/var/lib/dbus/machine-id"
 
