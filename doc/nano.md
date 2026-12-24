@@ -62,7 +62,8 @@ host keys even if it can't reach the metadata service.
 A new instance first gets its host keys, and is recorded as soon as it has them. Then come four steps: login
 keys, user-data, region and Availability Zone, hostname. They don't depend on each other:
 
-- **Not tried again**, with one warning: what can't work. That is no login user (`ubuntu`, or what `/usr/lib/sal-init/login-user` says); a `~/.ssh` or `authorized_keys`
+- **Not tried again**, with one warning: what can't work. That is no such login user
+  ([who that is](#the-login-user)); a `~/.ssh` or `authorized_keys`
   that is a symbolic link, isn't a directory or file, or that the login user may not write; a listed key pair whose key
   the service doesn't have; a hostname that isn't one or has more than 63 characters before the first dot; an
   answer without one clear length (a script could be cut off halfway); and everything, if the metadata service is
@@ -99,6 +100,12 @@ and the script waits for a boot that has the id. If the instance turns out to be
 
 sshd waits for sal-init. On both Ubuntu releases systemd listens on port 22 earlier, so a client that connects
 in between waits rather than being refused.
+
+### The login user
+
+The first line of `/usr/lib/sal-init/login-user` names the user who gets the login keys. If the file is empty or that
+line is blank, it is `ubuntu`, with a warning in the journal; without the file it is `ubuntu` too. sal-init doesn't create users:
+on a customized AMI with another name in the file, that user must exist.
 
 ## Kernel and bootloader
 

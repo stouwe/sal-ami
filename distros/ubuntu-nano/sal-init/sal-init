@@ -22,7 +22,11 @@ umask 022
 ROOT=${SAL_INIT_ROOT:-}
 # The image says who logs in, in a file: also right when sal-init is run by hand.
 LOGIN_USER=${SAL_INIT_USER:-}
-[[ -n $LOGIN_USER ]] || read -r LOGIN_USER 2>/dev/null < "$ROOT/usr/lib/sal-init/login-user" || LOGIN_USER=ubuntu
+LOGIN_FILE=$ROOT/usr/lib/sal-init/login-user
+# Not by `read`'s exit code: it also fails on a last line without a newline, which it did read.
+[[ -n $LOGIN_USER ]] || read -r LOGIN_USER 2>/dev/null < "$LOGIN_FILE"
+LOGIN_USER_FROM=${LOGIN_USER:+set}        # empty: neither says so
+LOGIN_USER=${LOGIN_USER:-ubuntu}
 IMDS_HOST=${SAL_INIT_IMDS_HOST:-169.254.169.254}
 IMDS_PORT=${SAL_INIT_IMDS_PORT:-80}
 # Seconds one boot waits for the metadata service to answer at all. A new instance is useless without its keys,
@@ -184,6 +188,8 @@ step_login-keys() {
   [[ $found -eq 1 ]] || { warn "no SSH login key: the metadata service's list of key pairs is not one"; return 2; }
 
   if [[ -s $WORK/keys ]]; then
+    [[ -n $LOGIN_USER_FROM || ! -e $LOGIN_FILE ]] ||
+      warn "no login user on the first line of ${LOGIN_FILE#"$ROOT"}: using $LOGIN_USER"
     while IFS=: read -r name _ uid gid _ home _; do [[ $name == "$LOGIN_USER" ]] && break; done < "$ROOT/etc/passwd"
     [[ $name == "$LOGIN_USER" ]] || { warn "SSH login key not installed: there is no user $LOGIN_USER"; return 2; }
     as_user "$uid" "$gid" "$BASH" "${BASH_SOURCE[0]}" add-keys "$home" < "$WORK/keys"; rc=$?

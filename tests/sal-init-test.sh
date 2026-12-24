@@ -239,7 +239,18 @@ for user in admin ubuntu; do      # ubuntu is the default, without the file
   if [[ $user != ubuntu ]]; then mkdir -p "$R/usr/lib/sal-init"; echo "$user" > "$R/usr/lib/sal-init/login-user"; fi
   LOGIN='' agent boot
   check "$user gets the key" "0 ssh-ed25519 AAAAkey pair" "$RC $(cat "$R/home/$user/.ssh/authorized_keys")$(todo)"
+  check "no warning" 0 "$(grep -c 'login user' "$LOG" || true)"
 done
+# login_file <case> <content, with \n for a newline> <user who should get the key>
+login_file() {
+  partial "$1"; mkdir -p "$R/usr/lib/sal-init"; printf '%b' "$2" > "$R/usr/lib/sal-init/login-user"
+  sed -i "s/tester/$3/g" "$R/etc/passwd"; mv "$R/home/tester" "$R/home/$3"
+  LOGIN='' agent boot
+  check "$1: $3 gets the key" "0 ssh-ed25519 AAAAkey pair" "$RC $(cat "$R/home/$3/.ssh/authorized_keys")$(todo)"
+}
+login_file no-newline 'admin' admin; check "no warning" 0 "$(grep -c 'login user' "$LOG" || true)"
+login_file empty-file '' ubuntu;     logged "warns" "no login user on the first line of /usr/lib/sal-init/login-user: using ubuntu"
+login_file blank-line ' \nadmin\n' ubuntu; logged "warns" "no login user on the first line of /usr/lib/sal-init/login-user: using ubuntu"
 
 for name in 'ip-10-0-0-1.example.com example.org' 'ip-10-0-0-1 example.org'; do
   partial domains; echo "{\"/meta-data/local-hostname\": {\"body\": \"$name\"}}" > "$WORK/domains/faults"; agent boot
