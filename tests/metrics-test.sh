@@ -160,6 +160,46 @@ update "$TMP/d3"
 check "update: an older build adds its measurements, but no changes" "ami-0d000003 $want" "$(data | xargs -n1 | tail -1) $(changes)"
 check "update: the newest build's packages stay" ami-0d000002 "$(git -C "$TMP/remote.git" show gh-pages:data/packages/d-r-amd64.json | jq -r .image_id)"
 
+with_sources "$TMP/d4" ami-0d000004 05 2
+cat >"$TMP/bin/timeout" <<'FAKE'
+#!/bin/bash
+echo '{"half' >data/changes.jsonl.tmp; exit 124
+FAKE
+chmod +x "$TMP/bin/timeout"
+PATH="$TMP/bin:$PATH" update "$TMP/d4"
+check "update: changes.py is killed while it writes: the measurements are pushed, half a file is not" "ami-0d000004 $want 0 1" \
+  "$(data | xargs -n1 | tail -1) $(changes) $(git -C "$TMP/remote.git" ls-tree -r gh-pages | grep -c tmp || true) $(grep -c 'Changes not recorded' "$TMP/log")"
+
+# --- download.py, with a fake gh that has the artifacts as $TMP/zip/<name>.zip ---
+
+cat >"$TMP/bin/gh" <<'FAKE'
+#!/bin/bash
+echo "$2" >>"$ZIPS/calls"
+case "$2" in
+  *"/artifacts?per_page=100&name="*) f=$ZIPS/${2##*=}.zip; [[ ! -e "$f" ]] ||
+    jq -nc --arg n "${2##*=}" --argjson s "$(stat -c %s "$f")" '{artifacts: [{id: 1, name: $n, size_in_bytes: 9, expired: false}, {id: $n, name: $n, size_in_bytes: $s, expired: false}]
+      | map(.id |= if type == "string" then {"ami-d-r-amd64": 2, "smoke-test-d-r-amd64": 3, "ami-d-r-arm64": 4, "smoke-test-d-r-arm64": 5}[.] else . end)}' | jq -c "$4" ;;
+  */zip) names=(- - ami-d-r-amd64 smoke-test-d-r-amd64 ami-d-r-arm64 smoke-test-d-r-arm64); id=${2%/zip}; cat "$ZIPS/${names[${id##*/}]}.zip" ;;
+esac
+FAKE
+chmod +x "$TMP/bin/gh"
+export ZIPS=$TMP/zip
+# download: what it leaves of the artifacts in $TMP/e
+download() {
+  rm -rf "$ZIPS" "$TMP/out"; mkdir "$ZIPS"
+  for d in "$TMP/e"/*; do (cd "$d" && python3 -m zipfile -c "$ZIPS/${d##*/}.zip" ./*); done
+  GITHUB_REPOSITORY=o/r RETRY_DELAY=0 PATH="$TMP/bin:$PATH" python3 -I "$ROOT/metrics/download.py" "$TMP/out" 2>"$TMP/log"
+  (cd "$TMP/out" && find . -type f | sort | sed 's/^..//; s/-d-r//' | xargs)
+}
+artifacts "$TMP/e" amd64 ami-0e000001; artifacts "$TMP/e" arm64 ami-0e000002; touch "$TMP/e/smoke-test-d-r-amd64/console.log"
+REST="ami-arm64/ami.json ami-arm64/manifest.json smoke-test-amd64/smoke-test.json smoke-test-arm64/smoke-test.json"
+check "download: the files that are measured" "ami-amd64/ami.json ami-amd64/manifest.json $REST" "$(download)"
+head -c 3000000 /dev/urandom >"$TMP/e/ami-d-r-amd64/other"
+check "download: an artifact that is too large is not downloaded, the others are" "$REST 0 1" \
+  "$(download) $(grep -c 'artifacts/2/zip' "$ZIPS/calls" || true) $(grep -c '::warning.*too large' "$TMP/log")"
+head -c 3000000 /dev/zero >"$TMP/e/ami-d-r-amd64/manifest.json"; rm "$TMP/e/ami-d-r-amd64/other"
+check "download: nor is a file unpacked that is too large" 0 "$(download | grep -c ami-amd64/manifest || true)"
+
 # --- ec2-smoke.sh's boot times ---
 
 eval "$(sed -n '/^add_boot() {/,/^}/p' "$ROOT/tests/ec2-smoke.sh")"

@@ -482,13 +482,15 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read   # the artifacts
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: "{ami,smoke-test}-*"
-          path: artifacts
+      # Not actions/download-artifact: it takes artifacts of any size.
+      - name: Download the measurements
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I metrics/download.py artifacts
 
       - name: Record metrics
         run: metrics/update.sh artifacts
