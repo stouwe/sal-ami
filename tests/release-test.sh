@@ -283,6 +283,21 @@ reset; image amd64 05 1; image arm64 05 1; export SLOW=1
 check "refused: an image that takes too long, and the next one gets its own time" "1 $ARM 2" "$(IMAGE_TIME=8 release) $(assets 05) $(wc -l <"$FAKE/downloads")"
 
 export SLOW=""
+# A zstd that hangs, without reading or closing its pipe, on the amd64 image: when it packs, or when it unpacks (-d).
+cat >"$TMP/bin/zstd" <<FAKE
+#!/bin/bash
+[[ -z "\${HANG:-}" || "\$*" != *"\$HANG"*amd64* ]] || { echo \$\$ >"\$FAKE/hanging"; exec sleep 25; }
+exec $(command -v zstd) "\$@"
+FAKE
+chmod +x "$TMP/bin/zstd"
+export HANG
+for HANG in "-f -T0" "-d -c"; do
+  reset; image amd64 05 1; image arm64 05 1; SECONDS=0
+  check "refused: an image whose zstd $HANG hangs; it is killed, and the next one gets its own time" "1 $ARM 1 yes gone" \
+    "$(IMAGE_TIME=8 release) $(assets 05) $(grep -c '^::error.*amd64::it took too long' "$TMP/log") $( ((SECONDS < 20)) && echo yes || echo "$SECONDS s") $(kill -0 "$(cat "$FAKE/hanging")" 2>/dev/null && echo running || echo gone)"
+done
+HANG=""
+
 # The time is up between the checksums of an image's two files.
 cat >"$TMP/late.py" <<PY
 import signal, sys

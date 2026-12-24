@@ -13,6 +13,7 @@ comes from the promote jobs' annotations, which no other job can write. The arti
 is checked against that sha256, but the manifest only for its form and for being of this image and run (doc/releases.md).
 """
 import calendar
+import contextlib
 import hashlib
 import itertools
 import json
@@ -273,6 +274,17 @@ def download_artifact(repo, run, name, max_bytes, path):
     gh("api", f"repos/{repo}/actions/artifacts/{newest['id']}/zip", output=path)
 
 
+@contextlib.contextmanager
+def child(*args, **kwargs):
+    """A process that is killed if its block is left by an exception. Popen alone waits for it then, without a limit."""
+    with subprocess.Popen(*args, **kwargs) as p:
+        try:
+            yield p
+        except BaseException:
+            p.kill()
+            raise
+
+
 def image_files(repo, run, started, image, work):
     """Downloads the image's artifact, checks that it is the promoted image and writes the files to release for it.
     Returns its manifest and those files. More files per image (an SBOM, provenance) belong in that list, with names
@@ -294,13 +306,13 @@ def image_files(repo, run, started, image, work):
         changes.need(started - CLOCKS <= timestamp(manifest["built_at"]) <= time.time() + CLOCKS,
                      "built_at, outside the time of this run", manifest["built_at"])
         with z.open("image.raw") as raw, \
-             subprocess.Popen(["zstd", "-q", "-f", "-T0", *LEVEL, f"--stream-size={size}", "-o", packed], stdin=subprocess.PIPE) as p:
+             child(["zstd", "-q", "-f", "-T0", *LEVEL, f"--stream-size={size}", "-o", packed], stdin=subprocess.PIPE) as p:
             shutil.copyfileobj(raw, p.stdin, 1 << 20)
         if p.returncode:
             raise changes.Invalid("zstd failed")
     archive.unlink()
     # Of what people will unpack, so this also covers the compression.
-    with subprocess.Popen(["zstd", "-q", "-d", "-c", packed], stdout=subprocess.PIPE) as p:
+    with child(["zstd", "-q", "-d", "-c", packed], stdout=subprocess.PIPE) as p:
         unpacked = sha256(p.stdout)
     if p.returncode or unpacked != image["image_sha256"]:
         raise changes.Invalid(f"image.raw is not the promoted AMI's image: its sha256 is {unpacked}")
