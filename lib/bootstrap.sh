@@ -145,14 +145,15 @@ EOT
 # Waits at boot that have no use on EC2 (doc/boot-time.md has the measurements).
 bootstrap_boot_time() {
   # Duplicate address detection: the kernel asks the network whether someone else has the interface's IPv6 address
-  # before using it. That takes 1 to 2 s on every boot, systemd-networkd reports the network as up only afterwards,
-  # and cloud-init, and with it SSH, waits for that. In a VPC it can't find anything: AWS assigns the addresses, and an
-  # instance's neighbours don't see its packets. "en*" is udev's name for EC2's network interfaces. Others, such as
-  # bridges and containers, keep the kernel's default.
+  # before using it. That takes 1 to 2 s on every boot, and systemd-networkd reports the network as up only afterwards.
+  # cloud-init, and with it SSH, waits for that; on ubuntu-nano the user-data script does. In a VPC it can't find anything:
+  # AWS assigns the addresses, and an instance's neighbours don't see its packets. The pattern has the names udev gives to
+  # network cards on PCI, as EC2's all are: ens5, enp39s0, enP1p2s0. Not "en*": the VPC CNI of Kubernetes calls the
+  # interfaces of its pods eni<something>. Those, bridges and containers keep the kernel's default.
   mkdir -p "$MNT/etc/sysctl.d"
   cat > "$MNT/etc/sysctl.d/60-sal-ami.conf" <<'EOT'
 # sal-ami: use IPv6 addresses of EC2's network interfaces at once, without duplicate address detection.
-net.ipv6.conf.en*.accept_dad = 0
+net.ipv6.conf.en[spP]*.accept_dad = 0
 EOT
 
   # ec2-instance-connect publishes the instance's SSH host keys at every boot, for clients that check them. It
