@@ -378,6 +378,80 @@ jobs:
             ${{ env.OUT }}/console.log
           if-no-files-found: ignore
 
+  # Do the images also work in an IPv6-only subnet (doc/ipv6-only.md)? Only with such a subnet configured. No other job
+  # needs this one and it never changes the AMI, so a failure means "look at it": the image is promoted all the same.
+  # After the smoke tests, not beside them: together they could exceed the account's Spot quota.
+  smoke-test-ipv6:
+    name: IPv6-only smoke test ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
+    needs: [plan, smoke-test]
+    if: "!cancelled() && needs.smoke-test.result != 'skipped' && vars.SMOKE_TEST_IPV6_ONLY_SUBNET_IDS != ''"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40   # below the instance's own LIFETIME_MIN backstop (45)
+    permissions:
+      contents: read
+      id-token: write
+      actions: read   # publish/upstream-leg.sh
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.images) }}
+    env:
+      OUT: out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
+      RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}-ipv6
+    steps:
+      - uses: actions/checkout@v7
+
+      # Only images that passed the normal test: the others are gone, or have a problem of their own.
+      - name: Check the smoke test leg
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: publish/upstream-leg.sh "EC2 smoke test ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}" "EC2 smoke test"
+
+      - uses: actions/download-artifact@v8
+        if: steps.upstream.outputs.ok == 'true'
+        with:
+          name: ami-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
+          path: ${{ env.OUT }}
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        if: steps.upstream.outputs.ok == 'true'
+        with:
+          role-to-assume: ${{ vars.SMOKE_TEST_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: IPv6-only smoke test
+        id: smoke
+        if: steps.upstream.outputs.ok == 'true'
+        env:
+          IPV6_ONLY: 1
+          SUBNET_IDS: ${{ vars.SMOKE_TEST_IPV6_ONLY_SUBNET_IDS }}
+          SECURITY_GROUP_IDS: ${{ vars.SMOKE_TEST_SECURITY_GROUP_IDS }}
+          INSTANCE_CONNECT_ENDPOINT_ID: ${{ vars.SMOKE_TEST_INSTANCE_CONNECT_ENDPOINT_ID }}
+        run: tests/ec2-smoke.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
+
+      # As in the smoke-test job.
+      - name: Terminate instances
+        if: always() && (steps.smoke.outcome == 'failure' || steps.smoke.outcome == 'cancelled')
+        run: tests/ec2-smoke-cleanup.sh "$RUN_ID" 4
+
+      - name: Summary
+        if: always()
+        run: |
+          [ -f "$OUT/smoke-test-ipv6.json" ] || exit 0
+          { echo "### ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}, IPv6-only"
+            echo '```'; cat "$OUT/smoke-test-ipv6.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      # Not named smoke-test-*: the metrics job collects those.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ipv6-smoke-test-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
+          path: |
+            ${{ env.OUT }}/smoke-test-ipv6.json
+            ${{ env.OUT }}/console-ipv6.log
+          if-no-files-found: ignore
+
   # Marks this run's AMIs sal-ami:status=promoted and points the SSM parameter
   # /sal-ami/<distro>/<release>/<arch>/latest at the newest promoted one (publish/promote.sh).
   # Only pushes, manual and weekly scheduled runs on main, and per image only when its smoke-test leg passed. Separate role:
