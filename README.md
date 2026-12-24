@@ -86,6 +86,7 @@ arm64 hosts, reproducible builds and what is tested: [doc/building.md](doc/build
 ## Documentation
 
 - [Benchmarks](doc/benchmarks.md): all measurements, the method and its limits ([raw data](bench/README.md))
+- [Boot time](doc/boot-time.md): what the images change to boot faster, and what those settings cost
 - [ubuntu-nano](doc/nano.md): how it differs from the standard image
 - [Metrics](doc/metrics.md): size and boot time of every image built from `main`, [charted over time](https://stouwe.github.io/sal-ami/)
 - [Image size](doc/size.md): what the Ubuntu images leave out, what that affects, and how to get it back

@@ -47,6 +47,7 @@ so boot setup, SSH and time sync defaults are the same.
 - **curl** is installed explicitly, because user-data scripts often need it. The Ubuntu images get it through
   `ec2-instance-connect`.
 - **Microcode**: Debian's kernel doesn't depend on it, so no stand-in package is needed.
+- **LLMNR is off** in `systemd-resolved`, as on Ubuntu: it delayed every boot by 5 s ([boot-time.md](boot-time.md)).
 - `linux-sysctl-defaults` is listed explicitly: without it, only root can use `ping`.
 
 `SNAPSHOT=<YYYYMMDDTHHMMSSZ>` builds from snapshot.debian.org, for both the main and the security archive.
