@@ -111,7 +111,9 @@ A draft of a run that nobody re-runs stays. Only people who can write to the rep
 
 GitHub's "latest" is the release with the newest build, not the one that was published last. An older run that finishes
 later, also on the same day, doesn't become "latest". If newer files of the same day are there, its own image files are
-deleted at once: the build time decides that too. The latest release can lack an image: one that failed in that run.
+deleted at once: the build time decides that too. Two runs that publish at the same time can both take theirs for the newest,
+so each checks afterwards which release GitHub has as the latest, and corrects that. If a run is stopped just before that check, the
+next run's corrects it. The latest release can lack an image: one that failed in that run.
 
 ### Storage
 

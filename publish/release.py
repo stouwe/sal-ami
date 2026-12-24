@@ -388,6 +388,18 @@ def publish(repo, run, draft, data, sums, work):
     raise GhError("could not publish the release")
 
 
+def mark_latest(repo):
+    """Gives the release with the newest build GitHub's "latest". Two runs that publish at the same time can both take
+    theirs for the newest, and the older one may be last. Looks again after each change: another may be published meanwhile."""
+    for _ in range(5):
+        published = [r for r in releases(repo) if not r["draft"]]   # before asking for the latest, not after
+        newest = max(published, key=lambda r: newest_build(a["name"] for a in r["assets"]))["tag"]
+        if gh("api", f"repos/{repo}/releases/latest", "--jq", ".tag_name").strip() == newest:
+            return
+        log(f"marking {newest} as the latest release")
+        gh("release", "edit", newest, "--repo", repo, "--latest")
+
+
 def delete_old_images(repo):
     """Keeps, of each image, the files of the newest KEEP_IMAGES days, and of a day only the newest."""
     files = [(m[2], m[1], m[3], a["id"], r["tag"]) for r in releases(repo) if not r["draft"] for a in r["assets"]
@@ -456,6 +468,7 @@ def release_images(work):
     if entries:
         tag = publish(repo, run, draft, {"run": int(run), "images": entries}, sums, work)
         log(f"::notice title=Released::https://github.com/{repo}/releases/tag/{tag}")
+        mark_latest(repo)
         delete_old_images(repo)
     else:
         delete_drafts(repo, draft)

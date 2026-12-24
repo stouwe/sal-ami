@@ -22,12 +22,20 @@ check() {
 # $FAKE/releases.json: what the API lists. $FAKE/assets/<id>, $FAKE/zip/<artifact name>.<id>, $FAKE/jobs.json: the run's
 # jobs, with their annotations. $FAKE/writes: the calls that change something. FAIL_UPLOAD=<text>: uploading a file whose
 # name has it (a glob) fails (after the files before it). TAKEN=<tag>: another run publishes a release with it first.
-# LOST=1: publishing works, but the answer gets lost.
+# LOST=1: publishing works, but the answer gets lost. $FAKE/latest: the tag of the latest release. RACE="<day> <day>": other
+# runs publish releases with builds of those days as the latest: just before this one does, and before it asks for the latest.
 cat >"$TMP/bin/gh" <<'FAKE'
 #!/bin/bash
 set -euo pipefail
 R=$FAKE/releases.json
 edit() { jq "$@" "$R" >"$FAKE/next" && mv "$FAKE/next" "$R"; }
+# other <day>
+other() {
+  edit --arg d "$1" --argjson id "9$1" '. + [{id: $id, tag_name: "2026-01-\($d)", draft: false, body: "",
+    assets: [{id: $id, name: "sal-ami-ubuntu-r-arm64-202601\($d)-052000-0123456789ab.manifest.json", state: "uploaded"}]}]'
+  echo "2026-01-$1" >"$FAKE/latest"
+}
+read -r race1 race2 <<<"${RACE:-}" || true
 args=("$@") jq=.
 for ((i = 0; i < $#; i++)); do [[ "${args[i]}" != --jq ]] || jq=${args[i + 1]}; done
 case "$*" in
@@ -65,6 +73,12 @@ case "$*" in
       edit --arg t "$3" --arg n "$name" --argjson id $id \
         'map(if .tag_name == $t then .assets |= (map(select(.name != $n)) + [{id: $id, name: $n, state: "uploaded"}]) else . end)'
     done ;;
+  "api repos/owner/repo/releases/latest --jq .tag_name")
+    [[ -z "$race2" || -e "$FAKE/raced" ]] || { touch "$FAKE/raced"; other "$race2"; }
+    cat "$FAKE/latest" ;;
+  "release edit "*" --repo owner/repo --latest")
+    [[ $# == 6 ]]
+    echo "latest $3" >>"$FAKE/writes"; echo "$3" >"$FAKE/latest" ;;
   "release edit "*)
     [[ "$*" == *" --draft=false "* && "$6 $3" == "--tag draft-$GITHUB_RUN_ID" ]]
     if [[ "${TAKEN:-}" == "$7" && ! -e "$FAKE/taken" ]]; then
@@ -72,6 +86,8 @@ case "$*" in
       edit --arg t "$7" '. + [{id: 900, tag_name: $t, draft: false, body: "", assets: []}]'
     fi
     ! jq -e --arg t "$7" 'any(.[]; .tag_name == $t and (.draft | not))' "$R" >/dev/null || { echo "HTTP 422: tag_name already_exists" >&2; exit 1; }
+    [[ -z "$race1" ]] || other "$race1"
+    [[ "$*" != *" --latest=true "* ]] || echo "$7" >"$FAKE/latest"
     echo "publish $7 $(grep -o -- '--latest=[a-z]*' <<<"$*")" >>"$FAKE/writes"
     cp "${args[$#-1]}" "$FAKE/notes.md"
     edit --arg t "$3" --arg new "$7" --rawfile body "$FAKE/notes.md" \
@@ -193,6 +209,20 @@ run 2; both 12 2; release >/dev/null
 run 3; image amd64 06 1; image arm64 13 3   # a run of the 6th whose arm64 was built again on the 13th
 check "a run of several days gets the date of its newest image" "0 publish 2026-01-13 --latest=true" "$(release) $(grep publish "$FAKE/writes")"
 check "each file has its own build date" "SHA256SUMS amd64-06-05.manifest.json amd64-06-05.raw.zst arm64-13-05.manifest.json arm64-13-05.raw.zst changes.json" "$(assets 13)"
+
+# --- Two runs at the same time ---
+
+export RACE
+reset; both 05 1; RACE=12
+check "a newer release is published while this run publishes: that one is the latest" \
+  "0 publish 2026-01-05 --latest=true latest 2026-01-12 2026-01-12" "$(release) $(grep 'publish\|latest' "$FAKE/writes" | xargs) $(cat "$FAKE/latest")"
+reset; both 12 1; RACE=05
+check "an older release is published just before this one: this one is the latest, without another change" \
+  "0 publish 2026-01-12 --latest=true 2026-01-12" "$(release) $(grep 'publish\|latest' "$FAKE/writes" | xargs) $(cat "$FAKE/latest")"
+reset; both 05 1; RACE="12 19"
+check "another one while this run corrects that: the newest is the latest" "0 latest 2026-01-12 latest 2026-01-19 2026-01-19" \
+  "$(release) $(grep '^latest' "$FAKE/writes" | xargs) $(cat "$FAKE/latest")"
+RACE=""
 
 # --- Old image files ---
 
