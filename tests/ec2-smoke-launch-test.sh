@@ -28,7 +28,9 @@ case "$2" in
   describe-route-tables)
     if [[ -n "${NAT:-}" ]]; then echo '{"Routes": [{"State": "active", "DestinationCidrBlock": "0.0.0.0/0", "NatGatewayId": "n"}]}'
     else echo '{"Routes": [{"State": "active", "DestinationIpv6CidrBlock": "::/0", "EgressOnlyInternetGatewayId": "e"}]}'; fi ;;
-  describe-instance-types) echo "$CHEAPEST" c9.medium ;;
+  describe-instance-types)
+    if [[ "$*" == *"--instance-types "* ]]; then printf '%b\n' "${BOOT_MODES-legacy-bios\tuefi}"
+    else echo "$CHEAPEST" c9.medium; fi ;;
   describe-spot-price-history) printf '0.02\tc9.medium\taz1\n0.01\t%s\taz1\n' "$CHEAPEST" ;;
   run-instances)
     n=$(grep -c 'ec2 run-instances' "$FAKE/calls")
@@ -100,6 +102,11 @@ called "tagged as passed" yes "$passed"
 called "no IPv6 metadata endpoint" no HttpProtocolIpv6
 called "the guest checks expect IPv4" yes "SAL_IPV6_ONLY=0"
 called "tunnel by instance id" yes "open-tunnel --instance-id i-1 "
+called "the guest checks expect UEFI where the type has it" yes "SAL_FIRMWARE=uefi"
+BOOT_MODES=legacy-bios run "a type without UEFI" 0 "m9.medium spot" passed
+called "the guest checks expect BIOS" yes "SAL_FIRMWARE=bios"
+BOOT_MODES='' run "boot modes unknown: AMI kept" 2 "m9.medium spot" error
+called "its instance is terminated" yes "ec2 terminate-instances --instance-ids i-1"
 
 NATIVE=True run "IPv6-only subnet without IPV6_ONLY: refused" 2 "" none
 NATIVE=True IPV6_ONLY=1 run "IPV6_ONLY: checks pass" 0 "m9.medium spot" passed
@@ -128,6 +135,10 @@ CHECKS=1 STATUS_LATER=promoted run "IPV6_ONLY, promoted during the test, checks 
 STATUS=gone run "IPV6_ONLY, AMI deregistered before the launch" 2 "" none
 unset NATIVE IPV6_ONLY
 STATUS=promoted run "normal test, promoted: refused" 2 "" none
+STATUS=promoted OBSERVE=1 run "OBSERVE, promoted: tested" 0 "m9.medium spot" passed
+called "and not tagged" no "ec2 create-tags"
+STATUS=promoted OBSERVE=1 CHECKS=1 KEPT=1 run "OBSERVE, promoted, checks fail: AMI kept" 1 "m9.medium spot" failed
+called "and not tagged" no "ec2 create-tags"
 STATUS_LATER=promoted CHECKS=1 KEPT=1 run "promoted during the normal test, checks fail: AMI kept" 1 "m9.medium spot" failed
 
 # cloud-init's warnings that tests/guest-checks.sh accepts, with the script's own code: warnings <name> <1: IPv6-only> <left> <warning>
