@@ -1,8 +1,7 @@
 # Boot time
 
 What the standard images (Ubuntu and Debian) change to boot faster, what it saves, and how to find out where a boot's
-time goes. `ubuntu-nano` only gets the changes for duplicate address detection and `ldconfig`; its gain was not
-measured. The comparison with the official images is in [benchmarks.md](benchmarks.md).
+time goes. The comparison with the official images is in [benchmarks.md](benchmarks.md).
 
 ## Result
 
@@ -10,68 +9,80 @@ Seconds from the launch call or the reboot command, on EC2, before → after. "F
 
 | Image | First boot: SSH login | First boot: finished | Reboot: SSH login | Reboot: finished |
 |---|---|---|---|---|
-| Ubuntu 24.04 | 16.0 → 12.8 | 20.5 → 12.9 | 10.1 → 8.2 | 14.3 → 7.6 |
-| Ubuntu 26.04 | 14.0 → 13.3 | 18.5 → 13.1 | 10.3 → 9.5 | 14.3 → 9.2 |
-| Debian 13 | 21.1 → 12.3 | 19.9 → 10.9 | 16.1 → 8.3 | 15.3 → 7.6 |
+| Ubuntu 24.04 | 14.5 → 13.0 | 19.5 → 13.2 | 10.1 → 8.3 | 14.5 → 8.3 |
+| Ubuntu 26.04 | 13.0 → 13.1 | 18.0 → 13.1 | 10.0 → 10.0 | 15.1 → 9.2 |
+| Debian 13 | 19.2 → 13.1 | 18.8 → 12.7 | 16.6 → 8.8 | 15.9 → 8.4 |
 
-Of a first boot, the first 5.5 to 6 s are EC2's: the time until the kernel starts. The SSH column includes 1 to 2 s of the
-measurement itself (the tunnel, and one login attempt after the other), so it can be later than "finished".
+On Ubuntu 26.04 only the user-data scripts are done sooner. SSH isn't.
 
-Medians of 4 runs of `tests/ec2-bench.sh`, old and new images interleaved, amd64 on c7a.medium in eu-north-1, 2026-12-24. The old ones
-are the AMIs of 2026-12-23. In a session just before it the new AMIs had never been launched, and their kernels started
-1.6 to 2.9 s later (medians): that is the snapshot (see the comment in [tests/ec2-bench.sh](../tests/ec2-bench.sh)), not the image, and it
-happens to every new AMI. Not measured: arm64, and a subnet where the instance reaches the internet over IPv4. There, the
-host keys didn't have to time out, so Ubuntu gains less.
+**This is for instances without IPv4 access to the internet**, such as those in a subnet with only an IPv6 route out. On
+Ubuntu, 5.4 s of the gain in "finished" is a timeout that only happens there. With a public IPv4 address or a NAT gateway, expect
+what duplicate address detection gives (below): about 1.5 s on 24.04 and 0.8 s on 26.04. That case was not
+measured. Debian's gain doesn't depend on it.
+
+Medians of 6 runs of `tests/ec2-bench.sh`, old and new images interleaved, amd64 on c7a.medium in eu-north-1, 2026-12-24
+([raw data](../bench/results/boot-time)). Of a first boot, the first 5 to 6 s are EC2's: the time until the kernel starts. The SSH column
+includes about 1 s of the measurement itself (the tunnel, and one login attempt after the other), so it can be later than
+"finished". The first launches of any new AMI are slower, because its snapshot is; four of each came before this. arm64 was not measured.
 
 ## What was waiting for what
 
-None of these did anything useful on EC2. The settings are in `bootstrap_boot_time` in
-[lib/bootstrap.sh](../lib/bootstrap.sh), except where noted.
+The settings are in `bootstrap_boot_time` in [lib/bootstrap.sh](../lib/bootstrap.sh), except where noted.
 
 | Wait | Images | Time per boot | Now |
 |---|---|---|---|
-| EC2 Instance Connect sends the SSH host keys to an address that is IPv4 only. Without IPv4 access to the internet it gives up after 5 s. cloud-init's last stage, with the user-data scripts, came after that | Ubuntu | 5.4 s, not before SSH | it still sends them, in the background |
-| LLMNR: `systemd-resolved` asks the local network for names without a dot. cloud-init looks up two of those while it searches for the metadata service | Debian | 5 s | off, as on Ubuntu ([config.sh](../distros/debian/config.sh)) |
-| IPv6 duplicate address detection, before `systemd-networkd` calls the network up | all | 1.1 to 2 s | off for `en*` interfaces |
-| `dhcpcd`, which cloud-init uses to reach the metadata service, waits a random time before its first request | all | 0 to 2 s | off |
-| `ldconfig` and the journal's message catalog, which the build had already done | all | 0.2 s, first boot only | done at build time (`finalize_cleanup` in [lib/finalize.sh](../lib/finalize.sh)) |
+| EC2 Instance Connect sends the SSH host keys to an address that is IPv4 only. Without IPv4 access to the internet it gives up after 5 s. cloud-init's last stage, with the user-data scripts, came after that | Ubuntu | 5.4 s, not before SSH; only without IPv4 internet access | it still sends them, in the background |
+| LLMNR: `systemd-resolved` asks the local network for names without a dot. cloud-init looks up two of those while it searches for the metadata service | Debian | about 5 s | off, as on Ubuntu ([config.sh](../distros/debian/config.sh)) |
+| IPv6 duplicate address detection, before `systemd-networkd` calls the network up | all, also `ubuntu-nano` | see below | off for EC2's network interfaces |
+| `ldconfig` and the journal's message catalog, which the build had already done | all, also `ubuntu-nano` | 0.2 s, first boot only | done at build time (`finalize_cleanup` in [lib/finalize.sh](../lib/finalize.sh)) |
 
-Measured on c7a.medium (1 vCPU) by changing one setting at a time on a running instance and rebooting it, two reboots per
-setting. Seconds in userspace, medians:
+### Duplicate address detection
 
-| Changed | 24.04: SSH / user-data done | 26.04 | Debian 13 |
+Measured by switching only this setting, on one instance per image, with the other settings of the table on: 12 reboots with
+it and 12 without, alternating. Seconds of userspace, median (min-max):
+
+| Image | SSH: on → off | Finished: on → off | Gain (mean) |
 |---|---|---|---|
-| nothing | 5.7 / 11.5 | 3.9 / 9.5 | 12.1 / 12.2 |
-| host keys in the background | 5.1 / 5.9 | 4.7 / 6.1 | |
-| no LLMNR | | | 5.5 / 5.6 |
-| no DHCP delay | 4.3 / 10.0 | 3.8 / 9.4 | 10.1 / 10.3 |
-| no duplicate address detection | 3.7 / 9.4 | 5.1 / 10.6 | 12.0 / 12.1 |
-| all of them (8 reboots) | 2.7 / 3.5 | 3.9 / 4.4 | 3.0 / 3.1 |
+| Ubuntu 24.04 | 4.9 (3.9-6.6) → 3.4 (2.7-4.5) | 5.7 (4.8-7.4) → 4.2 (3.4-5.2) | 1.6 s for both |
+| Ubuntu 26.04 | 4.6 (3.8-5.1) → 4.7 (4.1-5.4) | 5.8 (4.8-6.8) → 5.1 (4.6-5.8) | none for SSH, 0.8 s for finished |
+| Debian 13 | 5.8 (4.3-6.9) → 3.7 (3.1-4.9) | 6.0 (4.4-7.0) → 3.9 (3.2-5.1) | 1.8 s for both |
+| `ubuntu-nano` 24.04 | 1.7 (1.7-1.7) → 1.7 (1.6-1.7) | 3.2 (2.9-3.7) → 1.8 (1.7-1.8) | none for SSH, 1.5 s for the user-data script |
 
-With only two reboots each and a random delay of up to 2 s in most rows, look at the last row and not at small differences.
+The spread is mostly `dhcpcd`, which waits a random time of up to 2 s before its first request.
+`ubuntu-nano` 26.04 was not measured. Raw numbers: [bench/results/boot-time](../bench/results/boot-time).
 
 ## What this changes for you
 
 - **The host keys may reach EC2 Instance Connect a moment after the boot has finished.** Nothing in the image waits for them.
 - **LLMNR names don't resolve on Debian.** A VPC doesn't carry the multicast it needs. To turn it on, delete
   `/etc/systemd/resolved.conf.d/60-sal-ami.conf`.
-- **No duplicate address detection on interfaces named `en*`.** AWS assigns the addresses in a VPC, so there are no duplicates to
-  find. If you make up IPv6 addresses yourself on such an interface, a duplicate goes unnoticed. Bridges, containers and VPNs keep the
-  kernel's default. To turn it on, delete `/etc/sysctl.d/60-sal-ami.conf`.
-- **`/etc/dhcpcd.conf` differs from the package's** by the line `nodelay`: there is no other place to set it. If an update changes that
-  file too, `dpkg` asks which one to keep. Either is fine.
+- **No duplicate address detection on interfaces named `ens*`, `enp*` or `enP*`**, the names of EC2's network interfaces. AWS assigns the
+  addresses in a VPC, so there are no duplicates to find. If you make up IPv6 addresses yourself on such an interface, a
+  duplicate goes unnoticed. Interfaces with other names keep the kernel's default: bridges, containers, VPNs, and the `eni*`
+  interfaces that the VPC CNI of Kubernetes makes for its pods. To turn it on, delete `/etc/sysctl.d/60-sal-ami.conf`.
 
 ## Network interfaces attached while the instance runs
 
-cloud-init configures those through a udev rule and a socket. At boot, udev announces the interfaces that were there
-already. If the socket was open by then, cloud-init took the primary interface for a new one and ran `netplan apply` every
-5 s for half a minute, which also drops and renews its DHCP lease. The 26.04 image did that whenever the random DHCP delay was
-short; without the delay it would on most reboots. So the socket now opens when udev has handled
-those events. Interfaces attached later are configured as before.
+cloud-init configures those through a udev rule and a socket. At boot, udev also announces the interfaces that were there
+already. If the socket is open by then, cloud-init takes the primary interface for a new one and applies the network
+configuration again and again for half a minute. On 26.04 that happened in 8 of 24 reboots, and 7 of those took over 30 s longer
+to finish. So the socket now opens when udev has handled those events. With that it happened in 0 of 24. (24.04: 0 of 24 with
+and without.)
+
+`tests/guest-checks.sh` fails when it happens on a reboot, in QEMU and on EC2. It only happens in some boots, so a test that
+passes doesn't prove that the setting still works; `tests/check-image.sh` checks that it is there.
+
+Tried by hand on 2026-12-24, on c7a.medium, with the images of all three releases from before and after this change: after a
+reboot, attach a second interface, then detach it. With it attached, addresses, routes, routing rules and netplan's file came out
+the same on both, with IPv4 and IPv6. So they did after detaching it, compared on 24.04 and Debian only. No test repeats this.
 
 ## What is left
 
-About 1 s before cloud-init starts, for udev and for Python to start next to it on one vCPU, and then cloud-init itself.
+- **DHCP: up to 2 s.** cloud-init gets an address with `dhcpcd` on every boot, which first waits a random time. The only switch
+  is a line in `/etc/dhcpcd.conf`. That file belongs to a package, so after a change `apt-get dist-upgrade` without a terminal fails
+  as soon as an update changes it too.
+- About 1 s before cloud-init starts, for udev and for Python to start next to it on one vCPU, and then cloud-init itself.
+
 Looked at and left alone:
 
 - **RSA host key**: 0.1 to 0.7 s of the first boot. Without it, clients that know neither ECDSA nor Ed25519 can't connect.

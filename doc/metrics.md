@@ -18,7 +18,7 @@ One JSON object per line, one line per AMI:
 | `instance_type`, `market` | what the smoke test ran on: `spot` or `on-demand` | `smoke-test.json` |
 | `boot.ssh_s` | seconds from the launch to the first SSH login | `smoke-test.json` |
 | `boot.kernel_s`, `boot.userspace_s` | systemd's boot times (kernel includes the initrd) | `smoke-test.json` |
-| `boot.login_possible_s` | seconds from the kernel's start until SSH takes logins, as the guest saw it | `smoke-test.json` |
+| `boot.login_possible_s` | seconds from the kernel's start until a login with the instance's key could work, as the guest saw it: sshd listens, logins are allowed and the key is installed | `smoke-test.json` |
 | `reboot.*` | the same for the reboot; `ssh_s` counts from the reboot command | `smoke-test.json` |
 
 Times that were not measured are null. Not recorded: account, subnet, instance ids, or anything else about the AWS setup.

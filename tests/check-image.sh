@@ -108,7 +108,7 @@ check ntp-server FallbackNTP=169.254.169.123 \
   "$(grep -hE '^(Fallback)?NTP=' "$MNT"/etc/systemd/timesyncd.conf{,.d/*.conf} 2>/dev/null | xargs)"
 
 # No waits at boot that have no use on EC2 (bootstrap_boot_time in lib/bootstrap.sh). The guest checks look at the network
-# interface's setting. Here only what goes unnoticed in QEMU, or could be lost with a package's file.
+# interface's setting. Here only what goes unnoticed in QEMU.
 if [[ $TEST_INIT == cloud-init ]]; then
   check hotplug-settle 1 "$(grep -c '^ExecStartPre=.*udevadm settle' "$MNT/etc/systemd/system/cloud-init-hotplugd.socket.d/60-sal-ami.conf" 2>/dev/null)"
 fi

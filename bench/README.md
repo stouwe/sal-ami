@@ -3,6 +3,7 @@
 `results/<run id>.json` has one session of [tests/ec2-bench.sh](../tests/ec2-bench.sh), as the script writes it.
 The run id is the UTC start time plus a random suffix. (From the two of 2026-12-23, the zone name and the full `/proc/meminfo` were
 removed afterwards; the script no longer records them.) `results/<run id>.notes.md` is optional: remarks that end up in the docs.
+[results/boot-time/](results/boot-time/README.md) has the data of [doc/boot-time.md](../doc/boot-time.md), which report.py doesn't read.
 
 [report.py](report.py) makes [doc/benchmarks.md](../doc/benchmarks.md) and the table in the [README](../README.md) from
 these files. `tests/lint.sh` fails if they are out of date.
