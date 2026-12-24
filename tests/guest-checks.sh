@@ -3,11 +3,11 @@
 # Every check runs; the script exits non-zero if any failed.
 # Usage: bash -s -- <boot: first|second> <hostname> <instance-id> <root-dev> <min-root-mib> [region] [ntp-servers]
 # Env (from the distro config's TEST_*, see distros/ubuntu/config.sh; defaults are Ubuntu's):
-#   SAL_USER, SAL_KERNEL, SAL_APT_HOST, SAL_INIT, SAL_NO_MODULES, SAL_NO_PING
+#   SAL_USER, SAL_KERNEL, SAL_APT_HOST, SAL_INIT, SAL_NO_MODULES, SAL_NO_PING; SAL_IPV6_ONLY=1 in an IPv6-only subnet
 set -uo pipefail
 BOOT=$1 WANT_HOST=$2 WANT_IID=$3 WANT_ROOT=$4 MIN_ROOT_MIB=$5 WANT_REGION=${6:-us-east-1} WANT_NTP=${7:-169.254.169.123 fd00:ec2::123}
 SAL_USER=${SAL_USER:-ubuntu} SAL_KERNEL=${SAL_KERNEL:--aws$} SAL_APT_HOST=${SAL_APT_HOST:-archive.ubuntu.com}
-SAL_INIT=${SAL_INIT:-cloud-init} SAL_NO_MODULES=${SAL_NO_MODULES:-} SAL_NO_PING=${SAL_NO_PING:-}
+SAL_INIT=${SAL_INIT:-cloud-init} SAL_NO_MODULES=${SAL_NO_MODULES:-} SAL_NO_PING=${SAL_NO_PING:-} SAL_IPV6_ONLY=${SAL_IPV6_ONLY:-0}
 FAILS=0
 ok()   { echo "PASS $1: $2"; }
 bad()  { echo "FAIL $1: $2"; FAILS=$((FAILS + 1)); }
@@ -24,12 +24,17 @@ iid='' region=''
 case "$SAL_INIT" in
 cloud-init)
 # Finished without errors or warnings ("recoverable errors").
+# In an IPv6-only subnet one warning is normal: cloud-init asks the metadata service for a token before IPv6 has a
+# route, and again until it has. Only that one is left out, and only there.
 ci=$(timeout 300 cloud-init status --wait --format json 2>/dev/null)
-ci_summary=$(python3 - "$ci" <<'EOF'
+ci_summary=$(python3 - "$ci" "$SAL_IPV6_ONLY" <<'EOF'
 import json, sys
 s = json.loads(sys.argv[1] or "{}")
 errs = s.get("errors") or []
-rec = {k: v for k, v in (s.get("recoverable_errors") or {}).items() if v}
+def expected(warning):
+    return sys.argv[2] == "1" and "'http://[fd00:ec2::254]/latest/api/token' failed" in warning and "Network is unreachable" in warning
+rec = {k: [w for w in v if not expected(w)] for k, v in (s.get("recoverable_errors") or {}).items()}
+rec = {k: v for k, v in rec.items() if v}
 print("status=%s errors=%d recoverable=%s" % (s.get("status"), len(errs), json.dumps(rec, sort_keys=True)))
 EOF
 )
@@ -85,7 +90,11 @@ gap=$(( $(sudo -n blockdev --getsize64 "$src") - $(sudo -n dumpe2fs -h "$src" 2>
 if [[ $SAL_INIT == cloud-init ]]; then
   check netplan present "$(ls /etc/netplan/50-cloud-init.yaml >/dev/null 2>&1 && echo present)"
 fi
-check default-route present "$(ip -4 route show default | grep -q . && echo present)"
+if [[ $SAL_IPV6_ONLY == 1 ]]; then   # EC2 gives a link-local IPv4 address there, for its own services, but no way out
+  check default-route "IPv6 only" "$(ip -6 route show default | grep -q . && echo IPv6)$(ip -4 route show default | grep -q . && echo ' and IPv4' || echo ' only')"
+else
+  check default-route present "$(ip -4 route show default | grep -q . && echo present)"
+fi
 check resolv-conf /run/systemd/resolve/stub-resolv.conf "$(readlink -f /etc/resolv.conf)"
 # DNS and the package mirror are outside the image, and one that fails its checks on EC2 is deleted. So those
 # two get three tries, 10 and 20 s apart: a hiccup passes, a broken configuration fails all of them.

@@ -21,9 +21,10 @@ echo "$*" >>"$FAKE/calls"
 case "$2" in
   describe-images)
     if [[ "$*" == *Architecture* ]]; then printf 'available\tx86_64\tcandidate\tlocal\tsnap-1\tNone\tNone\n'; else echo candidate; fi ;;
-  describe-subnets) printf 's\taz1\tvpc-1\t1\n' ;;
+  describe-subnets) printf 's\taz1\tvpc-1\t1\t%s\n' "${NATIVE:-False}" ;;
   describe-route-tables)
-    echo '{"Routes": [{"State": "active", "DestinationIpv6CidrBlock": "::/0", "EgressOnlyInternetGatewayId": "e"}]}' ;;
+    if [[ -n "${NAT:-}" ]]; then echo '{"Routes": [{"State": "active", "DestinationCidrBlock": "0.0.0.0/0", "NatGatewayId": "n"}]}'
+    else echo '{"Routes": [{"State": "active", "DestinationIpv6CidrBlock": "::/0", "EgressOnlyInternetGatewayId": "e"}]}'; fi ;;
   describe-instance-types) echo "$CHEAPEST" c9.medium ;;
   describe-spot-price-history) printf '0.02\tc9.medium\taz1\n0.01\t%s\taz1\n' "$CHEAPEST" ;;
   run-instances)
@@ -40,7 +41,9 @@ FAKE
 cat >"$TMP/bin/ssh" <<'FAKE'
 #!/bin/bash
 [[ -z "${SSH_DOWN:-}" ]] || { echo "timed out" >&2; exit 255; }
-if [[ "$*" == *boot_id* ]]; then echo boot-1; else exit "${CHECKS:-0}"; fi
+# A reboot changes the boot id.
+if [[ "$*" == *boot_id* ]]; then echo "boot-$(grep -c 'systemctl reboot' "$FAKE/ssh-calls")"
+else echo "$*" >>"$FAKE/ssh-calls"; [[ "$*" != *"bash -s"* ]] || exit "${CHECKS:-0}"; fi
 FAKE
 printf '#!/bin/bash\n' >"$TMP/bin/sleep"
 chmod +x "$TMP/bin/"*
@@ -48,16 +51,17 @@ chmod +x "$TMP/bin/"*
 # run <name> <exit code> <launches: "type market", ...> <result in smoke-test.json>; settings from the environment
 run() {
   local rc=0 launches result removed want
-  rm -f "$TMP/calls" "$TMP/out/d-r-amd64/smoke-test.json"
+  rm -f "$TMP/out/d-r-amd64/"smoke-test*.json
+  : >"$TMP/calls"; : >"$TMP/ssh-calls"
   PATH="$TMP/bin:$PATH" FAKE=$TMP GITHUB_REF=local AWS_REGION=x SUBNET_IDS=s SECURITY_GROUP_IDS=g TIMEOUT=1 \
     STATE="${STATE-running}" CHEAPEST="${CHEAPEST:-m9.medium}" "$TMP/tests/ec2-smoke.sh" d r amd64 >"$TMP/log" 2>&1 || rc=$?
-  launches=$(grep 'ec2 run-instances' "$TMP/calls" | while read -r call; do
+  launches=$({ grep 'ec2 run-instances' "$TMP/calls" || true; } | while read -r call; do
     [[ $call =~ --instance-type\ ([^ ]+) ]]; type=${BASH_REMATCH[1]}
     credits=; [[ $call =~ CpuCredits=([a-z]+) ]] && credits=" ${BASH_REMATCH[1]}"
     [[ $call == *'"MarketType":"spot"'* ]] && market=spot || market=on-demand
     echo "$type $market$credits"
   done | paste -sd,)
-  result=$(jq -r .result "$TMP/out/d-r-amd64/smoke-test.json" 2>/dev/null || echo none)
+  result=$(jq -r .result "$TMP/out/d-r-amd64/smoke-test${IPV6_ONLY:+-ipv6}.json" 2>/dev/null || echo none)
   # Only a failed image is removed.
   removed=; ! grep -q 'ec2 deregister-image' "$TMP/calls" || removed=" removed"
   want="$2|$3|$4"; [[ $4 != failed ]] || want+=" removed"
@@ -74,6 +78,29 @@ NO_CAPACITY=3 SSH_DOWN=1 run "no Spot capacity: every offer On-Demand" 2 \
   "m9.medium spot,c9.medium spot,m9.medium on-demand,c9.medium on-demand" error
 NO_CAPACITY=9 ON_DEMAND_FALLBACK=0 run "no On-Demand fallback" 2 "m9.medium spot,c9.medium spot" none
 CHEAPEST=t9.nano INSTANCE_TYPES=t9.nano SSH_DOWN=1 run "requested burstable type: unlimited credits" 2 "t9.nano spot unlimited" error
+
+# called <name> <yes|no> <text in the calls of aws or ssh>
+called() {
+  local got=no
+  if grep -qF -- "$3" "$TMP/calls" "$TMP/ssh-calls"; then got=yes; fi
+  if [[ $got == "$2" ]]; then echo "PASS $1"; else echo "FAIL $1: '$3' called: $got"; FAILS=$((FAILS + 1)); fi
+}
+passed='--tags Key=sal-ami:smoke-test,Value=passed'
+run "checks pass" 0 "m9.medium spot" passed
+called "tagged as passed" yes "$passed"
+called "no IPv6 metadata endpoint" no HttpProtocolIpv6
+called "the guest checks expect IPv4" yes "SAL_IPV6_ONLY=0"
+
+NATIVE=True run "IPv6-only subnet without IPV6_ONLY: refused" 2 "" none
+NATIVE=True IPV6_ONLY=1 run "IPV6_ONLY: checks pass" 0 "m9.medium spot" passed
+called "not tagged: the normal test does that" no "$passed"
+called "with the IPv6 metadata endpoint" yes "--metadata-options HttpTokens=required,HttpEndpoint=enabled,HttpProtocolIpv6=enabled"
+called "no public IPv4 address, as the IAM policy requires" yes '"AssociatePublicIpAddress":false,"Ipv6AddressCount":1'
+called "the guest checks know" yes "SAL_IPV6_ONLY=1"
+IPV6_ONLY=1 run "IPV6_ONLY in another subnet: refused" 2 "" none
+NATIVE=True IPV6_ONLY=1 NAT=1 run "IPV6_ONLY, only a NAT gateway: refused" 2 "" none
+NATIVE=True IPV6_ONLY=1 SSH_DOWN=1 run "IPV6_ONLY, no login: AMI kept" 2 "m9.medium spot" error
+NATIVE=True IPV6_ONLY=1 CHECKS=1 run "IPV6_ONLY, checks fail: AMI removed" 1 "m9.medium spot" failed
 
 export CHECKS=1
 run "checks fail: AMI removed" 1 "m9.medium spot" failed
