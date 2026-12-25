@@ -1,4 +1,4 @@
-{"image_id": "ami-07a1a3949c5bb2abe", "time": "2026-12-25T03:02:16Z", "used_bytes": 251408384, "packages": {"coreutils": "9.5-1ubuntu2+0.0.0~ubuntu25", "libbpf1": "1:1.6.3-1ubuntu1", "bsdutils": "1:2.41.3-3ubuntu2.4", "login": "1:4.16.0-2+really2.41.3-3ubuntu2.4"}, "sources": [
+{"image_id": "ami-08908845028faaf38", "time": "2026-12-25T10:18:40Z", "used_bytes": 217223168, "packages": {"coreutils": "9.5-1ubuntu2+0.0.0~ubuntu25", "libbpf1": "1:1.6.3-1ubuntu1", "bsdutils": "1:2.41.3-3ubuntu2.4", "login": "1:4.16.0-2+really2.41.3-3ubuntu2.4"}, "sources": [
 {"source": "acl", "version": "2.3.2-2", "packages": ["libacl1"]},
 {"source": "adduser", "version": "3.153ubuntu1", "packages": ["adduser"]},
 {"source": "apparmor", "version": "5.0.2-0ubuntu1~26.04.1", "packages": ["libapparmor1"]},
