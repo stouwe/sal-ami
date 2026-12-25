@@ -112,8 +112,10 @@ if [[ $(jq .reproducible "$MANIFEST") == true ]]; then
     awk -v e="$epoch" '$1 > e || $2 != e || $3 != e' | head -5)"
   check superblock-times "$(LC_ALL=C date -u -d "@$epoch" '+%a %b %e %T %Y')" \
     "$(TZ=UTC LC_ALL=C dumpe2fs -h "${LOOP}p2" 2>/dev/null | sed -nE 's/^(Filesystem created|Last write time|Last checked): +//p' | sort -u)"
-  # What mke2fs wrote, in KiB: depends on the filesystem of the build's directory (lib/disk.sh).
-  check superblock-lifetime-writes "" "$(LC_ALL=C dumpe2fs -h "${LOOP}p2" 2>/dev/null | grep '^Lifetime writes')"
+  # What mke2fs wrote, in KiB, depends on the filesystem of the build's directory (lib/disk.sh). The superblock and its copies.
+  check superblock-lifetime-writes "5 superblocks" "$(for b in 0 32768 98304 163840 229376; do
+    LC_ALL=C dumpe2fs -h -o "superblock=$b" -o blocksize=4096 "${LOOP}p2" 2>/dev/null | grep -E '^(Lifetime writes|Filesystem UUID)'
+  done | awk '/^Lifetime/ {print} /^Filesystem/ {n++} END {print n " superblocks"}')"
 else
   echo "SKIP ids and times: not a reproducible image (built without SNAPSHOT, or with an e2fsprogs before 1.47.1)"
 fi
