@@ -98,7 +98,7 @@ Launch it on a 1 GiB volume:
 - In an IPv6-only subnet, add `--metadata-options "HttpTokens=required,HttpEndpoint=enabled,HttpProtocolIpv6=enabled"`. Without it
   every boot of the images with cloud-init takes 4 minutes longer ([more](doc/ipv6-only.md)).
 - They are built to boot on all Nitro instance types, bare metal included. CI tests them on virtualized types with UEFI only. On x86 bare
-  metal some images were tried by hand, before the BIOS boot was merged, and others only booted by BIOS in QEMU. No virtualized type that boots
+  metal every amd64 image ran the smoke test once by hand, on one to three types. No virtualized type that boots
   only by BIOS (p4d, trn1, u-*) was tried ([which image on which type](doc/pipeline.md#tested-by-legacy-bios-and-on-bare-metal)).
 - Not on Xen types such as t2 and m4: EC2 accepts such a launch
   of the amd64 images, but it is not supported ([what happens](doc/known-gaps.md#xen-instance-types)).

@@ -300,15 +300,20 @@ to test from `ami.json`; for one that `main` published, promoted or not, write t
 
 #### Tested by legacy BIOS and on bare metal
 
-By legacy BIOS on EC2 only trial images ran, built before the BIOS boot was merged. No image that `main` published has. In QEMU, by legacy BIOS, all
-seven amd64 images booted (2026-12-24), and CI repeats that.
+On EC2 bare metal every amd64 image ran the smoke test once by hand: as a trial image, built before the BIOS boot was merged, or as the image CI built
+for the pull request that added it. No image that `main` published has. In QEMU, by legacy BIOS, all seven amd64 images booted (2026-12-24), and CI
+repeats that.
 
 | Image | Bare metal it booted on | Date | Image from |
 |---|---|---|---|
 | Ubuntu 24.04 amd64 | c5n.metal, c7i.metal-24xl, m8a.metal-24xl | 2026-12-24 | trial build |
 | Debian 13 amd64 | c5n.metal | 2026-12-24 | trial build |
 | `ubuntu-nano` 24.04 amd64 | c5n.metal | 2026-12-24 | trial build |
-| Ubuntu 26.04, Debian 12, `ubuntu-nano` 26.04, `debian-nano`, amd64 | none: by BIOS in QEMU only | | |
+| Ubuntu 26.04 amd64 | c7i.metal-24xl | 2026-12-25 | the pull request's build |
+| Debian 12 amd64 | c7i.metal-24xl | 2026-12-25 | the pull request's build |
+| `ubuntu-nano` 26.04 amd64 | c7i.metal-24xl | 2026-12-25 | the pull request's build |
+| `debian-nano` amd64 | c7i.metal-24xl | 2026-12-25 | the pull request's build |
+| Ubuntu 24.04 amd64 | c5n.metal: the first boot's checks, then [microcode installed](known-gaps.md#cpu-microcode) and a reboot, which came up; its checks did not run | 2026-12-25 | the pull request's build |
 | Ubuntu 24.04 arm64 (Graviton, by UEFI) | m6g.metal | 2026-12-24 | `main` |
 
 Virtualized types that boot only by BIOS (p4d, p4de, trn1, trn1n, some u-*): none was tried, with any image.

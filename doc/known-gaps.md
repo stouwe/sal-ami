@@ -9,8 +9,8 @@
   ([more](debian.md#debian-12-and-13-compared)).
 - **Never launched on an encrypted volume.** That the images work there is proven only by static checks and in QEMU
   ([more](pipeline.md#publish-ci)).
-- **Bare metal is tested by hand, not in CI** ([how](pipeline.md#bare-metal), and [which image on which type](pipeline.md#tested-by-legacy-bios-and-on-bare-metal)): on x86 so far
-  only with trial images, and not with every image. No virtualized type that boots only by BIOS (p4d, trn1, u-*) was tried. The boot by legacy BIOS, which all x86 bare metal
+- **Bare metal is tested by hand, not in CI** ([how](pipeline.md#bare-metal), and [which image on which type](pipeline.md#tested-by-legacy-bios-and-on-bare-metal)): on x86 every
+  amd64 image ran there once, as a trial image or as the build of the pull request that added the BIOS boot, and none that `main` published. No virtualized type that boots only by BIOS (p4d, trn1, u-*) was tried. The boot by legacy BIOS, which all x86 bare metal
   uses, is tested in QEMU for every amd64 image, after upgrades too. On EC2 it is not repeated for new images, and there it was never tested
   after an upgrade.
 - **Changing an instance from a type with UEFI to one that boots only by BIOS, or back, was not tested on EC2.** In QEMU, CI
@@ -61,7 +61,10 @@ On Debian the packages are in `non-free-firmware`, so first:
     sudo sed -i 's/ main$/ main non-free-firmware/' /etc/apt/sources.list
 
 - Tested in QEMU on Ubuntu 24.04 and Debian 13: the packages install, the new initrd starts with the microcode of the CPU it was made on, and the
-  system boots by BIOS. Not tested with these images: that a bare-metal CPU then loads it. Check with `journalctl -k -g microcode`.
+  system boots by BIOS.
+- Tested on c5n.metal with Ubuntu 24.04 (2026-12-25): after the install and the reboot the kernel says `microcode: Updated early from: 0x02006f05` and
+  `Current revision: 0x02007006`. After it 21 MiB more of the disk was in use, the package lists of `apt-get update` included. What the `vulnerabilities` files say after it was not recorded. Not tested on bare metal: Debian 13, and
+  `amd64-microcode`. Check with `journalctl -k -g microcode`.
 - Only the microcode for the CPU of the running instance goes into the initrd (0.2 to 0.3 MB). After a change to another type, run `sudo update-initramfs -u`
   and reboot.
 - On Ubuntu the empty package `sal-ami-no-microcode`, which the kernel package needs in its place, can stay. It doesn't get in the way.
