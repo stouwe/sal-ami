@@ -191,6 +191,21 @@
       }
     },
     {
+      "Sid": "ReadCandidateSnapshot",
+      "Effect": "Allow",
+      "Action": [
+        "ebs:ListSnapshotBlocks",
+        "ebs:GetSnapshotBlock"
+      ],
+      "Resource": "arn:aws:ec2:*::snapshot/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/sal-ami:status": "candidate",
+          "aws:ResourceTag/sal-ami:git-ref": "${aws:TransactionContext/IdentityProvider/ref}"
+        }
+      }
+    },
+    {
       "Sid": "RecordSmokeTestResult",
       "Effect": "Allow",
       "Action": "ec2:CreateTags",

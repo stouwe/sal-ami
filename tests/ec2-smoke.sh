@@ -48,7 +48,7 @@
 #                  (principle 8; KEEP_FAILED=1 keeps them for debugging). Exit 1.
 #                  An AMI that is no longer a candidate by then is not tagged or removed.
 #  - the test couldn't run (no instance launched, no SSH login on either boot, Spot interruption): no tag,
-#    nothing deleted, exit 2. Such a failure may be the environment (subnet, security group,
+#    nothing deleted, exit 2. Also for an AMI that is already tagged failed. Such a failure may be the environment (subnet, security group,
 #    endpoint), not the image, and must not delete it. The AMI stays untested.
 #  - exit 3: whatever the result, cleanup did not finish: an instance may still run, or the failed
 #    AMI or its snapshot may still exist. Check the run's resources (tag sal-ami:smoke-run).
@@ -132,6 +132,10 @@ if [[ "$OBSERVE" != 1 && "$IMG_STATUS" == promoted && "$IMG_SMOKE" == passed && 
 fi
 [[ "$IMG_STATUS" == candidate || ( "$OBSERVE" == 1 && "$IMG_STATUS" == promoted ) ]] ||
   die "$AMI has sal-ami:status=$IMG_STATUS, not candidate"
+# A failure stays one: CI's comparison of the snapshot with the image (publish/verify-ami.sh) also sets this tag, and in a re-run it may
+# be unable to run. Without this, the image would then be tagged passed.
+[[ "$OBSERVE" == 1 || "$IMG_SMOKE" != failed ]] ||
+  die "$AMI is already tagged sal-ami:smoke-test=failed: not tested again, and not deleted (OBSERVE=1 tests it without changing the tag)"
 [[ "$SNAP" == snap-* ]] || die "$AMI has no EBS snapshot ($SNAP)"
 # CI's hourly sweep (tests/ec2-smoke-sweep.sh) terminates smoke-test instances older than 90 minutes,
 # whoever launched them: that is an account-wide limit.

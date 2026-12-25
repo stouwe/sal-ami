@@ -32,6 +32,7 @@ env:
   # against it. Fork PRs get no OIDC token, and repos without the AWS variables skip publishing.
   # Keep in sync with the publish job's `if` (jobs.<id>.if can't read env).
   PUBLISH: ${{ vars.PUBLISH_ROLE_ARN != '' && vars.AWS_REGION != '' && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
+  COLDSNAP_VERSION: 0.12.0   # publish compiles and caches it, smoke-test takes it from the cache
 
 jobs:
   # Only the jobs that build or boot images run on Ubuntu 26.04 (tests/check-images.sh sets their runner; doc/pipeline.md,
@@ -320,7 +321,6 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.images) }}
     env:
-      COLDSNAP_VERSION: 0.12.0
       FULL_UPLOAD: ${{ vars.FULL_UPLOAD }}   # 1: upload zero blocks too (publish/publish.sh)
       OUT: out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}
     steps:
@@ -398,7 +398,8 @@ jobs:
 
   # Launches each candidate AMI on the cheapest Spot instance, private address only, and runs the guest
   # checks over SSH through an EC2 Instance Connect Endpoint (tests/ec2-smoke.sh). Tags the AMI
-  # sal-ami:smoke-test=passed|failed; a failed AMI is deregistered. Separate role: the publish role
+  # sal-ami:smoke-test=passed|failed; a failed AMI is deregistered. Before that, it reads the AMI's snapshot back and
+  # compares it with the image's sha256 (publish/verify-ami.sh). Separate role: the publish role
   # can't launch instances, and this one can't create AMIs.
   smoke-test:
     name: EC2 smoke test ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
@@ -442,6 +443,34 @@ jobs:
         with:
           role-to-assume: ${{ vars.SMOKE_TEST_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
+
+      # Whichever publish job compiled it last put it there, mostly one of an earlier run. Not compiled here: without it, the check below could not run.
+      - uses: actions/cache/restore@v6
+        if: steps.upstream.outputs.ok == 'true'
+        with:
+          path: ~/.cargo/bin/coldsnap
+          key: coldsnap-${{ env.COLDSNAP_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
+      # Before the smoke test, so an AMI with other bytes never gets the tag that promotion asks for. It is not deleted: only
+      # a failed smoke test does that. Exit status 1 is a mismatch; any other means that the check could not run. A mismatch is
+      # recorded as smoke-test=failed, which tests/ec2-smoke.sh refuses: in a re-run the check may be unable to run. IAM
+      # refuses the tag on an AMI that is already promoted.
+      - name: Compare the AMI's snapshot with the image
+        if: steps.upstream.outputs.ok == 'true'
+        env:
+          TIME_LIMIT: 120   # the smoke test itself can take 35 of the job's 40 minutes
+        run: |
+          rc=0
+          ami=$(jq -r .image_id "$OUT/ami.json") || ami=""
+          publish/verify-ami.sh "$ami" "$(jq -r .image_sha256 "$OUT/manifest.json")" || rc=$?
+          case $rc in
+            0) ;;
+            1) tagged="and is now tagged as failed"
+               aws ec2 create-tags --resources "$ami" --tags Key=sal-ami:smoke-test,Value=failed || tagged="but could not be tagged as failed"
+               echo "::error title=Wrong snapshot: ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}::The AMI's snapshot, tags and manifest don't agree (the step's log says how). This job stops here. The AMI is kept to look at, $tagged"
+               exit 1 ;;
+            *) echo "::warning title=Snapshot not verified: ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}::The check could not run (exit status $rc; the step's log says why). That says nothing about the image, and doesn't stop this job" ;;
+          esac
 
       - name: EC2 smoke test
         id: smoke
