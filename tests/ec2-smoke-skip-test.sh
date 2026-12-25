@@ -42,6 +42,7 @@ run() {
 
 run "promoted by this commit: skipped"      skip    promoted  passed $main c1 $main c1
 IPV6_ONLY=1 run "promoted by this commit, IPV6_ONLY: tested" tested promoted passed $main c1 $main c1
+OBSERVE=1 run "promoted by this commit, OBSERVE: tested" tested promoted passed $main c1 $main c1
 run "candidate: tested"                     tested  candidate None   $main c1 $main c1
 run "candidate already passed: tested"      tested  candidate passed $main c1 $main c1
 run "PR candidate: tested"                  tested  candidate None   refs/pull/1/merge c1 refs/pull/1/merge c2

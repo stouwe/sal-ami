@@ -50,7 +50,7 @@ finalize_manifest() {
   SOURCE_COMMIT=$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || echo unknown)
   BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   DISTRO=$DISTRO RELEASE=$RELEASE ARCH=$ARCH USED_BYTES=$USED_BYTES IMG_SHA=$IMG_SHA \
-  SOURCE_COMMIT=$SOURCE_COMMIT BUILT_AT=$BUILT_AT SNAPSHOT="${SNAPSHOT:-}" GRUB_VERSION=$GRUB_VERSION \
+  SOURCE_COMMIT=$SOURCE_COMMIT BUILT_AT=$BUILT_AT SNAPSHOT="${SNAPSHOT:-}" GRUB_VERSION=$GRUB_VERSION BIOS_GRUB_VERSION=$BIOS_GRUB_VERSION \
   python3 - "$OUT" <<'EOPY'
 import json, os, sys
 out = sys.argv[1]
@@ -69,6 +69,7 @@ with open(f"{out}/manifest.json", "w") as f:
         "packages": dict(sorted(pkgs.items())),
         "sources": sources,   # lib/sources.py
         "esp_grub_version": e["GRUB_VERSION"],   # nano's packages don't include it
+        "bios_grub_version": e["BIOS_GRUB_VERSION"] or None,   # no image's packages do; none on arm64
         "snapshot": e.get("SNAPSHOT") or None,
         "image_sha256": e["IMG_SHA"],
         "source_commit": e["SOURCE_COMMIT"],

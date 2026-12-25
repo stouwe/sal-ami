@@ -51,6 +51,16 @@ check image-size 1073741824 "$(stat -c %s "$IMG")"
 check esp-type C12A7328-F81F-11D2-BA4B-00A0C93EC93B "$(sgdisk -i 1 "$LOOP" | awk '/Partition GUID code/ {print $4}')"
 # lib/disk.sh: on a volume of the image's size, systemd-repart fails if the root partition ends within a 4 KiB block.
 check root-end-aligned 0 "$(( ($(sgdisk -i 2 "$LOOP" | awk '/Last sector/ {print $3}') + 1) % 8 ))"
+if [[ $ARCH == amd64 ]]; then   # GRUB for legacy BIOS (lib/bootloader.sh): boot code in the MBR, the rest in partition 3
+  check partitions "1 2 3" "$(sgdisk -p "$LOOP" | awk '$1 ~ /^[0-9]+$/ {print $1}' | xargs)"
+  check bios-boot-type 21686148-6449-6E6F-744E-656564454649 "$(sgdisk -i 3 "$LOOP" | awk '/Partition GUID code/ {print $4}')"
+  check bios-boot-sectors "34 1023" "$(sgdisk -i 3 "$LOOP" | awk '/^(First|Last) sector/ {print $3}' | xargs)"
+  # The sector each part loads the next from.
+  check bios-boot-code "GRUB 34" "$(head -c 440 "$LOOP" | grep -aqF GRUB && echo GRUB) $(od -An -tu8 -j 92 -N 8 "$LOOP" | xargs)"
+  check bios-core-image 35 "$(od -An -tu8 -j $((34 * 512 + 500)) -N 8 "$LOOP" | xargs)"
+else
+  check partitions "1 2" "$(sgdisk -p "$LOOP" | awk '$1 ~ /^[0-9]+$/ {print $1}' | xargs)"
+fi
 ROOT_UUID=$(blkid -s UUID -o value "${LOOP}p2"); EFI_UUID=$(blkid -s UUID -o value "${LOOP}p1")
 check fstab-root "UUID=$ROOT_UUID" "$(awk '$2 == "/" {print $1}' "$MNT/etc/fstab")"
 check fstab-esp "UUID=$EFI_UUID" "$(awk '$2 == "/boot/efi" {print $1}' "$MNT/etc/fstab")"
@@ -203,10 +213,10 @@ if [[ -n "$bh" && "$bh" != localhost ]]; then
 else
   ok hosts-no-build-host "build host name is localhost or unset (nothing to compare)"
 fi
-# Guest microcode is excluded on purpose (see distros/ubuntu/config.sh); catch it creeping back.
+# CPU microcode is left out on purpose (see distros/ubuntu/config.sh); catch it creeping back.
 mc=$(dpkg-query --root="$MNT" -Wf '${db:Status-Abbrev}${Package}\n' intel-microcode amd64-microcode microcode-initrd 2>/dev/null \
      | awk '/^ii/ {sub(/^ii. ?/, ""); print}' | xargs || true)
-[[ -z "$mc" ]] && ok microcode "no guest microcode packages" || bad microcode "installed: $mc"
+[[ -z "$mc" ]] && ok microcode "no CPU microcode packages" || bad microcode "installed: $mc"
 check sshd-password-auth "PasswordAuthentication no" "$(cat "$MNT"/etc/ssh/sshd_config.d/*.conf 2>/dev/null | grep -m1 -i '^PasswordAuthentication')"
 
 # --- kernel modules, excluded files, initrd ----------------------------------

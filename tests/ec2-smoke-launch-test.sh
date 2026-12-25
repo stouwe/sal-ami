@@ -15,7 +15,8 @@ echo '{"image_id": "ami-1", "region": "x", "name": "n"}' >"$TMP/out/d-r-amd64/am
 
 # Logs its calls. Two offers, $CHEAPEST the cheapest. run-instances fails for the first $NO_CAPACITY calls.
 # $STATE: the instance's state; empty: that lookup fails. $STATUS: the image's at the start; $STATUS_LATER: after that.
-# STATUS=gone: the image doesn't exist. $NO_IPV6: the instance has no IPv6 address.
+# STATUS=gone: the image doesn't exist. $NO_IPV6: the instance has no IPv6 address. $BOOT_MODES: of $CHEAPEST and, unless
+# $BOOT_MODES_C9 is set, of c9.medium; empty: the lookup doesn't return that type.
 cat >"$TMP/bin/aws" <<'FAKE'
 #!/bin/bash
 echo "$*" >>"$FAKE/calls"
@@ -28,7 +29,12 @@ case "$2" in
   describe-route-tables)
     if [[ -n "${NAT:-}" ]]; then echo '{"Routes": [{"State": "active", "DestinationCidrBlock": "0.0.0.0/0", "NatGatewayId": "n"}]}'
     else echo '{"Routes": [{"State": "active", "DestinationIpv6CidrBlock": "::/0", "EgressOnlyInternetGatewayId": "e"}]}'; fi ;;
-  describe-instance-types) echo "$CHEAPEST" c9.medium ;;
+  describe-instance-types)
+    if [[ "$*" == *"--instance-types "* ]]; then
+      modes=${BOOT_MODES-legacy-bios,uefi} c9=${BOOT_MODES_C9-${BOOT_MODES-legacy-bios,uefi}}
+      [[ -z $modes ]] || printf '%s\t%s\n' "$CHEAPEST" "$modes"
+      [[ -z $c9 ]] || printf 'c9.medium\t%s\n' "$c9"
+    else echo "$CHEAPEST" c9.medium; fi ;;
   describe-spot-price-history) printf '0.02\tc9.medium\taz1\n0.01\t%s\taz1\n' "$CHEAPEST" ;;
   run-instances)
     n=$(grep -c 'ec2 run-instances' "$FAKE/calls")
@@ -100,6 +106,14 @@ called "tagged as passed" yes "$passed"
 called "no IPv6 metadata endpoint" no HttpProtocolIpv6
 called "the guest checks expect IPv4" yes "SAL_IPV6_ONLY=0"
 called "tunnel by instance id" yes "open-tunnel --instance-id i-1 "
+called "the guest checks expect UEFI where the type has it" yes "SAL_FIRMWARE=uefi"
+BOOT_MODES=legacy-bios run "a type without UEFI" 0 "m9.medium spot" passed
+called "the guest checks expect BIOS" yes "SAL_FIRMWARE=bios"
+BOOT_MODES_C9=legacy-bios NO_CAPACITY=1 run "the next offer is a type without UEFI" 0 "m9.medium spot,c9.medium spot" passed
+called "the guest checks expect what the launched type has" yes "SAL_FIRMWARE=bios"
+BOOT_MODES='' run "boot modes unknown: nothing launched" 2 "" none
+BOOT_MODES_C9='' run "boot modes of a later offer unknown: nothing launched" 2 "" none
+called "and says which" yes "cannot read the boot modes of c9.medium"
 
 NATIVE=True run "IPv6-only subnet without IPV6_ONLY: refused" 2 "" none
 NATIVE=True IPV6_ONLY=1 run "IPV6_ONLY: checks pass" 0 "m9.medium spot" passed
@@ -128,6 +142,10 @@ CHECKS=1 STATUS_LATER=promoted run "IPV6_ONLY, promoted during the test, checks 
 STATUS=gone run "IPV6_ONLY, AMI deregistered before the launch" 2 "" none
 unset NATIVE IPV6_ONLY
 STATUS=promoted run "normal test, promoted: refused" 2 "" none
+STATUS=promoted OBSERVE=1 run "OBSERVE, promoted: tested" 0 "m9.medium spot" passed
+called "and not tagged" no "ec2 create-tags"
+STATUS=promoted OBSERVE=1 CHECKS=1 KEPT=1 run "OBSERVE, promoted, checks fail: AMI kept" 1 "m9.medium spot" failed
+called "and not tagged" no "ec2 create-tags"
 STATUS_LATER=promoted CHECKS=1 KEPT=1 run "promoted during the normal test, checks fail: AMI kept" 1 "m9.medium spot" failed
 
 # cloud-init's warnings that tests/guest-checks.sh accepts, with the script's own code: warnings <name> <1: IPv6-only> <left> <warning>

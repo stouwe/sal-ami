@@ -1,5 +1,5 @@
 #!/bin/bash
-# publish/publish.sh's upload retries, snapshot cleanup and sparse upload, with a fake `aws` and `coldsnap`.
+# publish/publish.sh's upload retries, snapshot cleanup, sparse upload and boot mode, with a fake `aws` and `coldsnap`.
 # Usage: tests/publish-test.sh
 set -euo pipefail
 
@@ -65,7 +65,7 @@ case "$2" in
     [[ -z "${DELETE_FAILS:-}" ]] || { echo "UnauthorizedOperation" >&2; exit 255; }
     grep -q "^$4 " "$FAKE/snapshots" || { echo "InvalidSnapshot.NotFound" >&2; exit 255; }
     sed -i "/^$4 /d" "$FAKE/snapshots"; echo "$4" >>"$FAKE/deleted" ;;
-  register-image) [[ -z "${FAIL_REGISTER:-}" ]] || exit 1; echo ami-1 ;;
+  register-image) echo "$*" >"$FAKE/registered"; [[ -z "${FAIL_REGISTER:-}" ]] || exit 1; echo ami-1 ;;
   wait) ;;
   *) echo "unexpected: aws $*" >&2; exit 1 ;;
 esac
@@ -78,7 +78,7 @@ reset() {
   export FAKE FAIL_UPLOADS=0 ERROR=id LAG=0 STALE="" LIST_FAILS="" DELETE_FAILS="" FAIL_REGISTER="" HANG="" SWEEP_ONLY="" SNAPSHOT_ENCRYPTED=""
 }
 publish() {
-  PATH="$TMP/bin:$PATH" GITHUB_REF='' AWS_REGION=x RETRY_DELAY=0 POLL_DELAY=0 "$@" "$TMP/publish/publish.sh" d r amd64
+  PATH="$TMP/bin:$PATH" GITHUB_REF='' AWS_REGION=x RETRY_DELAY=0 POLL_DELAY=0 "$@" "$TMP/publish/publish.sh" d r "${ARCH:-amd64}"
 }
 # snapshot ids, shortened to their number
 ids() { awk '{print $1}' "$1" | sed 's/snap-0*//' | sort | paste -sd,; }
@@ -152,6 +152,28 @@ unset FULL_UPLOAD
 prove "another image"; reset; run "proof of another image" 0 1 "" no
 blocks "proof of another image: every block" full
 cp "$TMP/manifest.plain" "$manifest"
+
+# The boot mode comes from the image's first sectors: GRUB's boot code in the MBR and a BIOS boot partition.
+# boot_mode <name> <arch> <text in the MBR> <type of partition 3> <boot mode>
+boot_mode() {
+  local dir=$TMP/out/d-r-$2 got
+  mkdir -p "$dir"
+  head -c 65536 /dev/zero >"$dir/image.raw"
+  printf %s "$3" | dd of="$dir/image.raw" bs=1 seek=384 conv=notrunc status=none
+  printf %s "$4" | dd of="$dir/image.raw" bs=1 seek=$((2 * 512 + 2 * 128)) conv=notrunc status=none   # the third entry
+  jq --arg s "$(sha256sum "$dir/image.raw" | cut -d' ' -f1)" '.image_sha256 = $s' "$TMP/manifest.plain" >"$dir/manifest.json"
+  reset
+  ARCH=$2 publish env >"$TMP/log" 2>&1 || true
+  got=$(sed -n 's/.* --boot-mode \([^ ]*\) .*/\1/p' "$FAKE/registered" 2>/dev/null)
+  if [[ "$got" == "$5" ]]; then echo "PASS $1"
+  else echo "FAIL $1: registered with '$got', want '$5'"; cat "$TMP/log"; FAILS=$((FAILS + 1)); fi
+}
+bios='Hah!IdontNeedEFI'   # the type GUID of a BIOS boot partition, as it is on the disk
+boot_mode "amd64 with GRUB for BIOS boot" amd64 "GRUB " "$bios" uefi-preferred
+boot_mode "amd64 without, as in older releases" amd64 "" "" uefi
+boot_mode "amd64 with only the partition" amd64 "" "$bios" uefi
+boot_mode "amd64 with only the boot code" amd64 "GRUB " "" uefi
+boot_mode "arm64" arm64 "" "" uefi
 
 # Cancelled mid-upload: the runner signals the whole process group.
 for error in id silent; do

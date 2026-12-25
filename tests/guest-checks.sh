@@ -3,11 +3,12 @@
 # Every check runs; the script exits non-zero if any failed.
 # Usage: bash -s -- <boot: first|second> <hostname> <instance-id> <root-dev> <min-root-mib> [region] [ntp-server]
 # Env (from the distro config's TEST_*, see distros/ubuntu/config.sh; defaults are Ubuntu's):
-#   SAL_USER, SAL_KERNEL, SAL_APT_HOST, SAL_INIT, SAL_NO_MODULES, SAL_NO_PING; SAL_IPV6_ONLY=1 in an IPv6-only subnet
+#   SAL_USER, SAL_KERNEL, SAL_APT_HOST, SAL_INIT, SAL_NO_MODULES, SAL_NO_PING; SAL_IPV6_ONLY=1 in an IPv6-only subnet;
+#   SAL_FIRMWARE=uefi|bios: what the instance must have booted by (empty: not checked)
 set -uo pipefail
 BOOT=$1 WANT_HOST=$2 WANT_IID=$3 WANT_ROOT=$4 MIN_ROOT_MIB=$5 WANT_REGION=${6:-us-east-1} WANT_NTP=${7:-169.254.169.123}
 SAL_USER=${SAL_USER:-ubuntu} SAL_KERNEL=${SAL_KERNEL:--aws$} SAL_APT_HOST=${SAL_APT_HOST:-archive.ubuntu.com}
-SAL_INIT=${SAL_INIT:-cloud-init} SAL_NO_MODULES=${SAL_NO_MODULES:-} SAL_NO_PING=${SAL_NO_PING:-} SAL_IPV6_ONLY=${SAL_IPV6_ONLY:-0}
+SAL_INIT=${SAL_INIT:-cloud-init} SAL_NO_MODULES=${SAL_NO_MODULES:-} SAL_NO_PING=${SAL_NO_PING:-} SAL_IPV6_ONLY=${SAL_IPV6_ONLY:-0} SAL_FIRMWARE=${SAL_FIRMWARE:-}
 FAILS=0
 ok()   { echo "PASS $1: $2"; }
 bad()  { echo "FAIL $1: $2"; FAILS=$((FAILS + 1)); }
@@ -61,6 +62,7 @@ check instance-id "$WANT_IID" "$iid"
 check region "$WANT_REGION" "$region"
 check hostname "$WANT_HOST" "$(hostname)"
 [[ $(uname -r) =~ $SAL_KERNEL ]] && ok kernel-flavour "$(uname -r)" || bad kernel-flavour "$(uname -r) does not match $SAL_KERNEL"
+[[ -z $SAL_FIRMWARE ]] || check firmware "$SAL_FIRMWARE" "$([[ -d /sys/firmware/efi ]] && echo uefi || echo bios)"
 check console-ttyS0 yes "$(grep -qw 'console=ttyS0,115200n8' /proc/cmdline && echo yes || echo no)"
 
 # udev loads the drivers that are modules. EC2's network driver (ena) is one; QEMU's virtio-net is not,

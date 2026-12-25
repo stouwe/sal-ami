@@ -14,6 +14,9 @@
 #  - Not chosen automatically: burstable types (t3, t4g), whose CPU depends on credits (a new instance may
 #    start without any and run at 5-20% of its CPU, which made this test flaky), and types with instance store
 #    volumes, which are NVMe disks too: the root disk may then not be nvme0n1, which the guest checks expect.
+#  - The guest checks also fail if the instance booted by the wrong firmware: UEFI where its type has that, else legacy
+#    BIOS. Every type the test chooses has UEFI. So this notices an image that EC2 starts by BIOS where it need not.
+#  - x86 bare metal and other types that only boot by BIOS: name one in INSTANCE_TYPES, by hand (doc/pipeline.md, Bare metal).
 #  - The root volume is VOLUME_SIZE GiB, larger than the image, so the root fs must grow on first boot.
 #  - ENCRYPTED=1 launches with an encrypted root volume (AWS-managed key aws/ebs), so the blocks a
 #    sparse snapshot omits read as random data: the worst case for publish.sh's sparse upload. For a
@@ -26,7 +29,8 @@
 #    reports, like OBSERVE=1: CI runs it after the normal test, on an AMI that may be promoted already, so it takes
 #    those too. After the launch it doesn't use the AMI any more. Needs INSTANCE_CONNECT_ENDPOINT_ID. The output files
 #    get the suffix -ipv6.
-#  - OBSERVE=1 only reports: the AMI is not tagged, deregistered or deleted, whatever the result.
+#  - OBSERVE=1 only reports: the AMI is not tagged, deregistered or deleted, whatever the result. So it takes promoted
+#    AMIs too.
 #  - First boot: guest checks. Then the guest reboots, must come back with the same SSH host keys
 #    and pass the checks again.
 #  - The instance is always terminated: on exit, on failure and on INT/TERM. In CI, a scheduled
@@ -34,7 +38,7 @@
 #    powers itself off (and so terminates) LIFETIME_MIN minutes after each boot (enabled late in
 #    the first boot).
 #
-# An AMI of this very commit that is already promoted (which needs a passed test) is not tested again, unless IPV6_ONLY=1:
+# An AMI of this very commit that is already promoted (which needs a passed test) is not tested again, unless OBSERVE=1 or IPV6_ONLY=1:
 # "re-run failed jobs" on main re-runs every smoke-test leg, the promoted images' too.
 #
 # Result, as a tag on the AMI (sal-ami:status is left alone; only promotion changes it), unless
@@ -107,7 +111,7 @@ esac
 read -ra SUBNETS <<<"${SUBNET_IDS//,/ }"
 read -ra SGS <<<"${SECURITY_GROUP_IDS//,/ }"
 
-# Only AMIs published from this ref, and only candidates or, with IPV6_ONLY=1, promoted ones. The IAM policy lets
+# Only AMIs published from this ref, and only candidates or, when nothing is done to the AMI (OBSERVE), promoted ones. The IAM policy lets
 # the role launch both, but tag and delete candidates only.
 tag() { printf "Tags[?Key=='sal-ami:%s'].Value|[0]" "$1"; }
 read -r IMG_STATE IMG_ARCH IMG_STATUS IMG_REF SNAP IMG_SMOKE IMG_COMMIT < <(aws ec2 describe-images --image-ids "$AMI" --output text \
@@ -117,7 +121,7 @@ read -r IMG_STATE IMG_ARCH IMG_STATUS IMG_REF SNAP IMG_SMOKE IMG_COMMIT < <(aws 
 [[ "$IMG_ARCH" == "$EC2_ARCH" ]] || die "$AMI is $IMG_ARCH, not $EC2_ARCH"
 [[ "$IMG_REF" == "$GIT_REF" ]] || die "$AMI was published from $IMG_REF, not $GIT_REF"
 # Decided from the AMI's tags (only the AWS roles set them) and this run's ref and commit.
-if [[ "$IPV6_ONLY" != 1 && "$IMG_STATUS" == promoted && "$IMG_SMOKE" == passed && "$GIT_REF" == refs/heads/main &&
+if [[ "$OBSERVE" != 1 && "$IMG_STATUS" == promoted && "$IMG_SMOKE" == passed && "$GIT_REF" == refs/heads/main &&
       -n "${GITHUB_SHA:-}" && "$IMG_COMMIT" == "$GITHUB_SHA" ]]; then
   detail="already tested and promoted for this commit; not tested again"
   echo "$AMI: $detail"
@@ -126,7 +130,7 @@ if [[ "$IPV6_ONLY" != 1 && "$IMG_STATUS" == promoted && "$IMG_SMOKE" == passed &
     >"$RESULT_JSON"
   exit 0
 fi
-[[ "$IMG_STATUS" == candidate || ( "$IPV6_ONLY" == 1 && "$IMG_STATUS" == promoted ) ]] ||
+[[ "$IMG_STATUS" == candidate || ( "$OBSERVE" == 1 && "$IMG_STATUS" == promoted ) ]] ||
   die "$AMI has sal-ami:status=$IMG_STATUS, not candidate"
 [[ "$SNAP" == snap-* ]] || die "$AMI has no EBS snapshot ($SNAP)"
 # CI's hourly sweep (tests/ec2-smoke-sweep.sh) terminates smoke-test instances older than 90 minutes,
@@ -195,7 +199,7 @@ done < <(
     --query 'Subnets[].[SubnetId,AvailabilityZone,VpcId,length(Ipv6CidrBlockAssociationSet[?Ipv6CidrBlockState.State==`associated`]),Ipv6Native]')
 
 if [[ -z "$INSTANCE_TYPES" ]]; then
-  # Nitro only: Xen types (t2, m4, ...) can't boot UEFI. Bare metal is never the cheapest.
+  # Nitro only: Xen types (t2, m4, ...) are not supported. Bare metal is never the cheapest, and takes minutes to reboot.
   INSTANCE_TYPES=$(aws ec2 describe-instance-types --output text \
     --filters "Name=processor-info.supported-architecture,Values=$EC2_ARCH" "Name=hypervisor,Values=nitro" \
               "Name=supported-usage-class,Values=spot" "Name=bare-metal,Values=false" "Name=current-generation,Values=true" \
@@ -214,6 +218,19 @@ aws ec2 describe-spot-price-history --start-time "$(date -u +%FT%TZ)" --product-
   done | sort -k1,1g -k2,2 | awk '!seen[$2" "$3]++' > "$WORK/offers"
 [[ -s "$WORK/offers" ]] || die "no Spot prices for ${TYPES[*]} in the AZs of ${SUBNETS[*]}"
 echo "Cheapest Spot offers (USD/hour):"; head -n "$MAX_ATTEMPTS" "$WORK/offers" | sed 's/^/  /'
+
+# What an instance of each type that may be launched must boot by. The AMI asks for UEFI or prefers it, so EC2 has to use
+# that where the type has it. Read before the launch: without it the test can't be finished.
+declare -A FIRMWARE
+mapfile -t TYPES < <(head -n "$MAX_ATTEMPTS" "$WORK/offers" | awk '!seen[$2]++ {print $2}')
+while read -r type modes; do
+  case "$modes" in
+    *uefi*) FIRMWARE[$type]=uefi ;;
+    *legacy-bios*) FIRMWARE[$type]=bios ;;
+  esac
+done < <(aws ec2 describe-instance-types --instance-types "${TYPES[@]}" --output text \
+  --query "InstanceTypes[].[InstanceType,join(',',SupportedBootModes)]")
+for type in "${TYPES[@]}"; do [[ -n "${FIRMWARE[$type]:-}" ]] || die "cannot read the boot modes of $type"; done
 
 # --- Launch -------------------------------------------------------------------------------------
 
@@ -450,7 +467,7 @@ wait_boot() {
 }
 
 GUEST_ENV=$(printf '%s=%q ' SAL_USER "$TEST_USER" SAL_KERNEL "$TEST_KERNEL" \
-  SAL_APT_HOST "$TEST_APT_HOST" SAL_INIT "$TEST_INIT" SAL_NO_MODULES "${TEST_NO_MODULES:-}" SAL_NO_PING "${TEST_NO_PING:-}" SAL_IPV6_ONLY "$IPV6_ONLY")   # quoted for the guest's shell
+  SAL_APT_HOST "$TEST_APT_HOST" SAL_INIT "$TEST_INIT" SAL_NO_MODULES "${TEST_NO_MODULES:-}" SAL_NO_PING "${TEST_NO_PING:-}" SAL_IPV6_ONLY "$IPV6_ONLY" SAL_FIRMWARE "${FIRMWARE[$TYPE]}")   # quoted for the guest's shell
 guest_checks() {  # guest_checks <first|second>
   local rc=0
   gssh 900 "$GUEST_ENV" bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$((VOLUME_SIZE * 1024 * 9 / 10))" "$AWS_REGION" \

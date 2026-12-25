@@ -97,7 +97,11 @@ Launch it on a 1 GiB volume:
 - Security updates are not installed automatically. The images are rebuilt every week.
 - In an IPv6-only subnet, add `--metadata-options "HttpTokens=required,HttpEndpoint=enabled,HttpProtocolIpv6=enabled"`. Without it
   every boot of the images with cloud-init takes 4 minutes longer ([more](doc/ipv6-only.md)).
-- UEFI only: Nitro instance types that support UEFI, so not t2 or m4.
+- They are built to boot on all Nitro instance types, bare metal included. CI tests them on virtualized types with UEFI only. On x86 bare
+  metal every amd64 image ran the smoke test once by hand, on one to three types. No virtualized type that boots
+  only by BIOS (p4d, trn1, u-*) was tried ([which image on which type](doc/pipeline.md#tested-by-legacy-bios-and-on-bare-metal)).
+- Not on Xen types such as t2 and m4: EC2 accepts such a launch
+  of the amd64 images, but it is not supported ([what happens](doc/known-gaps.md#xen-instance-types)).
 
 ## Build and test locally
 

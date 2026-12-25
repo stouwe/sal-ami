@@ -1,7 +1,9 @@
-# Bootloader steps. Sourced by build.sh; uses DISTRO, GRUB_PKG, GRUB_TARGET, MNT, ROOT_UUID, EFI_UUID,
+# Bootloader steps. Sourced by build.sh; uses DISTRO, ARCH, LOOP, GRUB_PKG, GRUB_TARGET, MNT, ROOT_UUID, EFI_UUID,
 # ROOT_PARTUUID and the distro config's STATIC_BOOT (1: no GRUB packages and no initramfs in the image), and with
 # that STATIC_BOOT_CONF (settings of static-boot-links.sh) and STATIC_BOOT_ARGS (more kernel arguments).
-# bootloader_install sets GRUB_VERSION, the version of the GRUB binary on the ESP, for the manifest.
+# bootloader_install sets, for the manifest: GRUB_VERSION, the version of the GRUB binary on the ESP, and
+# BIOS_GRUB_VERSION, that of the core image for BIOS boot (empty on arm64, which has none).
+BIOS_GRUB_VERSION=
 
 # Must run before bootstrap_packages.
 # grub's postinst hooks run during kernel install; give them a sane config first.
@@ -83,13 +85,88 @@ set prefix=(\$root)/grub
 configfile \$prefix/grub.cfg
 EOT
   grep -q "$ROOT_UUID" "$MNT/boot/grub/grub.cfg" || { echo "grub.cfg lacks root UUID" >&2; exit 1; }
+
+  [[ $ARCH == amd64 ]] || return 0
+  grub_unpack grub-pc-bin
+  # It reads the same grub.cfg, on the root filesystem. That is generated, so built in is all it asks for: loadenv
+  # (load_env, save_env), all_video with the drivers that brings, gzio, serial, terminal. The rest reads the disk, boots,
+  # or is for whoever has to fix a boot at the GRUB prompt.
+  bootloader_install_bios '(,gpt2)/boot/grub' normal biosdisk part_gpt ext2 fat search search_fs_uuid linux gzio \
+    configfile loadenv all_video serial terminal test echo ls cat reboot halt
+  rm -rf "${MNT:?}$GRUB_DIR"
+}
+
+# Where grub_unpack puts GRUB's packages in the chroot: /run is a tmpfs, so nothing of them stays in the image.
+GRUB_DIR=/run/grub
+
+# grub_unpack <packages...>: the release's own GRUB, never the build host's. Downloaded with every dependency the
+# image lacks and unpacked, not installed.
+grub_unpack() {
+  local deb
+  # On bookworm systemd-resolved has made /etc/resolv.conf a link to a file in /run by now, which only a booted system
+  # has. This puts the build host's there: the chroot's /run is a tmpfs, so that doesn't stay in the image either.
+  if ! chroot "$MNT" test -e /etc/resolv.conf; then
+    mkdir -p "$MNT/run/systemd/resolve"
+    cp -L /etc/resolv.conf "$MNT/run/systemd/resolve/stub-resolv.conf"
+  fi
+  mkdir -p "$MNT$GRUB_DIR/debs/partial" "$MNT$GRUB_DIR/root"
+  chroot "$MNT" apt-get install -y -q --no-install-recommends --download-only -o "Dir::Cache::archives=$GRUB_DIR/debs" "$@"
+  for deb in "$MNT$GRUB_DIR"/debs/*.deb; do chroot "$MNT" dpkg-deb -x "${deb#"$MNT"}" "$GRUB_DIR/root"; done
+}
+
+# grub_mkimage <args...>: the image's own grub-mkimage, or the unpacked one if the image has none.
+grub_mkimage() {
+  local bin=/usr/bin/grub-mkimage lib
+  [[ -x $MNT$bin ]] || bin=$GRUB_DIR/root$bin
+  lib=$(uname -m)-linux-gnu
+  chroot "$MNT" env LD_LIBRARY_PATH="$GRUB_DIR/root/usr/lib/$lib:$GRUB_DIR/root/lib/$lib" "$bin" "$@"
+}
+
+# bootloader_install_bios <prefix> <modules...>: GRUB for legacy BIOS, which is all that x86 bare metal and some
+# virtualized types boot (doc/building.md, Disk layout). Boot code in the MBR, and a core image with every module it
+# needs built in, in partition 3 (lib/disk.sh). So it takes nothing from the root filesystem or the ESP, and no
+# package on an instance updates it. The prefix (",gpt2") is on the disk the BIOS started, so no disk is named.
+# This does what grub-bios-setup does, which would look for the disk among the build host's devices.
+bootloader_install_bios() {
+  local prefix=$1 mods=$GRUB_DIR/root/usr/lib/grub/i386-pc; shift
+  BIOS_GRUB_VERSION=$(dpkg-deb -f "$MNT$GRUB_DIR"/debs/grub-pc-bin_*.deb Version)
+  grub_mkimage -d "$mods" -O i386-pc -p "$prefix" -o "$GRUB_DIR/core.img" "$@"
+  python3 - "$MNT$mods/boot.img" "$MNT$GRUB_DIR/core.img" "$LOOP" <<'EOPY'
+import os, struct, sys
+boot, core, disk = sys.argv[1:]
+FIRST, LAST = 34, 1023   # partition 3
+boot, core = bytearray(open(boot, "rb").read()), bytearray(open(core, "rb").read())
+sectors, room = -(-len(core) // 512), LAST - FIRST + 1
+
+def need(ok, what):
+    if not ok:
+        sys.exit(f"GRUB for BIOS boot: {what}")
+
+need(sectors <= room, f"the core image has {len(core)} bytes, too many for the BIOS boot partition")
+# Offsets: include/grub/i386/pc/boot.h in GRUB. In boot.img: the sector of the core image, and, as grub-bios-setup does
+# for a hard disk, no jump over the code that takes the first hard disk when a BIOS passes a floppy's drive number.
+need(len(boot) == 512 and struct.unpack_from("<Q", boot, 0x5c)[0] == 1 and boot[0x64] == 0xff, "unknown boot.img layout")
+struct.pack_into("<Q", boot, 0x5c, FIRST)
+boot[0x66:0x68] = b"\x90\x90"
+# The core image's first sector loads the others. Where they are is in a list at its end: start, length, segment.
+start, length, segment = struct.unpack_from("<QHH", core, 500)
+need(length == sectors - 1 and segment == 0x820, f"unknown block list in the core image: {start} {length} {segment:#x}")
+struct.pack_into("<Q", core, 500, FIRST + 1)
+with open(disk, "r+b") as f:
+    f.write(boot[:440])   # behind it are the disk's signature and the protective MBR's partition entry
+    f.seek(FIRST * 512)
+    f.write(core)
+    f.flush()
+    os.fsync(f.fileno())
+print(f"BIOS GRUB: core image of {len(core)} bytes, {sectors} of {room} sectors")
+EOPY
 }
 
 # One GRUB binary and a fixed grub.cfg on the ESP, instead of GRUB packages that write a new config for
 # every kernel. It boots the links /boot/vmlinuz and /boot/vmlinuz.old, so it never has to change;
 # static-boot-links.sh keeps those on the latest kernels that boot without an initramfs.
 bootloader_install_static() {
-  local d dir=/run/grub deb modules bin serial=
+  local d packages modules bin serial=
   # linux-base made the links while the kernel was installed. From here on they are the hook's.
   echo "do_symlinks = no   # /etc/kernel/postinst.d/00-sal-ami-boot-links makes them" > "$MNT/etc/kernel-img.conf"
   for d in postinst.d postrm.d; do
@@ -101,12 +178,9 @@ bootloader_install_static() {
   d=$(chroot "$MNT" find /boot -name 'vmlinuz-*' -type f -printf '%f\n')   # one: the build installs a single kernel
   chroot "$MNT" /etc/kernel/postinst.d/00-sal-ami-boot-links "${d#vmlinuz-}"
 
-  # The release's own GRUB, never the build host's. Downloaded with every dependency the image lacks and
-  # unpacked in the chroot's /run (a tmpfs), not installed: nothing of it stays behind.
-  mkdir -p "$MNT$dir/debs/partial" "$MNT$dir/root"
-  chroot "$MNT" apt-get install -y -q --no-install-recommends --download-only -o "Dir::Cache::archives=$dir/debs" "$GRUB_PKG"
-  for deb in "$MNT$dir"/debs/*.deb; do chroot "$MNT" dpkg-deb -x "${deb#"$MNT"}" "$dir/root"; done
-  GRUB_VERSION=$(dpkg-deb -f "$MNT$dir/debs/$GRUB_PKG"_*.deb Version)
+  packages=("$GRUB_PKG"); [[ $ARCH != amd64 ]] || packages+=(grub-pc-bin)
+  grub_unpack "${packages[@]}"
+  GRUB_VERSION=$(dpkg-deb -f "$MNT$GRUB_DIR/debs/$GRUB_PKG"_*.deb Version)
 
   # gzio: arm64 kernels are gzip files. The other modules read the disk (GPT, ESP, ext4), run the config,
   # or are for whoever has to fix a boot at the GRUB prompt.
@@ -123,10 +197,11 @@ terminal_output console serial"
   # The prefix has no device, so it is on the partition the binary was loaded from: GRUB reads
   # EFI/BOOT/grub.cfg next to itself.
   # shellcheck disable=SC2086  # a word list
-  chroot "$MNT" env LD_LIBRARY_PATH="$dir/root/usr/lib/$(uname -m)-linux-gnu:$dir/root/lib/$(uname -m)-linux-gnu" \
-    "$dir/root/usr/bin/grub-mkimage" -d "$dir/root/usr/lib/grub/$GRUB_TARGET" -O "$GRUB_TARGET" \
-    -p /EFI/BOOT -o "/boot/efi/EFI/BOOT/$bin" $modules
-  rm -rf "${MNT:?}$dir"
+  grub_mkimage -d "$GRUB_DIR/root/usr/lib/grub/$GRUB_TARGET" -O "$GRUB_TARGET" -p /EFI/BOOT -o "/boot/efi/EFI/BOOT/$bin" $modules
+  # GRUB for BIOS boot reads the same grub.cfg on the ESP, and needs one module more to read a disk at all.
+  # shellcheck disable=SC2086  # a word list
+  [[ $ARCH != amd64 ]] || bootloader_install_bios '(,gpt1)/EFI/BOOT' biosdisk $modules
+  rm -rf "${MNT:?}$GRUB_DIR"
 
   # In a file, not embedded in the binary: kernel arguments can be changed on an instance without GRUB's tools.
   # root=: without an initramfs the kernel only knows partition GUIDs, not filesystem UUIDs. rootwait:

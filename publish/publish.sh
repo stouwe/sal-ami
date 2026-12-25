@@ -36,6 +36,19 @@ SHA=$(m image_sha256)
 COMMIT=$(m source_commit)
 BUILT_AT=$(m built_at)
 
+# What the image can boot by. Read from its first sectors, not derived from the architecture: an older release has no
+# GRUB for BIOS boot. That needs both parts lib/bootloader.sh writes: boot code in the MBR (its first 440 bytes), and a
+# partition of type "BIOS boot" for it to load GRUB from, whose GUID reads as this text in the partition table.
+# The second needs neither root nor sgdisk. No grep -q: it could end the pipe early, which pipefail takes for a failure.
+boot_mode() {
+  if head -c 440 "$IMG" | LC_ALL=C grep -aF GRUB >/dev/null &&
+     head -c $((34 * 512)) "$IMG" | tail -c +1025 | LC_ALL=C grep -aF 'Hah!IdontNeedEFI' >/dev/null; then
+    echo uefi-preferred
+  else
+    echo uefi
+  fi
+}
+
 # The image crossed a stage boundary (CI artifact); make sure it is the one the manifest describes.
 if [[ -z "${SWEEP_ONLY:-}" ]]; then
   echo "Verifying image checksum"
@@ -249,12 +262,14 @@ tag_spec=$(jq -cn '[{ResourceType: "image",
 bdm=$(jq -cn --arg snap "$SNAP" \
   '[{DeviceName: "/dev/xvda", Ebs: {SnapshotId: $snap, VolumeType: "gp3", DeleteOnTermination: true}}]')
 
-# UEFI only: the image has no BIOS bootloader (so no Xen-era x86 instance types).
+# uefi-preferred: by UEFI on an instance type that has it, else by legacy BIOS. That is how x86 bare metal and a few
+# virtualized Nitro types boot. EC2 then also accepts Xen types, which are not supported (doc/known-gaps.md).
 # ENA and NVMe drivers are in every image (tests/check-image.sh). IMDSv2 is required (principle 10).
-echo "Registering $NAME"
+BOOT_MODE=$(boot_mode)
+echo "Registering $NAME ($BOOT_MODE)"
 AMI=$(aws ec2 register-image --output text --query ImageId \
         --name "$NAME" --description "$DESC" \
-        --architecture "$EC2_ARCH" --virtualization-type hvm --boot-mode uefi \
+        --architecture "$EC2_ARCH" --virtualization-type hvm --boot-mode "$BOOT_MODE" \
         --ena-support --imds-support v2.0 \
         --root-device-name /dev/xvda --block-device-mappings "$bdm" \
         --tag-specifications "$tag_spec")

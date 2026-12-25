@@ -89,8 +89,10 @@ up in that order.
 On pushes to `main`, manual runs on `main` and pull requests from branches in this repository, after the
 build and boot tests pass, the `publish` job
 downloads the raw image, uploads it as an EBS snapshot with [coldsnap](https://github.com/awslabs/coldsnap),
-leaving out all-zero blocks, and registers a private AMI (`sal-ami-<distro>-<release>-<arch>-<build time>-<image sha256 prefix>`: UEFI, ENA, IMDSv2 required).
-UEFI-only means Nitro instance types that support UEFI; Xen-based types (t2, m4, ...) can't boot it.
+leaving out all-zero blocks, and registers a private AMI (`sal-ami-<distro>-<release>-<arch>-<build time>-<image sha256 prefix>`: ENA, IMDSv2 required).
+Its boot mode follows from the image file: `uefi-preferred` if it has GRUB for legacy BIOS (amd64), so EC2 uses UEFI on the types that
+have it and BIOS on the others; `uefi` if it doesn't (arm64, and amd64 images of older releases). With `uefi-preferred` EC2 also accepts
+Xen-based types (t2, m4, ...), which are [not supported](known-gaps.md#xen-instance-types).
 The AMI and snapshot are tagged with the source commit, the git ref (`sal-ami:git-ref`: `refs/heads/main`
 or `refs/pull/<n>/merge`), the image sha256 and `sal-ami:status=candidate`. PR builds become AMIs too, so
 the EC2 smoke test can run against them; only `main` builds are meant to go further. When a PR is closed or
@@ -169,7 +171,8 @@ releases), after `build.sh` and `tests/check-image.sh` (without the latter's pro
 After `publish`, the `smoke-test` job launches each candidate AMI on a real instance and runs the same
 `tests/guest-checks.sh` as the QEMU test over SSH, then reboots it and runs them again
 ([tests/ec2-smoke.sh](../tests/ec2-smoke.sh)). It is the only test that covers real Nitro hardware, ENA
-and Graviton without emulation.
+and Graviton without emulation. It launches only types that have UEFI, and fails if the instance didn't boot by that. So it doesn't cover
+the BIOS path of the amd64 images: see [bare metal](#bare-metal).
 
 - **Cheapest Spot instance.** Candidates are every current Nitro instance type of the AMI's architecture
   that boots UEFI, supports Spot and has 512 MiB to 4 GiB of memory, except burstable types (`t3`, `t4g`: a new
@@ -274,6 +277,46 @@ One-time setup in the account (all free):
 Locally, after `publish/publish.sh` (it reads `out/<distro>-<release>-<arch>/ami.json`):
 
     AWS_REGION=eu-north-1 SUBNET_IDS=subnet-a,subnet-b SECURITY_GROUP_IDS=sg-x tests/ec2-smoke.sh ubuntu noble amd64
+
+### Bare metal
+
+No job tests it: one reboot takes 7 to 13 minutes there. Test it by hand when something changes that
+concerns it: the boot loader, the disk layout, the excluded kernel modules, the kernel command line. The same smoke test does it. It reads which AMI
+to test from `ami.json`; for one that `main` published, promoted or not, write that file yourself:
+
+    mkdir -p out/ubuntu-noble-amd64
+    echo '{"image_id": "ami-...", "name": "sal-ami-ubuntu-noble-amd64-...", "region": "eu-north-1"}' > out/ubuntu-noble-amd64/ami.json
+    GITHUB_REF=refs/heads/main OBSERVE=1 INSTANCE_TYPES=c7i.metal-24xl TIMEOUT=1800 AWS_REGION=eu-north-1 \
+      SUBNET_IDS=subnet-a,subnet-b SECURITY_GROUP_IDS=sg-x tests/ec2-smoke.sh ubuntu noble amd64
+
+- `OBSERVE=1` only reports: it doesn't tag, deregister or delete the AMI, whatever the result, and it takes promoted AMIs.
+- `TIMEOUT` is per boot. The default of 600 seconds is too short for a reboot: 13 minutes were measured on c5n.metal, 8 on
+  c7i.metal-24xl and 7 on m8a.metal-24xl. That is the platform's firmware: Canonical's image takes as long.
+- The test fails unless the instance booted by legacy BIOS (x86) or UEFI (Graviton).
+- It tries Spot first, then On-Demand, as always. The CI role can't launch these types: its policy allows types up to `*.large`. So use other
+  credentials. An account whose policies limit instance types has to allow the type for the test, and the vCPU quotas have
+  to be large enough.
+- On a type with instance store the root disk may not be `nvme0n1`, and that check then fails.
+
+#### Tested by legacy BIOS and on bare metal
+
+On EC2 bare metal every amd64 image ran the smoke test once by hand: as a trial image, built before the BIOS boot was merged, or as the image CI built
+for the pull request that added it. No image that `main` published has. In QEMU, by legacy BIOS, all seven amd64 images booted (2026-12-24), and CI
+repeats that.
+
+| Image | Bare metal it booted on | Date | Image from |
+|---|---|---|---|
+| Ubuntu 24.04 amd64 | c5n.metal, c7i.metal-24xl, m8a.metal-24xl | 2026-12-24 | trial build |
+| Debian 13 amd64 | c5n.metal | 2026-12-24 | trial build |
+| `ubuntu-nano` 24.04 amd64 | c5n.metal | 2026-12-24 | trial build |
+| Ubuntu 26.04 amd64 | c7i.metal-24xl | 2026-12-25 | the pull request's build |
+| Debian 12 amd64 | c7i.metal-24xl | 2026-12-25 | the pull request's build |
+| `ubuntu-nano` 26.04 amd64 | c7i.metal-24xl | 2026-12-25 | the pull request's build |
+| `debian-nano` amd64 | c7i.metal-24xl | 2026-12-25 | the pull request's build |
+| Ubuntu 24.04 amd64 | c5n.metal: the first boot's checks, then [microcode installed](known-gaps.md#cpu-microcode) and a reboot, which came up; its checks did not run | 2026-12-25 | the pull request's build |
+| Ubuntu 24.04 arm64 (Graviton, by UEFI) | m6g.metal | 2026-12-24 | `main` |
+
+Virtualized types that boot only by BIOS (p4d, p4de, trn1, trn1n, some u-*): none was tried, with any image.
 
 ## Promotion (CI)
 
