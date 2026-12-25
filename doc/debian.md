@@ -98,24 +98,37 @@ so boot setup, SSH and time sync defaults are the same.
 
 The initrd mounts the root filesystem, stops its own udev, deletes itself and starts the real system. Debian's version of that can end in
 a kernel panic, about a second into the boot. Our images add a script to the initrd that prevents it:
-`/etc/initramfs-tools/scripts/init-bottom/sal-ami-udev-exit` ([source](../distros/debian/initramfs-udev-exit)). Seen once, in 98 first
-boots of Debian 12 on EC2 ([issue #42](https://github.com/stouwe/sal-ami/issues/42)):
+`/etc/initramfs-tools/scripts/init-bottom/sal-ami-udev-exit` ([source](../distros/debian/initramfs-udev-exit)). We saw the panic once, in 178
+launches of Debian 12 amd64 images on EC2 ([issue #42](https://github.com/stouwe/sal-ami/issues/42)). It can happen on every boot, not only the first:
 
     run-init: nuking initramfs contents: No such file or directory
     Kernel panic - not syncing: Attempted to kill init! exitcode=0x00000100
+
+This is [Debian bug #1056564](https://bugs.debian.org/1056564), reported in 2023 for Debian 12. The reporter works around it as we do. Debian 13 has a fix, which
+makes it much less likely (see the table). Debian 12 has none, up to and including udev 252.39-1~deb12u2.
 
 **What goes wrong:**
 
 1. The check of the root filesystem closes the partition, which it had open for writing. udev sees that and handles the partition as changed.
 2. The initrd tells udev to stop (`udevadm control --exit`). That command returns at once, while a worker finishes what it is doing.
 3. `/run` moves to the real system. For the worker, which still has the old root, `/run` is now an empty directory on the filesystem that is about to be
-   deleted. It writes its results there: links, tags and a database entry.
+   deleted. It writes its results there: links, tags and a database entry. In Debian 12 the daemon does something there too: once its last worker is
+   gone, it deletes the lock files and empty directories in `/run/udev/links`. Debian 13's no longer does.
 4. `run-init` deletes that filesystem. It gives up on the first file that is gone before it gets to it, or directory that isn't empty after all. It is
    process 1, so the kernel panics.
 
-**The script** runs right after udev was told to stop, and waits until the daemon and its workers are gone. After 10 s it kills them, says so on
-the console, and the boot goes on: the real system's udev handles all devices again. It costs 15 to 20 ms per boot (median of 25 in QEMU, 2 vCPUs; at most
-51) and one 4 KiB block. Kernel upgrades put it in every new initrd, because it is in `/etc`.
+**The script** runs right after udev was told to stop, and waits until the daemon and its workers are gone. It must never wait for the workers only: the
+daemon is the last to touch those files. After 10 s the script kills them, says so on the console, and the boot goes on: the real system's udev handles
+all devices again. In that case programs that a worker had started may live on, and nothing waits for those.
+
+It costs 15 to 20 ms per boot (median of 25 in QEMU, 2 vCPUs; at most 51) and one 4 KiB block. On EC2 the wait was not measured: it lasts as long as the
+event that udev is handling. Kernel upgrades put the script in every new initrd, because it is in `/etc`.
+
+**An instance launched from an older image** doesn't get the script by upgrading. To add it, copy
+[initramfs-udev-exit](../distros/debian/initramfs-udev-exit) to the instance and run there:
+
+    sudo install -m 755 initramfs-udev-exit /etc/initramfs-tools/scripts/init-bottom/sal-ami-udev-exit
+    sudo update-initramfs -u
 
 | Image | Concerned? |
 |---|---|
