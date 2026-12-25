@@ -15,7 +15,7 @@ set -euo pipefail
 MISMATCH="" WORK=""
 finish() {
   local rc=$?
-  [[ -z "$WORK" ]] || rm -rf "$WORK"
+  [[ -z "$WORK" ]] || rm -rf "$WORK" || true   # a failed cleanup must not become the exit status
   [[ $rc == 0 || -n "$MISMATCH" ]] || exit 2
 }
 trap finish EXIT
@@ -50,7 +50,7 @@ start=$SECONDS
 rc=0; timeout --kill-after=10 "${TIME_LIMIT:-300}" coldsnap download --no-progress "$snapshot" "$WORK/image.raw" || rc=$?
 [[ $rc != 124 && $rc != 137 ]] || die "reading $snapshot took more than ${TIME_LIMIT:-300} seconds"
 [[ $rc == 0 ]] || die "cannot read $snapshot"
-stored=$(sha256sum "$WORK/image.raw") || die "cannot read the downloaded image"
+stored=$(sha256sum <"$WORK/image.raw") || die "cannot read the downloaded image"   # not by name: sha256sum escapes some
 stored=${stored%% *}
 
 [[ "$stored" == "$tag" ]] || mismatch "$snapshot of $AMI has sha256 $stored, but the AMI is tagged $tag"

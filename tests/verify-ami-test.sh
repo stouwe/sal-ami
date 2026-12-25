@@ -7,7 +7,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 FAILS=0
-mkdir -p "$TMP/bin" "$TMP/work"
+mkdir -p "$TMP/bin" "$TMP/work" "$TMP/wo\\rk"
 SHA=$(echo image | sha256sum | cut -d' ' -f1)
 OTHER=$(echo other | sha256sum | cut -d' ' -f1)
 
@@ -28,7 +28,12 @@ touch "$TMP/downloaded"
 [[ -z "$EBS_ERROR" ]] || { echo part >"$4"; echo "Failed to download snapshot: $EBS_ERROR" >&2; exit 1; }
 echo "$CONTENT" >"$4"
 FAKE
-chmod +x "$TMP/bin/aws" "$TMP/bin/coldsnap"
+# rm: removes, and then fails with $RM_ERROR set.
+cat >"$TMP/bin/rm" <<'FAKE'
+#!/bin/bash
+/bin/rm "$@"; [[ -z "$RM_ERROR" ]]
+FAKE
+chmod +x "$TMP/bin/aws" "$TMP/bin/coldsnap" "$TMP/bin/rm"
 export TMP
 
 # images <tags> <block devices>: what describe-images answers
@@ -44,7 +49,7 @@ check() {
   while (($#)) && [[ $1 != -- ]]; do vars+=("$1"); shift; done
   if (($#)); then shift; args=("$@"); fi
   rm -f "$TMP/downloaded"
-  env PATH="$TMP/bin:$PATH" TMPDIR="$TMP/work" AWS_REGION=x IMAGES="$GOOD" CONTENT=image AWS_ERROR='' EBS_ERROR='' "${vars[@]}" \
+  env PATH="$TMP/bin:$PATH" TMPDIR="$TMP/work" AWS_REGION=x IMAGES="$GOOD" CONTENT=image AWS_ERROR='' EBS_ERROR='' RM_ERROR='' "${vars[@]}" \
     "$ROOT/publish/verify-ami.sh" "${args[@]}" >"$TMP/log" 2>&1 || rc=$?
   if [[ $rc == "$want" ]] && grep -qF -- "$text" "$TMP/log" && [[ -z $(ls -A "$TMP/work") ]]; then echo "PASS $name"; else
     echo "FAIL $name: exit $rc, want $want with '$text', and no files left in TMPDIR"; cat "$TMP/log"; FAILS=$((FAILS + 1)); fi
@@ -59,6 +64,8 @@ check "the manifest has no sha256"           1 "but the manifest has ''" -- $A "
 check "no sha256 tag"                        1 "no valid tag" IMAGES="$(images '' "$(disk false)")"
 check "a malformed sha256 tag"               1 "no valid tag" IMAGES="$(images "$(tag "${SHA:0:12}")" "$(disk false)")"
 check "two block devices"                    1 "has 2 block devices" IMAGES="$(images "$(tag "$SHA")" "$(disk false), $(disk false)")"
+check "a temporary directory with a backslash" 0 "Verified in" TMPDIR="$TMP/wo\\rk"   # sha256sum then escapes the name
+check "the cleanup fails after a match"      0 "Verified in" RM_ERROR=1
 check "a block device without a snapshot"    1 "not an EBS snapshot" \
   IMAGES="$(images "$(tag "$SHA")" '{"DeviceName": "/dev/sdb", "VirtualName": "ephemeral0"}')"
 
@@ -70,6 +77,7 @@ check "EC2: no such AMI"                     2 "does not list" IMAGES='{"Images"
 check "EC2: an answer that is not JSON"      2 "does not list" IMAGES=oops
 check "EBS: no permission"                   2 "AccessDeniedException" EBS_ERROR=AccessDeniedException
 check "EBS: throttled"                       2 "ThrottlingException" EBS_ERROR=ThrottlingException
+check "EBS: throttled, and the cleanup fails" 2 "ThrottlingException" EBS_ERROR=ThrottlingException RM_ERROR=1
 check "EBS: too slow"                        2 "more than 1 seconds" EBS_ERROR=hang TIME_LIMIT=1
 check "no disk space for the image"          2 "temporary directory" TMPDIR="$TMP/missing"
 check "no AMI id"                            2 "not an AMI id" -- null
