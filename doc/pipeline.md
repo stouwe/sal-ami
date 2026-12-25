@@ -55,22 +55,31 @@ What differs on 26.04:
 ## The package snapshot
 
 All images of a run are built from one snapshot of the package archives, so that anyone can
-[build them again](building.md#repeat-a-build) from the same packages. The `plan` job picks it: one hour before the run started. Not
-less, because the services' answer for the last minutes still changes. For Ubuntu that means packages
-of an hour old. Debian's service imports the archive four times a day, so there they can be about seven hours old.
+[build them again](building.md#repeat-a-build) from the same packages. The `plan` job picks it: six hours before the run started. Not
+less, because a service can lack an index for hours after it lists the snapshot: on 2026-12-25 snapshot.debian.org still answered 404 for one
+nearly two hours after the import's date. For Ubuntu that means packages of six hours old. Debian's service imports the archive four times a day,
+so there they can be about twelve hours old.
 
 Before it builds, a build leg fetches the package indexes of its image from the snapshot service, with retries for about two minutes per index
-([tests/check-snapshot.sh](../tests/check-snapshot.sh)). If the service doesn't have them, or the build from it fails, **the leg builds from the live
-mirror**: security updates don't wait for a snapshot service. Such an image goes through the same tests and is promoted and released like any other.
+([tests/check-snapshot.sh](../tests/check-snapshot.sh)). **The leg builds from the live mirror instead** ([tests/ci-build.sh](../tests/ci-build.sh)), because security updates
+don't wait for a snapshot service, if:
+
+- the service doesn't have them, or the build from the snapshot fails;
+- the two together take more than 15 minutes. The build is then stopped. That leaves 30 of the job's 45 minutes for the second build and the boot
+  tests. On the developer's machine a build took 1 to 4 minutes; GitHub's runners were not measured. If the stopped build leaves a mount or
+  a loop device behind, the leg fails;
+- the snapshot is more than 24 hours old. That happens with "Re-run failed jobs" on an old run, which doesn't pick another snapshot. Its image would
+  get a newer name than images with newer packages, and promotion would make it "latest".
+
+Such an image goes through the same tests and is promoted and released like any other.
 But its ids are random, its manifest says `"reproducible": false`, and the run page has a "Not reproducible" warning.
-It does happen: on 2026-12-25 snapshot.debian.org answered 404 for one index of a snapshot that it had listed an hour before.
 
 The upgrade test has [snapshots of its own](upgrade-test.md).
 
 ## Second build
 
 The `rebuild` job builds every image again, on another runner and in another environment: Debian 13 in a container, instead of the
-runner's Ubuntu 26.04. Then it compares the sha256 with that of the first build
+runner's Ubuntu 26.04. Then it compares the sha256 with the one in the first build's manifest, not with the image itself
 ([tests/reproduce.sh](../tests/reproduce.sh), [what a match proves](releases.md#what-a-second-build-proves)). It writes its own sha256 to the
 job summary before it reads anything of the first build.
 

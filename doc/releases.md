@@ -107,7 +107,11 @@ are GitHub's; a build of your own adds one that isn't. It does not mean:
 - that **the packages are good**. A malicious package is in both builds;
 - that **the release was checked for it**. The release job doesn't look at the result, and publishes an image whose second build differed or
   couldn't be made. Look at the `rebuild` jobs of the run that the release names, or build it yourself;
-- that **the manifest is true**. Only the image is compared. If you built it yourself, your own manifest has the packages;
+- that **the released file is the image that was compared**. The second build compares its sha256 with the one that the first build's manifest claims,
+  and downloads the first image only if they differ. So a compromised build leg could put one sha256 in its manifest and ship another image. To
+  check that, compare the sha256 in the run's "Second build" notice with that of the released image itself: `zstd -dc <name>.raw.zst | sha256sum`.
+  `SHA256SUMS` can't tell, because it has the sha256 of the compressed file;
+- that **the rest of the manifest is true**. Nothing else in it is compared. If you built the image yourself, your own manifest has the packages;
 - anything about **who** built it: there is no signature or attestation.
 
 ### Re-runs
