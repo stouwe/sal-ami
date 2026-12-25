@@ -1,0 +1,123 @@
+#!/bin/bash
+# Tests tests/reproduce.sh, tests/image-diff.py and the ids of lib/inputs.sh, with a fake build and a fake docker.
+# Usage: tests/reproduce-test.sh
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+FAILS=0
+unset GITHUB_ACTIONS GITHUB_STEP_SUMMARY OUT_DIR SNAPSHOT MIRROR IMG_SIZE ESP_SIZE
+ARCH=$(dpkg --print-architecture)
+S=20260102T030405Z
+
+# check <name> <want> <got>
+check() {
+  if [[ "$3" == "$2" ]]; then echo "PASS $1"; else
+    printf 'FAIL %s\n  want: %s\n  got:  %s\n' "$1" "$2" "$3"; FAILS=$((FAILS + 1)); fi
+}
+
+# A checkout with the real scripts, but a build that writes $CONTENT as the image, and ends with $BUILD_RC after $BUILD_SAYS.
+mkdir -p "$TMP/repo/tests" "$TMP/bin" "$TMP/first"
+cp -r "$REPO/lib" "$REPO/distros" "$TMP/repo"
+cp "$REPO"/tests/{reproduce.sh,image-diff.py} "$TMP/repo/tests"
+cat >"$TMP/repo/tests/check-snapshot.sh" <<'EOT'
+#!/bin/sh
+exit "${SNAPSHOT_RC:-0}"
+EOT
+cat >"$TMP/repo/build.sh" <<'EOT'
+#!/bin/bash
+set -euo pipefail
+echo "${BUILD_SAYS:-}"
+[[ -z ${BUILD_RC:-} ]] || exit "$BUILD_RC"
+ROOT_DIR=$(cd "$(dirname "$0")" && pwd) DISTRO=$1 RELEASE=$2 ARCH=$3
+source "$ROOT_DIR/lib/inputs.sh"
+printf '%s' "${CONTENT:-content}" >"$OUT_DIR/image.raw"
+jq -n --arg sha "$(sha256sum "$OUT_DIR/image.raw" | cut -d' ' -f1)" --arg id "$(build_id)" --arg indexes "${INDEXES:-1}" \
+  --args '$ARGS.positional as [$d, $r, $a, $s, $m, $i, $e] | {distro: $d, release: $r, arch: $a, snapshot: $s, mirror: $m,
+    image_size: $i, esp_size: $e, build_id: $id, reproducible: true, indexes: {x: $indexes}, tools: {e2fsprogs: "1"},
+    source_commit: "c0ffee", image_sha256: $sha}' "$1" "$2" "$3" "$SNAPSHOT" "$MIRROR" "$IMG_SIZE" "$ESP_SIZE" >"$OUT_DIR/manifest.json"
+EOT
+# docker run: what is mounted at /src and /out, and the command's last arguments; runs the build of the checkout.
+cat >"$TMP/bin/docker" <<'EOT'
+#!/bin/bash
+[[ $1 == run ]] || exit 0
+echo "docker $*" >>"$DOCKER_LOG"
+while [[ $1 != build ]]; do [[ $1 != *:/out ]] || export OUT_DIR=${1%:/out}; [[ $1 != *:/src:ro ]] || src=${1%:/src:ro}; shift; done
+shift
+exec "$src/build.sh" "$@"
+EOT
+printf '#!/bin/sh\nexec "$@"\n' >"$TMP/bin/sudo"
+chmod +x "$TMP/repo/build.sh" "$TMP/repo/tests/check-snapshot.sh" "$TMP/bin"/*
+export PATH="$TMP/bin:$PATH" DOCKER_LOG="$TMP/docker.log"
+
+# run <args...>: the exit status; the output is then in $TMP/out
+run() { local rc=0; "$TMP/repo/tests/reproduce.sh" "$@" >"$TMP/out" 2>&1 || rc=$?; echo "$rc"; }
+says() { grep -cF -- "$1" "$TMP/out" || true; }
+M=$TMP/first/manifest.json R=$TMP/repo/out/rebuild-debian-trixie-$ARCH/manifest.json
+
+check "build: works" 0 "$(SNAPSHOT=$S run build debian trixie "$ARCH")"
+check "build: says the sha256" 1 "$(says "sha256 $(jq -r .image_sha256 "$R"), from the package snapshot $S")"
+check "build: the defaults of build.sh" "http://deb.debian.org/debian 1GiB 16MiB" "$(jq -r '"\(.mirror) \(.image_size) \(.esp_size)"' "$R")"
+cp "${R%/*}"/{manifest.json,image.raw} "$TMP/first"
+check "same image" 0 "$(run "$M")"
+check "same image: says so" 1 "$(says "Identical: debian trixie $ARCH")"
+rm -f "$DOCKER_LOG"
+check "same image, in the container" 0 "$(run --container "$M")"
+check "container: pinned by digest, the checkout read-only" 1 "$(tr '\n' ' ' <"$DOCKER_LOG" | grep -cE "/repo:/src:ro .*debian:trixie@sha256:[0-9a-f]{64} ")"
+check "compare: same" 0 "$(run compare "$M" "$R")"
+
+check "another image" 1 "$(CONTENT=contEnt run "$M")"
+check "another image: where" "1 1" "$(says '"no partition table": 1 of 1 blocks of 4 KiB differ, the first at byte 0') $(says "Not reproducible: debian trixie $ARCH")"
+rm "$TMP/first/image.raw"
+check "another image, the first one isn't here" "1 1" "$(CONTENT=contEnt run "$M") $(says 'To see what differs')"
+check "another image: shown on the run's page" "1 1" \
+  "$(GITHUB_ACTIONS=true GITHUB_STEP_SUMMARY=$TMP/summary run compare "$M" "$R") $(grep -c '^::error title=Not reproducible: debian' "$TMP/out")"
+check "other indexes: no defect" 2 "$(CONTENT=x INDEXES=2 run "$M")"
+check "other indexes: named" 1 "$(says '"indexes x": "1" and "2"')"
+jq '.tools["a\n::error::b"] = "\n::error::c"' "$M" >"$TMP/first/evil.json"
+check "a manifest can't write workflow commands" "1 1 0" \
+  "$(CONTENT=x run "$TMP/first/evil.json") $(says 'tools a\n::error::b') $(grep -cE '^[[:space:]]*::' "$TMP/out" || true)"
+
+check "no snapshot service" "2 1" "$(SNAPSHOT_RC=1 run "$M") $(says "the snapshot service doesn't have")"
+check "a failed download" "2 1" "$(BUILD_RC=1 BUILD_SAYS="E: Failed to fetch http://x" run "$M") $(says 'a download failed')"
+check "a failed build" "3 1" "$(BUILD_RC=7 run "$M") $(says 'ended with status 7')"
+
+# cannot <name> <jq edit of the manifest> <message>
+cannot() {
+  jq "$2" "$M" >"$TMP/first/edited.json"
+  check "refused: $1" "2 1" "$(run "$TMP/first/edited.json") $(says "$3")"
+}
+cannot "built from the live mirror" '.reproducible = false' "doesn't say that the image is reproducible"
+cannot "a manifest of before" 'del(.reproducible)' "doesn't say that the image is reproducible"
+cannot "other build files" '.build_id = "x"' 'Check out commit "c0ffee"'
+cannot "a distro that is a path" '.distro = "../x"' "no usable 'distro'"
+# shellcheck disable=SC2016  # not to be expanded
+cannot "a mirror with shell characters" '.mirror = "http://x/$(id)"' "no usable 'mirror'"
+cannot "a second line" '.release = "trixie\nx"' "no usable 'release'"
+cannot "another architecture" '.arch = (if .arch == "amd64" then "arm64" else "amd64" end) | .build_id = "x"' "Could not be repeated"
+check "refused: over the first build" 2 "$(OUT_DIR=$TMP/first run "$M")"
+check "no arguments: usage" "2 3" "$(run) $(says tests/reproduce.sh)"
+
+# The ids: from the inputs and nothing else.
+# inputs <VAR=value...>: build id and epoch, in an environment that has those
+# shellcheck disable=SC2016  # for the other shell
+inputs() {
+  env ROOT_DIR="$TMP/repo" DISTRO=debian RELEASE=trixie ARCH=amd64 MIRROR=m IMG_SIZE=1GiB ESP_SIZE=16MiB SNAPSHOT=$S "$@" \
+    bash -euc 'source "$ROOT_DIR/lib/inputs.sh"; inputs_set; echo "$REPRODUCIBLE $BUILD_ID $SOURCE_DATE_EPOCH $ROOT_UUID $EFI_UUID"' 2>&1
+}
+base=$(inputs)
+check "ids: the time is the snapshot's" 1767323045 "$(cut -d' ' -f3 <<<"$base")"
+check "ids: a FAT id" ok "$([[ $base =~ \ [0-9A-F]{4}-[0-9A-F]{4}$ ]] && echo ok)"
+check "ids: the environment doesn't matter" "$base" "$(umask 077; inputs LC_ALL=en_US.UTF-8 TZ=Asia/Tokyo SOURCE_DATE_EPOCH=1)"
+for v in DISTRO=ubuntu RELEASE=x ARCH=arm64 MIRROR=x IMG_SIZE=2GiB ESP_SIZE=32MiB SNAPSHOT=20260102T030406Z; do
+  check "ids: other with $v" other "$([[ $(inputs "$v" | cut -d' ' -f2,4) != "$(cut -d' ' -f2,4 <<<"$base")" ]] && echo other)"
+done
+check "ids: random without a snapshot" "false other" \
+  "$(inputs SNAPSHOT= | cut -d' ' -f1) $([[ $(inputs SNAPSHOT= | cut -d' ' -f2) != "$(inputs SNAPSHOT= | cut -d' ' -f2)" ]] && echo other)"
+check "refused: a snapshot in the future" "SNAPSHOT is in the future: 29990101T000000Z" "$(inputs SNAPSHOT=29990101T000000Z)"
+check "refused: no timestamp" "SNAPSHOT is not <YYYYMMDDTHHMMSSZ>: yesterday" "$(inputs SNAPSHOT=yesterday)"
+echo >>"$TMP/repo/lib/disk.sh"
+check "ids: other with a changed build file" other "$([[ $(inputs) != "$base" ]] && echo other)"
+
+[[ $FAILS == 0 ]] || { echo "$FAILS test(s) failed"; exit 1; }

@@ -1,0 +1,154 @@
+#!/bin/bash
+# Build an image again from the inputs in its manifest.json, and compare (doc/building.md, "Repeat a build").
+# Usage: tests/reproduce.sh [--container] <manifest.json>
+#        tests/reproduce.sh [--container] build <distro> <release> <arch>     only the build; SNAPSHOT etc. as for build.sh
+#        tests/reproduce.sh compare <manifest.json> <manifest.json of the second build>
+#   --container: build in the reference container instead of on this host. Needs docker, and root through it: the
+#   container is privileged, for loop devices and mounts.
+#   To see what differs, and not only that something does, put each image.raw next to its manifest.
+# Env:   OUT_DIR (where the second build goes, default out/rebuild-<distro>-<release>-<arch>),
+#        GITHUB_ACTIONS, GITHUB_STEP_SUMMARY (the result is then also shown on the run's page)
+# Exit:  0 the same image (or "build": it was built)
+#        1 another image, although the inputs were the same: a defect
+#        2 says nothing about the image: it can't be repeated (built from the live mirror, other build files), or a server
+#          didn't give what the build needs
+#        3 the build failed for another reason
+set -euo pipefail
+
+# Debian 13, for e2fsprogs 1.47.2. The digest is of the index for all architectures. The tools come from Debian's mirror.
+REFERENCE=debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+CONTAINER_PACKAGES="debootstrap ubuntu-archive-keyring debian-archive-keyring distro-info-data gdisk dosfstools mtools e2fsprogs
+  uuid-runtime python3 udev wget ca-certificates"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+usage() { sed -n '3,5s/^# *//p' "$0" >&2; exit 2; }
+# result <notice|error> <title> <text>: the outcome, in CI also on the run's page.
+result() {
+  echo "$2: $3"
+  if [[ -n ${GITHUB_ACTIONS:-} ]]; then echo "::$1 title=$2::$3"; fi
+  if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then echo "**$2:** $3" >>"$GITHUB_STEP_SUMMARY"; fi
+}
+cannot() { result notice "Could not be repeated${IMAGE:+: $IMAGE}" "$1"; exit 2; }
+
+# read_inputs <manifest.json>: sets DISTRO, RELEASE, ARCH, SNAPSHOT, MIRROR, IMG_SIZE, ESP_SIZE. A manifest is somebody
+# else's data, and these end up in commands.
+read_inputs() {
+  local name key pattern value
+  while read -r name key pattern; do
+    value=$(jq -r --arg k "$key" '.[$k] // empty' "$1")
+    [[ $value =~ ^($pattern)$ ]] || cannot "the manifest has no usable '$key'"
+    declare -g "$name=$value"
+  done <<'EOT'
+DISTRO distro [a-z0-9][a-z0-9.-]*
+RELEASE release [a-z0-9][a-z0-9.-]*
+ARCH arch amd64|arm64
+SNAPSHOT snapshot [0-9]{8}T[0-9]{6}Z
+MIRROR mirror https?://[A-Za-z0-9._:/-]+
+IMG_SIZE image_size [0-9]+[A-Za-z]*
+ESP_SIZE esp_size [0-9]+[A-Za-z]*
+EOT
+  IMAGE="$DISTRO $RELEASE $ARCH"
+}
+
+# build: builds into $OUT_DIR.
+build() {
+  local rc=0 log=$OUT_DIR/build.log wait
+  [[ $ARCH == "$(dpkg --print-architecture)" ]] || cannot "an image for $ARCH has to be built on a host of that architecture"
+  # build.sh runs as root, so out/ may be root's.
+  mkdir -p "$OUT_DIR" 2>/dev/null || sudo install -d -o "$(id -u)" -g "$(id -g)" "$OUT_DIR"
+  rm -f "${OUT_DIR:?}"/{image.raw,manifest.json,packages.tsv}
+  export SNAPSHOT MIRROR IMG_SIZE ESP_SIZE OUT_DIR
+  "$ROOT_DIR/tests/check-snapshot.sh" "$DISTRO" "$RELEASE" "$ARCH" || cannot "the snapshot service doesn't have the package indexes of $SNAPSHOT"
+  if [[ -z $CONTAINER ]]; then
+    "$ROOT_DIR/build.sh" "$DISTRO" "$RELEASE" "$ARCH" 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
+  else
+    for wait in 5 10 20 last; do
+      if docker image inspect "$REFERENCE" >/dev/null 2>&1 || docker pull -q "$REFERENCE"; then break; fi
+      [[ $wait != last ]] || cannot "the reference container couldn't be pulled"
+      sleep "$wait"
+    done
+    # /dev: the loop device's partitions appear in the host's. /src is read-only: the build writes only to /out.
+    # shellcheck disable=SC2016  # for the container's shell
+    docker run --rm --init --privileged -v /dev:/dev -v "$ROOT_DIR:/src:ro" -v "$OUT_DIR:/out" \
+      -e OUT_DIR=/out -e SNAPSHOT -e MIRROR -e IMG_SIZE -e ESP_SIZE -e "SUDO_UID=$(id -u)" -e "SUDO_GID=$(id -g)" \
+      -e http_proxy -e https_proxy -e no_proxy -e "TOOLS=$CONTAINER_PACKAGES" "$REFERENCE" bash -c '
+        export DEBIAN_FRONTEND=noninteractive
+        apt=(apt-get -qq -o Acquire::Retries=8)
+        { "${apt[@]}" update && "${apt[@]}" install -y --no-install-recommends $TOOLS; } >/tmp/apt.log 2>&1 ||
+          { cat /tmp/apt.log; echo "E: Failed to fetch the build tools"; exit 1; }
+        unset TOOLS DEBIAN_FRONTEND
+        exec /src/build.sh "$@"' build "$DISTRO" "$RELEASE" "$ARCH" 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
+  fi
+  [[ $rc != 0 ]] || return 0
+  # debootstrap's and apt's messages when a download fails.
+  if grep -qE "^E: (Failed to fetch|Unable to fetch|Failed getting release|Couldn't download|Couldn't find these debs)" "$log"; then
+    cannot "a download failed during the build"
+  fi
+  result error "The second build failed: $IMAGE" "it ended with status $rc, and not because of a download"
+  exit 3
+}
+
+sha_of() { jq -r '.image_sha256 | if type == "string" and test("\\A[0-9a-f]{64}\\z") then . else "?" end' "$1"; }
+
+# compare <manifest.json> <manifest.json of the second build>
+compare() {
+  local a b
+  [[ $(jq .reproducible "$2") == true ]] || cannot "the second build isn't a reproducible one"
+  [[ $(jq .reproducible "$1") == true ]] || cannot "the image was built from the live mirror, not from a package snapshot"
+  a=$(sha_of "$1") b=$(sha_of "$2")
+  if [[ $a == "$b" && $a != '?' ]]; then
+    result notice "Identical: $IMAGE" "two builds from the package snapshot $SNAPSHOT have the sha256 $a"
+    return 0
+  fi
+  # As JSON strings: the first manifest is another job's data, and a line of it must not become a workflow command.
+  jq -rn --slurpfile a "$1" --slurpfile b "$2" '$a[0] as $a | $b[0] as $b
+    | (["distro", "release", "arch", "snapshot", "mirror", "image_size", "esp_size", "build_id", "root_used_bytes", "image_sha256"] | map([.]))
+      + ([$a, $b | ("tools", "indexes", "packages") as $k | (.[$k] // {} | keys[]) as $n | [$k, $n]] | unique) | .[]
+    | . as $p | [$a, $b | getpath($p)] | select(.[0] != .[1]) | "  \($p | join(" ") | tojson): \(.[0] | tojson) and \(.[1] | tojson)"'
+  if [[ $(jq -cS .indexes "$1") != "$(jq -cS .indexes "$2")" ]]; then
+    cannot "the two builds got other package indexes for the snapshot $SNAPSHOT"
+  fi
+  if [[ -f ${1%/*}/image.raw && -f ${2%/*}/image.raw ]]; then
+    sudo python3 -I "$ROOT_DIR/tests/image-diff.py" "${1%/*}/image.raw" "${2%/*}/image.raw" || true
+  else
+    echo "To see what differs: put each image.raw next to its manifest, and compare those."
+  fi
+  result error "Not reproducible: $IMAGE" "two builds from the same inputs differ: $a and $b"
+  exit 1
+}
+
+CONTAINER='' IMAGE=''
+if [[ ${1:-} == --container ]]; then CONTAINER=1; shift; fi
+case "$#-${1:-}" in
+  4-build)
+    DISTRO=$2 RELEASE=$3 ARCH=$4 IMAGE="$2 $3 $4"
+    : "${SNAPSHOT:?not set}"
+    OUT_DIR=$(realpath -m "${OUT_DIR:-$ROOT_DIR/out/rebuild-$DISTRO-$RELEASE-$ARCH}")
+    # build.sh's defaults. Here too, because the container gets them by name.
+    IMG_SIZE=${IMG_SIZE:-1GiB} ESP_SIZE=${ESP_SIZE:-16MiB}
+    # shellcheck source=/dev/null
+    MIRROR=$(source "$ROOT_DIR/distros/$DISTRO/config.sh"; echo "$MIRROR")
+    build
+    result notice "Second build: $IMAGE" "sha256 $(sha_of "$OUT_DIR/manifest.json"), from the package snapshot $SNAPSHOT"
+    ;;
+  3-compare)
+    first=$(realpath "$2") second=$(realpath "$3")
+    read_inputs "$second"
+    compare "$first" "$second"
+    ;;
+  1-*.json)
+    first=$(realpath "$1")
+    [[ $(jq .reproducible "$first") == true ]] || cannot "the manifest doesn't say that the image is reproducible"
+    read_inputs "$first"
+    OUT_DIR=$(realpath -m "${OUT_DIR:-$ROOT_DIR/out/rebuild-$DISTRO-$RELEASE-$ARCH}")
+    [[ $OUT_DIR != "${first%/*}" ]] || { echo "OUT_DIR is the directory of the first build" >&2; exit 2; }
+    [[ -d $ROOT_DIR/distros/$DISTRO ]] || cannot "this checkout has no distro '$DISTRO'"
+    # shellcheck source=lib/inputs.sh
+    source "$ROOT_DIR/lib/inputs.sh"
+    [[ $(build_id) == "$(jq -r .build_id "$first")" ]] ||
+      cannot "build.sh, lib/ or distros/ aren't those the image was built with. Check out commit $(jq '.source_commit' "$first")"
+    build
+    compare "$first" "$OUT_DIR/manifest.json"
+    ;;
+  *) usage ;;
+esac
