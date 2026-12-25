@@ -84,7 +84,8 @@ compressing and unpacking it. An image that doesn't match, or that anything else
 red. The others are still released: each image has an equal part of the job's 45 minutes, and can't use up more. Only if GitHub
 is so slow that the job as a whole runs out of time, there is no release, and a re-run makes it.
 
-So the image file is the one that became the AMI. What is **not** checked yet:
+So the image file is the one that the AMI's tags name. That the AMI's snapshot holds those bytes too is
+[another check](pipeline.md#is-the-snapshot-the-image), before the EC2 test. It finds accidents, and an image goes on if it couldn't run. What is **not** checked yet:
 
 - **The manifest, and so the notes.** They come from the build job's artifact. The job checks that the manifest names this image,
   sha256 and commit and a build time within this run, and that each field that the notes use has a valid form. It does not check that the

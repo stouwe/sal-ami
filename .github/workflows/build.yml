@@ -444,7 +444,7 @@ jobs:
           role-to-assume: ${{ vars.SMOKE_TEST_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      # The publish job of this run put it there. Not compiled here: without it, the check below could not run.
+      # Whichever publish job compiled it last put it there, mostly one of an earlier run. Not compiled here: without it, the check below could not run.
       - uses: actions/cache/restore@v6
         if: steps.upstream.outputs.ok == 'true'
         with:
@@ -452,16 +452,24 @@ jobs:
           key: coldsnap-${{ env.COLDSNAP_VERSION }}-${{ runner.os }}-${{ runner.arch }}
 
       # Before the smoke test, so an AMI with other bytes never gets the tag that promotion asks for. It is not deleted: only
-      # a failed smoke test does that. Exit status 1 is a mismatch; any other means that the check could not run.
+      # a failed smoke test does that. Exit status 1 is a mismatch; any other means that the check could not run. A mismatch is
+      # recorded as smoke-test=failed, which tests/ec2-smoke.sh refuses: in a re-run the check may be unable to run. IAM
+      # refuses the tag on an AMI that is already promoted.
       - name: Compare the AMI's snapshot with the image
         if: steps.upstream.outputs.ok == 'true'
+        env:
+          TIME_LIMIT: 120   # the smoke test itself can take 35 of the job's 40 minutes
         run: |
           rc=0
-          publish/verify-ami.sh "$(jq -r .image_id "$OUT/ami.json")" "$(jq -r .image_sha256 "$OUT/manifest.json")" || rc=$?
+          ami=$(jq -r .image_id "$OUT/ami.json") || ami=""
+          publish/verify-ami.sh "$ami" "$(jq -r .image_sha256 "$OUT/manifest.json")" || rc=$?
           case $rc in
             0) ;;
-            1) echo "::error title=Wrong snapshot: ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}::The AMI doesn't hold the image that was built. It is not promoted, and kept to look at"; exit 1 ;;
-            *) echo "::warning title=Snapshot not verified: ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}::The check could not run (exit status $rc; the step's log says why). The image goes on without it" ;;
+            1) tagged="and is now tagged as failed"
+               aws ec2 create-tags --resources "$ami" --tags Key=sal-ami:smoke-test,Value=failed || tagged="but could not be tagged as failed"
+               echo "::error title=Wrong snapshot: ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}::The AMI's snapshot, tags and manifest don't agree (the step's log says how). This job stops here. The AMI is kept to look at, $tagged"
+               exit 1 ;;
+            *) echo "::warning title=Snapshot not verified: ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}::The check could not run (exit status $rc; the step's log says why). That says nothing about the image, and doesn't stop this job" ;;
           esac
 
       - name: EC2 smoke test

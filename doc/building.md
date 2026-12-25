@@ -52,22 +52,29 @@ builds on the host itself, with the packages listed above.
 - **"Could not be repeated"** says nothing about the image: it was built from the live mirror or with an old e2fsprogs, the checkout has other build files, or the
   snapshot service didn't have the packages or gave other indexes.
 
-CI goes one step further, up to the AMI. Each link is checked by another job:
+### What the checks cover
+
+CI goes one step further, up to the AMI, with a second check in another job:
 
 | From | To | Checked by |
 |---|---|---|
 | the build files and the package snapshot | the image's sha256 | the [second build](pipeline.md#second-build), and you, with the command above |
-| the sha256 in the build's manifest | the snapshot behind the AMI | [reading the snapshot back](pipeline.md#is-the-snapshot-the-image), before the AMI is tested |
+| the sha256 in the publish job's copy of the manifest, and in the AMI's tag | the snapshot behind the AMI | [reading the snapshot back](pipeline.md#is-the-snapshot-the-image), before the AMI is tested |
 
 Not covered:
 - **The AMI, for anyone but us.** The AMIs are private, and the second check only works from the account that owns the snapshot. What you can check is a
   [released image file](releases.md#what-a-second-build-proves).
 - **An image whose check couldn't be done.** Neither check holds an image back when it can't run, and a second build that differs doesn't either. The run page shows it.
+- **A compromised publish job.** It writes everything that the second check compares: the snapshot, the tag and its copy of the manifest. It could also make
+  the check unable to run, which stops nothing. That check finds accidents, such as a corrupted or wrong upload.
+- **The tool that reads the snapshot.** `coldsnap` comes from an Actions cache. If the cache doesn't have it, any job of a run on `main` could put
+  something else there. That would then run with the roles of the publish and smoke-test jobs, and could report any result.
 - **A compromised build job.** The two checks read the build's manifest from different artifacts, so such a job could show each another sha256
   ([how to compare them yourself](releases.md#what-a-second-build-proves)).
 - **Whether the packages are good**, and anything about who built the image: nothing is signed.
 
-What it depends on:
+### What it depends on
+
 - **e2fsprogs 1.47.2** (Debian 13, Ubuntu 26.04), and 1.47.1 at least. 1.47.0 (Ubuntu 24.04, Debian 12) doesn't lower the times of files to the
   snapshot's: with that the image gets random ids and `"reproducible": false`. 1.47.4 places directory entries differently. The build warns about
   another version than 1.47.2, and goes on. The result below is of `1.47.2-3ubuntu4` on the host and `1.47.2-3+b12` in the container.

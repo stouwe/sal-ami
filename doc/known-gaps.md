@@ -31,7 +31,7 @@
 - **The release notes don't name every fixed CVE**, and of the kernel's only a part
   ([how many](releases.md#where-the-cves-come-from)).
 - **A released manifest is not verified**, and so neither are the release notes and the page's list of changes. The image file is the one
-  that became the AMI, but its manifest is what the build job's artifact says, and another job of the same run could have
+  that the AMI's tags name, but its manifest is what the build job's artifact says, and another job of the same run could have
   replaced that ([what is and isn't checked](releases.md#what-is-checked)). The [second build](pipeline.md#second-build) compares its image with
   the sha256 in that manifest, not with the image that is shipped ([how to check that one](releases.md#what-a-second-build-proves)), and the release
   doesn't look at its result. There is no attestation either.

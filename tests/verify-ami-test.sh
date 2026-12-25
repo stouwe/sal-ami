@@ -60,7 +60,6 @@ check "the same bytes"                       0 "Verified in"
 check "the manifest has the same sha256"     0 "Verified in" -- $A "$SHA"
 check "other bytes"                          1 "has sha256 $OTHER" CONTENT=other
 check "the manifest has another sha256"      1 "but the manifest has '$OTHER'" -- $A "$OTHER"
-check "the manifest has no sha256"           1 "but the manifest has ''" -- $A ""
 check "no sha256 tag"                        1 "no valid tag" IMAGES="$(images '' "$(disk false)")"
 check "a malformed sha256 tag"               1 "no valid tag" IMAGES="$(images "$(tag "${SHA:0:12}")" "$(disk false)")"
 check "two block devices"                    1 "has 2 block devices" IMAGES="$(images "$(tag "$SHA")" "$(disk false), $(disk false)")"
@@ -71,15 +70,23 @@ check "a block device without a snapshot"    1 "not an EBS snapshot" \
 
 check "encrypted snapshot"                   2 "is encrypted" IMAGES="$(images "$(tag "$SHA")" "$(disk true)")"
 [[ ! -e "$TMP/downloaded" ]] || { echo "FAIL the encrypted snapshot was read"; FAILS=$((FAILS + 1)); }
+check "Encrypted is null"                    2 "is encrypted" IMAGES="$(images "$(tag "$SHA")" "$(disk null)")"
+check "Encrypted is missing"                 2 "is encrypted" \
+  IMAGES="$(images "$(tag "$SHA")" '{"DeviceName": "/dev/xvda", "Ebs": {"SnapshotId": "snap-0123456789abcdef0"}}')"
+check "the manifest has no sha256"           2 "of the manifest is not one: ''" -- $A ""
+check "the manifest's sha256 is null"        2 "of the manifest is not one: 'null'" -- $A null
+check "the manifest's sha256 is cut off"     2 "of the manifest is not one" -- $A "${SHA:0:63}"
 check "EC2: no permission"                   2 "UnauthorizedOperation" AWS_ERROR=UnauthorizedOperation
-check "EC2: throttled"                       2 "RequestLimitExceeded" AWS_ERROR=RequestLimitExceeded
 check "EC2: no such AMI"                     2 "does not list" IMAGES='{"Images": []}'
+check "EC2: two images"                      2 "does not list" IMAGES="$(jq -c '.Images += .Images' <<<"$GOOD")"
+check "EC2: an answer that jq fails on later" 2 "jq: error" IMAGES="$(jq -c '.Images[0].BlockDeviceMappings = true' <<<"$GOOD")"
 check "EC2: an answer that is not JSON"      2 "does not list" IMAGES=oops
 check "EBS: no permission"                   2 "AccessDeniedException" EBS_ERROR=AccessDeniedException
-check "EBS: throttled"                       2 "ThrottlingException" EBS_ERROR=ThrottlingException
 check "EBS: throttled, and the cleanup fails" 2 "ThrottlingException" EBS_ERROR=ThrottlingException RM_ERROR=1
 check "EBS: too slow"                        2 "more than 1 seconds" EBS_ERROR=hang TIME_LIMIT=1
-check "no disk space for the image"          2 "temporary directory" TMPDIR="$TMP/missing"
+mkdir "$TMP/broken"; printf '#!/bin/bash\necho "sha256sum: read error" >&2; exit 1\n' >"$TMP/broken/sha256sum"; chmod +x "$TMP/broken/sha256sum"
+check "the downloaded image can't be read"   2 "cannot read the downloaded image" PATH="$TMP/broken:$TMP/bin:$PATH"
+check "TMPDIR does not exist"                2 "temporary directory" TMPDIR="$TMP/missing"
 check "no AMI id"                            2 "not an AMI id" -- null
 check "no region"                            2 "set AWS_REGION" AWS_REGION=
 mv "$TMP/bin/coldsnap" "$TMP/bin/gone"   # and no real one: a PATH with only what the script uses before that

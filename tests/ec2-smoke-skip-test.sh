@@ -1,6 +1,6 @@
 #!/bin/bash
 # When tests/ec2-smoke.sh may skip the test: only for an AMI of this run's commit that is already
-# tested and promoted. Fake `aws`. Usage: tests/ec2-smoke-skip-test.sh
+# tested and promoted; and that it refuses one that is tagged failed. Fake `aws`. Usage: tests/ec2-smoke-skip-test.sh
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -45,6 +45,10 @@ IPV6_ONLY=1 run "promoted by this commit, IPV6_ONLY: tested" tested promoted pas
 OBSERVE=1 run "promoted by this commit, OBSERVE: tested" tested promoted passed $main c1 $main c1
 run "candidate: tested"                     tested  candidate None   $main c1 $main c1
 run "candidate already passed: tested"      tested  candidate passed $main c1 $main c1
+run "candidate that failed: refused"         refused candidate failed $main c1 $main c1
+KEEP_FAILED=1 run "candidate that failed, KEEP_FAILED: refused" refused candidate failed $main c1 $main c1
+OBSERVE=1 run "candidate that failed, OBSERVE: tested" tested candidate failed $main c1 $main c1
+IPV6_ONLY=1 run "candidate that failed, IPV6_ONLY: tested" tested candidate failed $main c1 $main c1
 run "PR candidate: tested"                  tested  candidate None   refs/pull/1/merge c1 refs/pull/1/merge c2
 run "promoted but never passed"             refused promoted  None   $main c1 $main c1
 run "promoted, failed tag"                  refused promoted  failed $main c1 $main c1

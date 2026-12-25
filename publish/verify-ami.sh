@@ -7,7 +7,8 @@
 # Exit:  0  the snapshot holds exactly the image that the tag names
 #        1  it doesn't: another sha256, no valid tag, or not exactly one block device with a snapshot
 #        2  the check could not run: no permission, throttled, an API or network error, a missing tool, an encrypted
-#           snapshot. That says nothing about the image, so CI goes on with a warning.
+#           snapshot, an unreadable manifest. That says nothing about the image, so CI goes on with a warning.
+# The publish job writes the snapshot, the tag and CI's copy of the manifest. So this finds accidents, not a compromised publish job.
 # A snapshot is a whole number of GiB, so an image must be too (build.sh's default is 1 GiB): the rest would count as zeros.
 set -euo pipefail
 
@@ -24,12 +25,13 @@ die() { echo "Could not verify: $*" >&2; exit 2; }
 
 AMI=${1:-}
 [[ "$AMI" =~ ^ami-[0-9a-f]+$ ]] || die "not an AMI id: '$AMI' (usage: $0 <ami-id> [<sha256>])"
+[[ $# -lt 2 || "$2" =~ ^[0-9a-f]{64}$ ]] || die "the sha256 of the manifest is not one: '$2'"
 [[ -n "${AWS_REGION:-}" ]] || die "set AWS_REGION"
 export AWS_PAGER=""
 for tool in aws jq coldsnap; do command -v "$tool" >/dev/null || die "$tool is not installed"; done
 
 # From EC2, not from a CI artifact: only the publish role can set this tag, when it registers the AMI.
-image=$(timeout 120 aws ec2 describe-images --owners self --image-ids "$AMI" --output json) || die "cannot describe $AMI"
+image=$(timeout 30 aws ec2 describe-images --owners self --image-ids "$AMI" --output json) || die "cannot describe $AMI"
 image=$(jq -ce '.Images | select(length == 1) | .[0]' <<<"$image") || die "EC2 does not list $AMI"
 tag=$(jq -r '[.Tags[]? | select(.Key == "sal-ami:image-sha256") | .Value][0] // ""' <<<"$image")
 devices=$(jq '.BlockDeviceMappings | length' <<<"$image")
