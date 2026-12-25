@@ -36,7 +36,7 @@ legacy BIOS (`bios_grub_version`; `null` on arm64), and what it takes to build t
 | `releasever` | Amazon Linux only: the release version. `snapshot` is then the time its repository was made |
 | `build_id` | a hash of all inputs, and of the content of `build.sh`, `lib/` and `distros/`. All ids on the disk are derived from it. Random if the image isn't reproducible |
 | `indexes` | the sha256 of each `InRelease` file that apt used, or of the `repomd.xml` that dnf used |
-| `tools` | the versions of e2fsprogs, dosfstools, mtools, gdisk and debootstrap on the build host. Amazon Linux also has `builder`, the version of the container whose dnf installed the packages |
+| `tools` | the versions of e2fsprogs, dosfstools, mtools, gdisk and debootstrap on the build host. Amazon Linux has, instead of debootstrap, `builder`, the version of the container whose dnf installed the packages |
 | `sbom_sha256` | the sha256 of the image's [SBOM](#sbom) |
 
 ## SBOM
@@ -104,7 +104,7 @@ What it depends on:
 - **e2fsprogs 1.47.2** (Debian 13, Ubuntu 26.04), and 1.47.1 at least. 1.47.0 (Ubuntu 24.04, Debian 12) doesn't lower the times of files to the
   snapshot's: with that the image gets random ids and `"reproducible": false`. 1.47.4 places directory entries differently. The build warns about
   another version than 1.47.2, and goes on. The result below is of `1.47.2-3ubuntu4` on the host and `1.47.2-3+b12` in the container.
-- **The build files.** All files in `lib/` and `distros/` count in the build id, also ones that git doesn't track: a stray editor backup there gives
+- **The build files.** All files in `lib/` and `distros/`, except Python's bytecode, count in the build id, also ones that git doesn't track: a stray editor backup there gives
   other ids, and so another image.
 - **mtools' settings.** The build ignores those of the user, but mtools always reads `/etc/mtools.conf`. The tested builds had the one of the distro's package.
 - **The snapshot services keeping the packages.** Neither is ours.
@@ -240,6 +240,7 @@ locally, and its limits.
 the workflow (a pinned container image), syntax checks of `publish/iam/*.json` and every `*.py`, the
 `images.json` check, whether the benchmark docs match [bench/results](../bench/README.md), and the script tests (`images.json` and end-of-life dates, repeating a build, SBOM, size diff, upstream leg, publish retries, smoke-test skip and launch, nano's boot links, Amazon Linux's kernel hooks, dnf plugin and scan for failed package scripts, metrics). It needs
 `jq`, `python3`, `uuidgen` and `docker` (shellcheck runs from a pinned container image too). The job also runs `tests/sal-init-test.sh`.
+It fails too if a test changed `build.sh`, `lib/` or `distros/`: every file there counts in the build id.
 
 ## Add a release or distro
 
