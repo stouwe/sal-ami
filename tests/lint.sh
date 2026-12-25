@@ -36,6 +36,7 @@ git ls-files -z --cached --others --exclude-standard '*.py' | PYTHONPYCACHEPREFI
 echo "Script tests"
 tests/check-images-test.sh
 tests/reproduce-test.sh
+tests/ci-build-test.sh
 tests/size-diff-test.sh
 tests/upstream-leg-test.sh
 tests/publish-test.sh

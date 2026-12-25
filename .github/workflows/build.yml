@@ -74,11 +74,11 @@ jobs:
         id: matrix
         run: tests/check-images.sh >> "$GITHUB_OUTPUT"
 
-      # One package snapshot for all images of the run, so that each can be built again from the same packages. Not of
-      # this moment: what the snapshot services answer for the last minutes still changes (doc/pipeline.md).
+      # One package snapshot for all images of the run, so that each can be built again from the same packages. Six
+      # hours old: a snapshot service can lack an index for hours after it lists the snapshot (doc/pipeline.md).
       - name: Pick the package snapshot
         id: snapshot
-        run: echo "snapshot=$(date -u -d '1 hour ago' +%Y%m%dT%H%M%SZ)" | tee -a "$GITHUB_OUTPUT"
+        run: echo "snapshot=$(date -u -d '6 hours ago' +%Y%m%dT%H%M%SZ)" | tee -a "$GITHUB_OUTPUT"
 
   build-and-boot:
     name: ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
@@ -107,16 +107,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk dosfstools mtools e2fsprogs uuid-runtime qemu-utils openssh-client kmod initramfs-tools-core ${{ matrix.qemu }}
 
-      # From the run's package snapshot. Security updates must not wait for a snapshot service, so without it the image is
-      # built from the live mirror. That image is as good, but nobody can repeat its build.
+      # From the run's package snapshot. If that fails, takes more than 15 minutes, or the snapshot is a day old, from the
+      # live mirror.
       - name: Build raw image
         env:
           SNAPSHOT: ${{ needs.plan.outputs.snapshot }}
-        run: |
-          image=(${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }})
-          if tests/check-snapshot.sh "${image[@]}" && ./build.sh "${image[@]}"; then exit 0; fi
-          echo "::warning title=Not reproducible: ${image[*]}::Building it from the package snapshot $SNAPSHOT failed, so it is built from the live mirror"
-          SNAPSHOT='' ./build.sh "${image[@]}"
+        run: tests/ci-build.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
 
       - name: Size report
         run: |
