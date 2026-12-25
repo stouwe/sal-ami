@@ -166,6 +166,11 @@ jobs:
           KEEP_LOG: ${{ runner.temp }}/serial-bios.log
         run: tests/boot.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
 
+      # A race that the boot tests above would hit once in a hundred times or less (doc/debian.md). Skips images it doesn't concern.
+      - name: Handover from the initrd while udev is busy
+        if: matrix.arch == 'amd64'
+        run: tests/udev-handover.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
+
       - uses: actions/upload-artifact@v7
         if: always()
         with:

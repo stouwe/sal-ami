@@ -1,0 +1,31 @@
+#!/bin/sh
+# sal-ami: wait until udev is really gone. "udevadm control --exit", in the script "udev" before this one, returns while a
+# worker may still be handling an event. The worker then writes to /run in the initramfs while run-init deletes that.
+# run-init fails on files that come and go, and as it is process 1, the kernel panics.
+[ "$1" = prereqs ] && { echo udev; exit 0; }
+
+# running: sets pids to those of the daemon and its workers, which are the same program.
+running() {
+  pids=
+  for p in /proc/[0-9]*; do
+    [ "$p/exe" -ef /lib/systemd/systemd-udevd ] && pids="$pids ${p#/proc/}"
+  done
+  [ -n "$pids" ]
+}
+uptime() { read -r up _ < /proc/uptime; up=${up%.*}; }
+# gone <seconds>: wait until none is running, that long at most.
+gone() {
+  uptime; end=$((up + $1))
+  while running; do
+    uptime; [ "$up" -lt "$end" ] || return 1
+    sleep 0.01
+  done
+}
+
+gone 10 && exit 0
+# The system's own udev handles all devices again, so nothing is lost for good.
+echo "sal-ami: udev is still busy after 10 s, killing it"
+# shellcheck disable=SC2086  # a list
+kill -KILL $pids
+gone 2 || echo "sal-ami: udev is still there, going on"
+exit 0

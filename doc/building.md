@@ -121,6 +121,7 @@ doesn't change, and an upgrade doesn't bring it to the new layout. In the new im
   every block is uploaded ([more](pipeline.md#publish-ci));
 - unused space: that it is all zeros, so no part of a deleted build file is in the image;
 - if the image is [reproducible](#repeat-a-build): that the ids on the disk are those of its build id, and that no time in it is later than the snapshot;
+- on Debian, that the initrd [waits for udev](debian.md#the-handover-from-the-initrd) before it starts the system;
 - size budget: root used <= the image's line in `distros/<distro>/size-budgets` (`MAX_USED_MIB` overrides it);
 - the apt, journal and kernel hook settings that keep upgrades within 1 GiB, as apt and systemd read them;
 - free space for repeated kernel upgrades: what they took at their peak when measured, from the same line, plus 50 MiB
@@ -158,6 +159,14 @@ was no kernel output on `ttyS0`, or if GRUB printed an error there (amd64: after
 
 Exit status 1 means the image failed. 2 means the test could not run: the host's disk is full, or, with `UPGRADE=1`, a mirror the upgrade needs was
 unreachable. (In the normal boot test an unreachable mirror fails the `apt-get update` check, after three tries.)
+
+## Handover test
+
+    tests/udev-handover.sh debian bookworm amd64    # about 10 s with KVM
+
+boots the image's kernel and initrd five times while udev is made busy, and checks that no udev process is left when the initrd starts the
+system ([why](debian.md#the-handover-from-the-initrd)). It stops there: the system itself doesn't start. amd64 only. It skips images that don't
+need it: Ubuntu's, and nano's, which have no initrd.
 
 ## Upgrade test
 

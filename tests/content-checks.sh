@@ -121,5 +121,10 @@ content_checks() {
   # MODULES=list took effect: about 10 modules, against 300 or more with initramfs-tools' default (most).
   n=$(grep -cE '\.ko(\.|$)' "$TMP/initrd" || true)
   [[ $n -le 50 ]] && ok initrd-reduced "$n modules <= 50" || bad initrd-reduced "$n modules > 50 (MODULES=list not in effect?)"
+  # The initrd waits for udev before it hands over (distros/debian/initramfs-udev-exit), or has busybox, whose run-init doesn't
+  # need that. After a kernel upgrade this shows that the new initrd has it too.
+  if grep -q '/init-bottom/sal-ami-udev-exit$' "$TMP/initrd"; then ok initrd-udev-exit "waits for udev"
+  elif grep -q 'bin/busybox$' "$TMP/initrd"; then ok initrd-udev-exit "has busybox's run-init"
+  else bad initrd-udev-exit "no script that waits for udev, and no busybox: a boot can end in a kernel panic (doc/debian.md)"; fi
   echo "INFO initrd: $(( $(stat -c %s "$MNT/boot/initrd.img-$kver") / 1048576 )) MiB"
 }
