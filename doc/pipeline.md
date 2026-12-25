@@ -5,7 +5,7 @@ these stages. Each one needs only its own privileges (principle 4 in [project_pr
 
 | Stage | Runs on | AWS role variable | Result |
 |---|---|---|---|
-| Build and boot test ([building.md](building.md)) | pushes to `main`, PRs, the weekly run, manual runs on any branch | none | raw image and manifest |
+| Build and boot test ([building.md](building.md)) | pushes to `main`, PRs, the weekly run, manual runs on any branch | none | raw image, manifest and [SBOM](building.md#sbom) |
 | Upgrade test ([upgrade-test.md](upgrade-test.md)) | the same | none | only a result: no other stage waits for it, so [an image can become latest while it fails](upgrade-test.md#when-it-fails-on-main) |
 | [Second build](#second-build) | the same | none | only a result: whether another machine gives the same image, bit for bit |
 | [Publish](#publish-ci) | the same on `main`, and PRs from branches in this repository | `PUBLISH_ROLE_ARN` | private candidate AMI |
@@ -80,15 +80,16 @@ The upgrade test has [snapshots of its own](upgrade-test.md).
 ## Second build
 
 The `rebuild` job builds every image again, on another runner and in another environment: Debian 13 in a container, instead of the
-runner's Ubuntu 26.04. Then it compares the sha256 with the one in the first build's manifest, not with the image itself
-([tests/reproduce.sh](../tests/reproduce.sh), [what a match proves](releases.md#what-a-second-build-proves)). It writes its own sha256 to the
-job summary before it reads anything of the first build.
+runner's Ubuntu 26.04. Then it compares the sha256 of the image and that of its [SBOM](building.md#sbom) with those in the first build's manifest, not with
+the files themselves ([tests/reproduce.sh](../tests/reproduce.sh), [what a match proves](releases.md#what-a-second-build-proves)). It writes its own two
+to the job summary before it reads anything of the first build.
 
 | Result | Job |
 |---|---|
 | Identical | green, with an "Identical" notice |
 | Nothing to compare: the first build came from the live mirror or failed, the snapshot service failed during the second build, or it gave other package indexes | green, with a "Could not be repeated" notice |
 | The images differ although their inputs were the same | red. The log has the disk areas and files that differ. Something in the build got random, such as a package update that writes a new kind of file |
+| The images are the same, but their SBOMs differ | red, with "Same image, another SBOM". The log has the fields that differ |
 | The second build failed, and not on a download | red |
 
 **It gates nothing**: publishing, the EC2 tests, promotion and releases don't wait for it, and it is not a required check. A red leg means that
@@ -407,7 +408,7 @@ and so one you published locally without `GITHUB_REF=refs/heads/main`:
 ## Release (CI)
 
 After a weekly or manual run on `main`, the `release` job puts the images that were promoted in that run on a GitHub Release,
-compressed, with their manifests, checksums and notes on what changed since the last one. It needs no setup and has no AWS
+compressed, with their manifests, [SBOMs](releases.md#the-sbom), checksums and notes on what changed since the last one. It needs no setup and has no AWS
 credentials. Every run makes a release of its own. What it checks, and what happens in a re-run: [releases.md](releases.md#a-release).
 
 ## Scheduled rebuilds and retention (CI)

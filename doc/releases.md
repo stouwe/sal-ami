@@ -61,15 +61,29 @@ are not recorded on the page, or it isn't released.
 
 The `release` job in `build.yml` runs after promotion, in weekly and manual runs on `main`, not for every push. It runs
 [publish/release.py](../publish/release.py). Every run makes a release of its own. Its tag is the date of its newest image,
-such as `2026-12-28`, and `2026-12-28.2` for the second release of that date. Each image has two files, named after its AMI:
+such as `2026-12-28`, and `2026-12-28.2` for the second release of that date. Each image has three files, named after its AMI:
 
 - `sal-ami-<distro>-<release>-<arch>-<build time>-<start of its sha256>.raw.zst`: the disk image, about 150 MiB. `zstd -d`
   makes it 1 GiB again;
-- the same name with `.manifest.json`: its packages, versions, source commit and sha256.
+- the same name with `.manifest.json`: its packages, versions, source commit and sha256;
+- the same name with `.spdx.json`: its [SBOM](#the-sbom).
 
 `SHA256SUMS` covers all files. `changes.json` has the data that the notes were made from, with every CVE; the notes
 themselves show 10 per package. An image is compared with its newest build before this one that has been released, also if that
 was in a run on the same day, or if the last release didn't have the image.
+
+### The SBOM
+
+`sal-ami-<...>.spdx.json` is a list of what is in the image that other tools can read: SPDX 2.3, as JSON. To get those of the latest release, and list the
+package URLs of one image:
+
+    gh release download --repo stouwe/sal-ami --pattern '*.spdx.json' --pattern SHA256SUMS
+    sha256sum --check --ignore-missing SHA256SUMS
+    jq -r '.packages[].externalRefs[]?.referenceLocator' sal-ami-ubuntu-noble-arm64-*.spdx.json
+
+It has every installed package with its version, architecture and source package; the GRUB that is in the image without being an installed package; and
+the inputs of the build. It has no licenses, no list of files and no vulnerabilities ([what is in it, and what isn't](building.md#sbom)). It is a plain file:
+nothing signs it. The manifest has its sha256.
 
 ### What is checked
 
@@ -86,10 +100,11 @@ is so slow that the job as a whole runs out of time, there is no release, and a 
 
 So the image file is the one that became the AMI. What is **not** checked yet:
 
-- **The manifest, and so the notes.** They come from the build job's artifact. The job checks that the manifest names this image,
-  sha256 and commit and a build time within this run, and that each field that the notes use has a valid form. It does not check that the
-  packages, versions and CVEs in it are true. Another job of the same run that is compromised could replace that artifact by one
-  with the same image and another manifest. `SHA256SUMS` then has the sha256 of that manifest, and the next release is compared
+- **The manifest and the SBOM, and so the notes.** They come from the build job's artifact. The job checks that the manifest names this image,
+  sha256 and commit and a build time within this run, and that each field that the notes use has a valid form, and that the SBOM is
+  the one that the manifest names and has the sha256 of this image. It does not check that the
+  packages, versions and CVEs in them are true. Another job of the same run that is compromised could replace that artifact by one
+  with the same image and another manifest and SBOM. `SHA256SUMS` then has the sha256 of those, and the next release is compared
   with it.
 - **The build.** The same job could have replaced the image before it became an AMI, and a malicious package in the build
   can put anything in it. Such an image only has to pass the tests.
@@ -111,7 +126,7 @@ are GitHub's; a build of your own adds one that isn't. It does not mean:
   and downloads the first image only if they differ. So a compromised build leg could put one sha256 in its manifest and ship another image. To
   check that, compare the sha256 in the run's "Second build" notice with that of the released image itself: `zstd -dc <name>.raw.zst | sha256sum`.
   `SHA256SUMS` can't tell, because it has the sha256 of the compressed file;
-- that **the rest of the manifest is true**. Nothing else in it is compared. If you built the image yourself, your own manifest has the packages;
+- that **the rest of the manifest is true**. Nothing else in it is compared, except the sha256 of the SBOM. If you built the image yourself, your own manifest has the packages;
 - anything about **who** built it: there is no signature or attestation.
 
 ### Re-runs
@@ -134,11 +149,11 @@ next run's corrects it. The latest release can lack an image: one that failed in
 
 Of each image, the files of the newest 4 days on which it was built are kept (`KEEP_IMAGES` in `publish/release.py`), and of
 each day only the newest. With only the weekly runs that is four weeks. Several manual runs on one day count as one, but
-runs on four days of a week push out the older weeks. An image that wasn't released for a while keeps its last files. All images of one day are about 1.6 GB. The notes, manifests, `changes.json` and checksums of all releases stay.
+runs on four days of a week push out the older weeks. An image that wasn't released for a while keeps its last files. All images of one day are about 1.6 GB. The notes, manifests, SBOMs, `changes.json` and checksums of all releases stay.
 
 ### More files per image
 
-An SBOM or provenance, for example, belongs in the list that `image_files()` in `publish/release.py` returns. Those files are uploaded
+Another file per image belongs in the list that `image_files()` in `publish/release.py` returns, as the SBOM does. Those files are uploaded
 and get their line in `SHA256SUMS`.
 
 To see the notes of a release as Markdown again, for example after changing how they look:
