@@ -5,6 +5,7 @@ Usage: lib/sources.py <image root> <output.json>      (lib/finalize.sh calls it;
 Reads the changelogs from the .deb files in the image's apt cache: the image itself leaves them out, and the
 distros' changelog servers lag behind security uploads by days. Run it again when other .deb files are visible:
 it only looks for the changelogs still missing. A package without one gets null: unknown, not "no CVEs".
+For a root with an rpm database: the source packages only, with no changelogs.
 A changelog is a list of its entries in the order of the file, newest first, each "<version> <CVE id> <CVE id>...".
 The order matters, and the entries without CVEs too: versions don't sort in the order of the uploads (2.9.0-1, from
 Debian unstable, is above its later rebuild for stable, 2.9.0-1~deb13u1).
@@ -64,8 +65,23 @@ def parse(text, source):
     return [" ".join([version, *sorted(cves)]) for version, cves in entries] or None
 
 
+def rpm_sources(root):
+    """[{source, version, packages, changelog}] of an rpm database, read by the image's own rpm."""
+    listing = subprocess.run(["chroot", root, "rpm", "-qa", "--qf", "%{NAME}\t%{SOURCERPM}\n"], check=True, text=True, stdout=subprocess.PIPE).stdout
+    sources = {}
+    for name, source_rpm in sorted(line.split("\t") for line in listing.splitlines()):
+        if name != "gpg-pubkey":   # a key that rpm trusts, not a package
+            source, version, release = source_rpm.removesuffix(".src.rpm").rsplit("-", 2)
+            sources.setdefault((source, f"{version}-{release}"), []).append(name)
+    return [{"source": s, "version": v, "packages": p, "changelog": None} for (s, v), p in sorted(sources.items())]
+
+
 def main():
     root, output = sys.argv[1:]
+    if os.path.isdir(f"{root}/var/lib/rpm"):
+        with open(output, "w", encoding="utf-8") as f:
+            json.dump(rpm_sources(root), f)
+        return
     sources, debs = {}, {}
     listing = subprocess.run(["dpkg-query", f"--root={root}", "-Wf", FIELDS], check=True, text=True, stdout=subprocess.PIPE).stdout
     for line in listing.splitlines():
