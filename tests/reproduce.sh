@@ -56,6 +56,10 @@ EOT
   [[ $RELEASEVER =~ ^([0-9]+\.[0-9]+\.[0-9]{8})?$ ]] || cannot "the manifest has no usable 'releasever'"
 }
 
+# family: dnf for a distro with release versions, else apt, for one with a snapshot service.
+# shellcheck source=/dev/null
+family() { (source "$ROOT_DIR/distros/$DISTRO/config.sh"; echo "${PACKAGE_FAMILY:-apt}"); }
+
 # build: builds into $OUT_DIR.
 build() {
   local rc=0 log=$OUT_DIR/build.log wait
@@ -65,7 +69,7 @@ build() {
   rm -f "${OUT_DIR:?}"/{image.raw,manifest.json,packages.tsv,sbom.spdx.json}
   export SNAPSHOT RELEASEVER MIRROR IMG_SIZE ESP_SIZE OUT_DIR
   # Amazon Linux has release versions instead of a snapshot service, and its build ends with a download error if this one is gone.
-  [[ -n $RELEASEVER ]] || "$ROOT_DIR/tests/check-snapshot.sh" "$DISTRO" "$RELEASE" "$ARCH" || cannot "the snapshot service doesn't have the package indexes of $SNAPSHOT"
+  [[ $(family) == dnf ]] || "$ROOT_DIR/tests/check-snapshot.sh" "$DISTRO" "$RELEASE" "$ARCH" || cannot "the snapshot service doesn't have the package indexes of $SNAPSHOT"
   if [[ -z $CONTAINER ]]; then
     "$ROOT_DIR/build.sh" "$DISTRO" "$RELEASE" "$ARCH" 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
   else
@@ -157,8 +161,8 @@ if [[ ${1:-} == --container ]]; then CONTAINER=1; shift; fi
 case "$#-${1:-}" in
   4-build)
     DISTRO=$2 RELEASE=$3 ARCH=$4 IMAGE="$2 $3 $4"
-    RELEASEVER=${RELEASEVER:-}   # Amazon Linux: instead of SNAPSHOT, which follows from it
-    if [[ -n $RELEASEVER ]]; then SNAPSHOT=''; else : "${SNAPSHOT:?not set}"; fi
+    # Amazon Linux has RELEASEVER instead of SNAPSHOT, which follows from it. For the others one in the environment means nothing.
+    if [[ $(family) == dnf ]]; then : "${RELEASEVER:?not set}"; SNAPSHOT=''; else : "${SNAPSHOT:?not set}"; RELEASEVER=''; fi
     OUT_DIR=$(realpath -m "${OUT_DIR:-$ROOT_DIR/out/rebuild-$DISTRO-$RELEASE-$ARCH}")
     # build.sh's defaults. Here too, because the container gets them by name.
     IMG_SIZE=${IMG_SIZE:-1GiB} ESP_SIZE=${ESP_SIZE:-16MiB}
@@ -180,6 +184,7 @@ case "$#-${1:-}" in
     OUT_DIR=$(realpath -m "${OUT_DIR:-$ROOT_DIR/out/rebuild-$DISTRO-$RELEASE-$ARCH}")
     [[ $OUT_DIR != "${first%/*}" ]] || { echo "OUT_DIR is the directory of the first build" >&2; exit 2; }
     [[ -d $ROOT_DIR/distros/$DISTRO ]] || cannot "this checkout has no distro '$DISTRO'"
+    if [[ $(family) == dnf ]]; then [[ -n $RELEASEVER ]] || cannot "the manifest has no 'releasever'"; else RELEASEVER=''; fi
     # shellcheck source=lib/inputs.sh
     source "$ROOT_DIR/lib/inputs.sh"
     [[ $(build_id) == "$(jq -r .build_id "$first")" ]] ||

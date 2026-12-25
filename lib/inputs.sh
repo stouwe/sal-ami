@@ -11,10 +11,11 @@ snapshot_time() {
 }
 
 # build_id: a UUID made from everything that decides the content of an image built from a snapshot. The files count,
-# not the commit: a change of a test or a document gives the same image.
+# not the commit: a change of a test or a document gives the same image. Without Python's bytecode, which it writes next to a file
+# that something imports.
 build_id() {
   local files
-  files=$(cd "$ROOT_DIR" && find build.sh lib distros -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) || return
+  files=$(cd "$ROOT_DIR" && find build.sh lib distros -name __pycache__ -prune -o -type f ! -name '*.pyc' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) || return
   uuidgen --sha1 --namespace @url \
     --name "sal-ami $DISTRO $RELEASE $ARCH ${RELEASEVER:+$RELEASEVER }$SNAPSHOT $MIRROR $IMG_SIZE $ESP_SIZE $(sha256sum <<<"$files" | cut -d' ' -f1)"
 }
@@ -48,15 +49,16 @@ inputs_set() {
   image_ids "$BUILD_ID"
 }
 
-# tool_versions: "<package>=<version>" for the build host's tools that place the bytes in the image or choose packages. For Amazon
-# Linux dnf chooses them, of the builder.
+# tool_versions: "<package>=<version>" for the build host's tools that place the bytes in the image or choose packages: debootstrap,
+# or for Amazon Linux the dnf of the builder.
 tool_versions() {
-  local p v
-  for p in e2fsprogs dosfstools mtools gdisk debootstrap; do
+  local p v tools=(e2fsprogs dosfstools mtools gdisk)
+  [[ ${PACKAGE_FAMILY:-apt} == dnf ]] || tools+=(debootstrap)
+  for p in "${tools[@]}"; do
     v=$(dpkg-query -W -f '${Version}' "$p" 2>/dev/null) || v=unknown
     echo "$p=$v"
   done
-  [[ -z ${BUILDER_VERSION:-} ]] || echo "builder=$BUILDER_VERSION"
+  [[ ${PACKAGE_FAMILY:-apt} != dnf ]] || echo "builder=$BUILDER_VERSION"
 }
 
 e2fsprogs_version() { tool_versions | sed -n 's/^e2fsprogs=//p'; }

@@ -68,6 +68,10 @@ check "build: the defaults of build.sh" "http://deb.debian.org/debian 1GiB 16MiB
 cp "${R%/*}"/{manifest.json,image.raw,sbom.spdx.json} "$TMP/first"
 check "same image" 0 "$(run "$M")"
 check "same image: says so" 1 "$(says "Identical: debian trixie $ARCH")"
+check "a release version in the environment doesn't matter: SNAPSHOT stays" "0 $S null 1" \
+  "$(RELEASEVER=2023.12.20261219 SNAPSHOT=$S run build debian trixie "$ARCH") $(jq -r '"\(.snapshot) \(.releasever)"' "$R") $(says "from the package snapshot $S")"
+check "a release version in the environment: the snapshot is checked all the same" "2 1" \
+  "$(SNAPSHOT_RC=1 RELEASEVER=2023.12.20261219 SNAPSHOT=$S run build debian trixie "$ARCH") $(says "the snapshot service doesn't have")"
 rm -f "$DOCKER_LOG"
 check "same image, in the container" 0 "$(run --container "$M")"
 check "container: pinned by digest, the checkout read-only" 1 "$(tr '\n' ' ' <"$DOCKER_LOG" | grep -cE "/repo:/src:ro .*debian:trixie@sha256:[0-9a-f]{64} ")"
@@ -128,6 +132,9 @@ if [[ $ARCH == amd64 ]]; then
   export SNAPSHOT_RC=1
   A=$TMP/first/amazon/manifest.json
   check "release version: build" "0 1" "$(RELEASEVER=2023.12.20261219 OUT_DIR=${A%/*} run build amazonlinux 2023 amd64) $(says "from the package snapshot 20261219T032244Z")"
+  check "release version: not set" "1 1" "$(SNAPSHOT=$S run build amazonlinux 2023 amd64) $(says "RELEASEVER: not set")"
+  jq 'del(.releasever)' "$A" >"$TMP/first/edited.json"
+  check "refused: a manifest without its release version" "2 1" "$(run "$TMP/first/edited.json") $(says "has no 'releasever'")"
   check "release version: same image" "0 1" "$(run "$A") $(says "Identical: amazonlinux 2023 amd64")"
   check "release version: same image, in the container" "0 1" "$(run --container "$A") $(grep -c -- '-e SNAPSHOT -e RELEASEVER ' <(tail -n 40 "$DOCKER_LOG" | tac | sed '/^docker run/q'))"
   check "release version: another image" 1 "$(CONTENT=x run "$A")"
@@ -162,6 +169,11 @@ check "ids: random with an e2fsprogs that writes the time of the build" "false 1
   "$(inputs TOOL_VERSION=1.47.0-2 | cut -d' ' -f1,3) $([[ $(inputs TOOL_VERSION=1.47.0-2 | cut -d' ' -f2) != "$(cut -d' ' -f2 <<<"$base")" ]] && echo other)"
 check "refused: a snapshot in the future" "SNAPSHOT is in the future: 29990101T000000Z" "$(inputs SNAPSHOT=29990101T000000Z)"
 check "refused: no timestamp" "SNAPSHOT is not <YYYYMMDDTHHMMSSZ>: yesterday" "$(inputs SNAPSHOT=yesterday)"
+mkdir -p "$TMP/repo/distros/debian/__pycache__"; echo x >"$TMP/repo/distros/debian/__pycache__/x.cpython-314.pyc"; echo x >"$TMP/repo/lib/x.pyc"
+check "ids: Python's bytecode doesn't matter" "$base" "$(inputs)"
+# shellcheck disable=SC2016  # for the other shell
+tools() { env PACKAGE_FAMILY="$1" BUILDER_VERSION=v bash -euc 'source "$0"; tool_versions | cut -d= -f1 | xargs' "$TMP/repo/lib/inputs.sh"; }
+check "tools: debootstrap, or the builder" "e2fsprogs dosfstools mtools gdisk debootstrap, e2fsprogs dosfstools mtools gdisk builder" "$(tools apt), $(tools dnf)"
 echo >>"$TMP/repo/lib/disk.sh"
 check "ids: other with a changed build file" other "$([[ $(inputs) != "$base" ]] && echo other)"
 
