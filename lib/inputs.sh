@@ -41,9 +41,8 @@ inputs_set() {
     SOURCE_DATE_EPOCH=$(date +%s) REPRODUCIBLE=false
   fi
   if [[ $REPRODUCIBLE == true ]]; then BUILD_ID=$(build_id); else BUILD_ID=$(uuidgen --random); fi
-  # Read by mke2fs, mtools, initramfs-tools, and the tools that write password dates. Python too: the packages' install
-  # scripts then make bytecode that has a hash of its source file, which Python checks at each import, instead of the
-  # file's time. Loading cloud-init's modules takes a few ms more (doc/building.md).
+  # Read by mke2fs, mtools, initramfs-tools, and the tools that write password dates. Python reads it too, and then
+  # writes another kind of bytecode; lib/bytecode.py puts that right.
   export SOURCE_DATE_EPOCH
   image_ids "$BUILD_ID"
 }

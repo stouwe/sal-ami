@@ -37,6 +37,8 @@ finalize_cleanup() {
   if [[ -f "$MNT/var/cache/debconf/config.dat" ]]; then
     sed -i -E 's|^( NEW = /tmp/grub)\.[A-Za-z0-9]{10}$|\1|' "$MNT/var/cache/debconf/config.dat"
   fi
+  # nano has no Python.
+  [[ ! -x "$MNT/usr/bin/python3" ]] || chroot "$MNT" python3 -I -B - "$SOURCE_DATE_EPOCH" < "$ROOT_DIR/lib/bytecode.py"
   # Record that /etc and /var are up to date with /usr. Without it the first boot redoes what the packages did during the
   # build: ldconfig and the journal's message catalog. Later package upgrades do that work themselves, with dpkg triggers.
   # The stamps hold the time of /usr, so that gets its final one first (disk_write).

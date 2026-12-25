@@ -232,6 +232,7 @@ none tmpfiles-mask "build-time tmpfiles.d mask" etc/tmpfiles.d -name static-node
 none resolv-conf-backup "resolv.conf of the build host" etc -maxdepth 1 -name '.resolv.conf*'
 none config-leftovers "ucf or dpkg copies of config files" etc \( -name '*.ucf-*' -o -name '*.dpkg-*' \)
 # Nothing from the build host: /etc/hostname is neutral and neither file names this machine.
+if out=$(python3 -I "$ROOT_DIR/tests/check-pyc.py" "$MNT"); then ok python-bytecode "$out"; else bad python-bytecode "$out"; fi
 check hostname-file localhost "$(cat "$MNT/etc/hostname" 2>/dev/null)"
 bh=$(hostname -s 2>/dev/null || true)
 if [[ -n "$bh" && "$bh" != localhost ]]; then
