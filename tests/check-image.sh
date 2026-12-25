@@ -1,5 +1,5 @@
 #!/bin/bash
-# Static checks on a built image, no boot: boot config, build leftovers, kernel modules, size budget.
+# Static checks on a built image, no boot: boot config, build leftovers, kernel modules, SBOM, size budget.
 # The image is attached read-only. Every check runs; exits non-zero if any failed.
 # Usage: tests/check-image.sh <distro> <release> <arch>
 # Env:   OUT_DIR (build directory, default out/<distro>-<release>-<arch>),
@@ -119,6 +119,10 @@ if [[ $(jq .reproducible "$MANIFEST") == true ]]; then
 else
   echo "SKIP ids and times: not a reproducible image (built without SNAPSHOT, or with an e2fsprogs before 1.47.1)"
 fi
+
+# --- SBOM (lib/sbom.py) --------------------------------------------------------
+# shellcheck disable=SC2153  # GRUB_PKG is the config's
+if out=$(python3 -I "$ROOT_DIR/tests/check-sbom.py" "${IMG%/*}/sbom.spdx.json" "$MANIFEST" "$MNT" "$GRUB_PKG" 2>&1); then ok sbom "$out"; else bad sbom "$out"; fi
 
 if [[ ${STATIC_BOOT:-0} == 1 ]]; then
   for l in vmlinuz vmlinuz.old; do   # what the menu entries boot

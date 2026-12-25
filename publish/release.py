@@ -10,7 +10,8 @@ Needs gh and zstd.
 Every run makes a release of its own, and a published release is never changed, except that old image files are
 deleted. Until all files are there it is a draft with the tag draft-<run id>. What was promoted, and with which sha256,
 comes from the promote jobs' annotations, which no other job can write. The artifacts are untrusted data: the image file
-is checked against that sha256, but the manifest only for its form and for being of this image and run (doc/releases.md).
+is checked against that sha256, but the manifest and the SBOM only for their form and for being of this image and run
+(doc/releases.md).
 """
 import calendar
 import contextlib
@@ -38,7 +39,7 @@ KEEP_IMAGES = int(os.environ.get("KEEP_IMAGES") or 4)
 
 TAG = re.compile(r"(20[0-9]{2}-[01][0-9]-[0-3][0-9])(?:\.([1-9][0-9]*))?")   # 2026-12-28, then 2026-12-28.2
 # The files are named after the AMI. Groups: AMI name, image, build date, kind.
-FILE = re.compile(r"(sal-ami-([a-z0-9.-]+)-([0-9]{8})-[0-9]{6}-[0-9a-f]{12})\.(raw\.zst|manifest\.json)")
+FILE = re.compile(r"(sal-ami-([a-z0-9.-]+)-([0-9]{8})-[0-9]{6}-[0-9a-f]{12})\.(raw\.zst|manifest\.json|spdx\.json)")
 MAX_IMAGE = 4 << 30   # bytes, unpacked
 MAX_ZIP = 1 << 30     # bytes of an image's artifact; they are about 200 MB
 IMAGE_TIME = int(os.environ.get("IMAGE_TIME") or 38 * 60)   # seconds for all images together, each an equal part; the job in build.yml has 45 minutes
@@ -145,8 +146,10 @@ before it was released, by [this run]({url}/actions/runs/{data["run"]}).
     for r in images:
         out.append(f"| {title_case(r['distro'])} {r['release']} {r['arch']} | {r['time'][:16].replace('T', ' ')} | `{r['name']}.raw.zst` "
                    f"| {mib(r['download_bytes'])} | {mib(r['image_bytes'])} | {mib(r['used_bytes'])} | {r['package_count']} |")
-    out.append("""
+    out.append(f"""
 `arm64` is for Graviton instances. The `.manifest.json` files list the packages of each image.
+The `.spdx.json` files list them in the format of other tools: an SBOM in SPDX 2.3, with a package URL for each package,
+and also the parts of the image that are not an installed package ([more]({url}/blob/main/doc/releases.md#the-sbom)).
 
 ## What changed
 
@@ -191,7 +194,7 @@ In the account that builds the AMIs, the newest one of an image is in an SSM par
     aws ssm get-parameter --name /sal-ami/{r['distro']}/{r['release']}/{r['arch']}/latest --query Parameter.Value --output text
 
 Of each image, the files of the newest {KEEP_IMAGES} days on which it was built are kept, and of a day only the newest. The
-notes, manifests and checksums of older releases stay.""")
+notes, manifests, SBOMs and checksums of older releases stay.""")
     # GitHub shows a line break in a release's text as one: undo those inside the paragraphs above.
     text = re.sub(r"(?<=[^\n|])\n(?=[\w`(\[])", " ", "\n".join(out)) + "\n"
     if len(text) <= MAX_BODY:
@@ -286,15 +289,28 @@ def child(*args, **kwargs):
             raise
 
 
+def check_sbom(path, manifest, image):
+    """Is this the SBOM that the manifest names, and of the promoted image? As with the manifest, not whether its content is true."""
+    with open(path, "rb") as stream:
+        digest = sha256(stream)
+    changes.need(manifest.get("sbom_sha256") == digest, "SBOM: its sha256 is not the manifest's", digest)
+    sbom = changes.load(path)
+    main = [p for p in changes.items(sbom.get("packages"), list, "packages in the SBOM")
+            if isinstance(p, dict) and [p.get("SPDXID")] == sbom.get("documentDescribes")]
+    want = [{"algorithm": "SHA256", "checksumValue": image["image_sha256"]}]
+    changes.need([p.get("checksums") for p in main] == [want], "image in the SBOM", [p.get("checksums") for p in main])
+
+
 def image_files(repo, run, started, image, work):
     """Downloads the image's artifact, checks that it is the promoted image and writes the files to release for it.
-    Returns its manifest and those files. More files per image (an SBOM, provenance) belong in that list, with names
-    that start with the AMI's: everything in it is uploaded and gets a line in SHA256SUMS."""
-    archive, packed, manifest_file = work / "artifact.zip", work / f"{image['name']}.raw.zst", work / f"{image['name']}.manifest.json"
+    Returns its manifest and those files. More files per image belong in that list, with names that start with the AMI's:
+    everything in it is uploaded and gets a line in SHA256SUMS."""
+    archive = work / "artifact.zip"
+    packed, manifest_file, sbom_file = (work / f"{image['name']}.{kind}" for kind in ("raw.zst", "manifest.json", "spdx.json"))
     download_artifact(repo, run, f"image-{changes.image_of(image)}", MAX_ZIP, archive)
     with zipfile.ZipFile(archive) as z:
         size = z.getinfo("image.raw").file_size
-        if z.getinfo("manifest.json").file_size > changes.MAX_BYTES or size > MAX_IMAGE:
+        if max(z.getinfo(f).file_size for f in ("manifest.json", "sbom.spdx.json")) > changes.MAX_BYTES or size > MAX_IMAGE:
             raise changes.Invalid("the artifact's files are too large")
         manifest_file.write_bytes(z.read("manifest.json"))
         manifest = changes.load(manifest_file)
@@ -306,6 +322,8 @@ def image_files(repo, run, started, image, work):
         # It decides the release's tag, whether it is the latest and which files are kept.
         changes.need(started - CLOCKS <= timestamp(manifest["built_at"]) <= time.time() + CLOCKS,
                      "built_at, outside the time of this run", manifest["built_at"])
+        sbom_file.write_bytes(z.read("sbom.spdx.json"))
+        check_sbom(sbom_file, manifest, image)
         with z.open("image.raw") as raw, \
              child(["zstd", "-q", "-f", "-T0", *LEVEL, f"--stream-size={size}", "-o", packed], stdin=subprocess.PIPE) as p:
             shutil.copyfileobj(raw, p.stdin, 1 << 20)
@@ -317,7 +335,7 @@ def image_files(repo, run, started, image, work):
         unpacked = sha256(p.stdout)
     if p.returncode or unpacked != image["image_sha256"]:
         raise changes.Invalid(f"image.raw is not the promoted AMI's image: its sha256 is {unpacked}")
-    return manifest, [packed, manifest_file]
+    return manifest, [packed, manifest_file, sbom_file]
 
 
 def since_last(repo, image, new, published, work):

@@ -1,5 +1,5 @@
 # Finalize steps. Sourced by build.sh; uses OUT, IMG, MNT, DISTRO, RELEASE, ARCH, ROOT_DIR, MIRROR, IMG_SIZE, ESP_SIZE,
-# USED_BYTES and what lib/inputs.sh sets.
+# USED_BYTES, GRUB_PKG and what lib/inputs.sh sets.
 
 # Package manifest, then strip build leftovers and unmount the chroot mounts.
 finalize_cleanup() {
@@ -7,6 +7,9 @@ finalize_cleanup() {
   # Installed packages only (not ones left in config-files state).
   dpkg-query --root="$MNT" -Wf '${db:Status-Abbrev}\t${Installed-Size}\t${Package}\t${Version}\n' \
     | awk -F'\t' -v OFS='\t' '$1 ~ /^ii/ {print $2, $3, $4}' | sort -rn > "$OUT/packages.tsv"
+  # For the SBOM, which finalize_manifest writes: it has the image's sha256.
+  dpkg-query --root="$MNT" -Wf '${db:Status-Status}\t${Package}\t${Version}\t${Architecture}\t${source:Package}\t${source:Version}\n' \
+    | sed -n 's/^installed\t//p' > "$OUT/dpkg.tsv"
   # Their source packages and CVEs, for the release notes. Twice: apt's downloads are in the tmpfs mounted over
   # debootstrap's.
   rm -f "$OUT/sources.json"
@@ -54,7 +57,7 @@ finalize_cleanup() {
 
 finalize_manifest() {
   IMG_SHA=$(sha256sum "$IMG" | cut -d' ' -f1)
-  SOURCE_COMMIT=$(SUDO_UID=${SUDO_UID:-0} git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || echo unknown)
+  SOURCE_COMMIT=${SOURCE_COMMIT:-$(SUDO_UID=${SUDO_UID:-0} git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || echo unknown)}
   BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   DISTRO=$DISTRO RELEASE=$RELEASE ARCH=$ARCH USED_BYTES=$USED_BYTES IMG_SHA=$IMG_SHA \
   SOURCE_COMMIT=$SOURCE_COMMIT BUILT_AT=$BUILT_AT SNAPSHOT="${SNAPSHOT:-}" GRUB_VERSION=$GRUB_VERSION BIOS_GRUB_VERSION=$BIOS_GRUB_VERSION \
@@ -93,6 +96,8 @@ with open(f"{out}/manifest.json", "w") as f:
     }, f, indent=2)
     f.write("\n")
 EOPY
+  python3 "$ROOT_DIR/lib/sbom.py" "$OUT/manifest.json" "$OUT/dpkg.tsv" "$GRUB_PKG" "$OUT/sbom.spdx.json"
+  rm "$OUT/dpkg.tsv"
   # Only what this build wrote: OUT_DIR may be a directory with other files in it.
-  chown "${SUDO_UID:-0}:${SUDO_GID:-0}" "$OUT" "$OUT"/{mnt,image.raw,manifest.json,packages.tsv}
+  chown "${SUDO_UID:-0}:${SUDO_GID:-0}" "$OUT" "$OUT"/{mnt,image.raw,manifest.json,packages.tsv,sbom.spdx.json}
 }

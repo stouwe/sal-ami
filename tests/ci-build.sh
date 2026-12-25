@@ -14,7 +14,7 @@ OUT_DIR=$(realpath -m "${OUT_DIR:-$ROOT_DIR/out/$1-$2-$3}"); export OUT_DIR
 # 4 minutes.
 LIMIT=${TIME_LIMIT:-900}
 # What build.sh keeps of the environment (its KEEP).
-KEEP=OUT_DIR,SNAPSHOT,MIRROR,IMG_SIZE,ESP_SIZE,http_proxy,https_proxy,no_proxy,HTTP_PROXY,HTTPS_PROXY,NO_PROXY
+KEEP=OUT_DIR,SNAPSHOT,MIRROR,IMG_SIZE,ESP_SIZE,SOURCE_COMMIT,http_proxy,https_proxy,no_proxy,HTTP_PROXY,HTTPS_PROXY,NO_PROXY
 
 # limited <command...>: ends it when the time is up. As root: only root can end the build, which is root's. TERM goes to
 # the whole process group; timeout then waits for build.sh, which cleans up. KILL if that takes over a minute.

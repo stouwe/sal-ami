@@ -109,20 +109,22 @@ promoted() {
   jq --arg a "$1" --arg m "$2" --arg t "${3:-Promoted ubuntu r $1}" '. + [{id: (length + 1), name: "promote ubuntu r \($a)", conclusion: "success",
     annotations: (if $m == "" then [] else [{title: $t, message: $m}] end)}]' "$FAKE/jobs.json" >"$TMP/m" && mv "$TMP/m" "$FAKE/jobs.json"
 }
-# image <arch> <day of January 2026> <version of foo> [jq edit of the manifest] [sed edit of the annotation]: what the
-# build and promote jobs leave. $HOUR: of the build.
+# image <arch> <day of January 2026> <version of foo> [jq edit of the manifest] [sed edit of the annotation] [jq edit of the
+# SBOM]: what the build and promote jobs leave. $HOUR: of the build.
 image() {
   local d=$TMP/build sha
   rm -rf "$d"; mkdir "$d"
   { echo "$1 $2 $3"; head -c 3000000 /dev/zero; } >"$d/image.raw"
   sha=$(sha256sum "$d/image.raw" | cut -d' ' -f1)
-  jq -n --arg arch "$1" --arg t "2026-01-$2T${HOUR:-05}:20:00Z" --arg v "$3" --arg sha "$sha" '{distro: "ubuntu", release: "r", arch: $arch,
+  jq -n --arg sha "$sha" '{documentDescribes: ["SPDXRef-Image"], packages: [{SPDXID: "SPDXRef-Image", checksums: [{algorithm: "SHA256", checksumValue: $sha}]},
+    {SPDXID: "SPDXRef-foo"}]}' | jq "${6:-.}" >"$d/sbom.spdx.json"
+  jq -n --arg sbom "$(sha256sum "$d/sbom.spdx.json" | cut -d' ' -f1)" --arg arch "$1" --arg t "2026-01-$2T${HOUR:-05}:20:00Z" --arg v "$3" --arg sha "$sha" '{distro: "ubuntu", release: "r", arch: $arch,
     image_bytes: 1073741824, root_used_bytes: 300000000, package_count: 200, source_commit: env.GITHUB_SHA, built_at: $t,
-    image_sha256: $sha, packages: {foo: $v}, sources: [{source: "foo", version: $v, packages: ["foo"],
+    image_sha256: $sha, sbom_sha256: $sbom, packages: {foo: $v}, sources: [{source: "foo", version: $v, packages: ["foo"],
       changelog: (["3" + ([range(1000; 1030) | " CVE-2026-\(.)"] | add), "2 CVE-2026-0002", "1"] | map(select(.[:1] <= $v)))}]}' |
     jq "${4:-.}" >"$d/manifest.json"
   BUILDS=$((BUILDS + 1))
-  (cd "$d" && python3 -m zipfile -c "$FAKE/zip/image-ubuntu-r-$1.$BUILDS" image.raw manifest.json)
+  (cd "$d" && python3 -m zipfile -c "$FAKE/zip/image-ubuntu-r-$1.$BUILDS" image.raw manifest.json sbom.spdx.json)
   promoted "$1" "$(sed "${5:-}" <<<"ami-0123456789abcdef0 sal-ami-ubuntu-r-$1-202601$2-${HOUR:-05}2000-${sha:0:12} sha256 $sha")"
 }
 # release: runs the script, prints its exit status
@@ -148,19 +150,21 @@ sums() {
   (cd "$TMP/dl" && sha256sum --quiet -c SHA256SUMS >/dev/null 2>&1 && [[ $(wc -l <SHA256SUMS) == $(($(find . -type f | wc -l) - 1)) ]] && echo right) || echo wrong
 }
 both() { image amd64 "$@"; image arm64 "$@"; }
-ALL="SHA256SUMS amd64-05-05.manifest.json amd64-05-05.raw.zst arm64-05-05.manifest.json arm64-05-05.raw.zst changes.json"
-ARM="SHA256SUMS arm64-05-05.manifest.json arm64-05-05.raw.zst changes.json"
+ALL="SHA256SUMS amd64-05-05.manifest.json amd64-05-05.raw.zst amd64-05-05.spdx.json arm64-05-05.manifest.json arm64-05-05.raw.zst arm64-05-05.spdx.json changes.json"
+ARM="SHA256SUMS arm64-05-05.manifest.json arm64-05-05.raw.zst arm64-05-05.spdx.json changes.json"
 
 # --- The first release ---
 
 reset; both 05 1
 check "first release: exit status" 0 "$(release)"
-check "first release: a draft until every file is there" "create draft-1 upload amd64-05-05.raw.zst upload amd64-05-05.manifest.json \
-upload arm64-05-05.raw.zst upload arm64-05-05.manifest.json upload changes.json upload SHA256SUMS publish 2026-01-05 --latest=true" "$(writes)"
+check "first release: a draft until every file is there" "create draft-1 upload amd64-05-05.raw.zst upload amd64-05-05.manifest.json upload amd64-05-05.spdx.json \
+upload arm64-05-05.raw.zst upload arm64-05-05.manifest.json upload arm64-05-05.spdx.json upload changes.json upload SHA256SUMS publish 2026-01-05 --latest=true" "$(writes)"
 check "first release: the file unpacks to the promoted image" "$(sha256sum "$TMP/build/image.raw" | cut -d' ' -f1)" \
   "$(file 05 arm64-05-05.raw.zst | zstd -dc | sha256sum | cut -d' ' -f1)"
 check "first release: SHA256SUMS covers every other file" right "$(sums 05)"
 check "first release: notes" "1 1" "$(grep -c '^The first release of this image' "$FAKE/notes.md") $(grep -c 'zstd -d sal-ami-ubuntu-r-amd64-20260105-.*.raw.zst' "$FAKE/notes.md")"
+check "first release: the SBOM is the build's" "$(sha256sum <"$TMP/build/sbom.spdx.json")" "$(file 05 arm64-05-05.spdx.json | sha256sum)"
+check "first release: the notes say what the SBOMs are" 1 "$(grep -c 'spdx.json.*SBOM in SPDX 2.3' "$FAKE/notes.md")"
 check "first release: notes without line breaks inside paragraphs" 0 "$(grep -A1 -E '^[A-Z].*[a-z,]$' "$FAKE/notes.md" | grep -c '^[a-z]' || true)"
 check "re-run after publishing: nothing written, and it says so" "0  1" "$(release) $(writes) $(grep -c '::notice title=Already released::' "$TMP/log")"
 rm "$FAKE"/zip/*; HOUR=09 both 13 2   # all jobs again, a week later
@@ -180,11 +184,11 @@ check "second release: notes, once for both architectures" \
 # --- More than one a day ---
 
 run 3; HOUR=09 image amd64 12 3
-check "second run of a day: a release of its own" "0 create draft-3 upload amd64-12-09.raw.zst upload amd64-12-09.manifest.json upload changes.json \
+check "second run of a day: a release of its own" "0 create draft-3 upload amd64-12-09.raw.zst upload amd64-12-09.manifest.json upload amd64-12-09.spdx.json upload changes.json \
 upload SHA256SUMS publish 2026-01-12.2 --latest=true delete amd64-12-05.raw.zst" "$(release) $(writes)"
 check "second run of a day: compared with the first" '["2026-01-12",30]' "$(file 12.2 changes.json | jq -c '.images[0] | [.previous, (.upgraded[0].cves | length)]')"
 check "second run of a day: 10 CVEs in the notes" 1 "$(grep -c '20 more CVEs, listed in' "$FAKE/notes.md")"
-check "second run of a day: the first keeps the image that has no newer one" "SHA256SUMS amd64-12-05.manifest.json arm64-12-05.manifest.json arm64-12-05.raw.zst changes.json" "$(assets 12)"
+check "second run of a day: the first keeps the image that has no newer one" "SHA256SUMS amd64-12-05.manifest.json amd64-12-05.spdx.json arm64-12-05.manifest.json arm64-12-05.raw.zst arm64-12-05.spdx.json changes.json" "$(assets 12)"
 run 4; HOUR=11 both 12 3
 export TAKEN=2026-01-12.3
 check "another run takes the tag first: the next one" "0 publish 2026-01-12.4 --latest=true" "$(release) $(grep publish "$FAKE/writes")"
@@ -208,7 +212,7 @@ reset; both 05 1; release >/dev/null
 run 2; both 12 2; release >/dev/null
 run 3; image amd64 06 1; image arm64 13 3   # a run of the 6th whose arm64 was built again on the 13th
 check "a run of several days gets the date of its newest image" "0 publish 2026-01-13 --latest=true" "$(release) $(grep publish "$FAKE/writes")"
-check "each file has its own build date" "SHA256SUMS amd64-06-05.manifest.json amd64-06-05.raw.zst arm64-13-05.manifest.json arm64-13-05.raw.zst changes.json" "$(assets 13)"
+check "each file has its own build date" "SHA256SUMS amd64-06-05.manifest.json amd64-06-05.raw.zst amd64-06-05.spdx.json arm64-13-05.manifest.json arm64-13-05.raw.zst arm64-13-05.spdx.json changes.json" "$(assets 13)"
 
 # --- Two runs at the same time ---
 
@@ -229,7 +233,7 @@ RACE=""
 reset; both 05 1; release >/dev/null; run 2; both 12 1; release >/dev/null; run 3; image amd64 19 1
 check "the newest 2 days of each image stay" "0 publish 2026-01-19 --latest=true delete amd64-05-05.raw.zst" "$(release) $(tail -2 "$FAKE/writes" | short | xargs)"
 check "nothing changed" 1 "$(grep -c '^No package changes.$' "$FAKE/notes.md")"
-check "an image that was not promoted is left out" "SHA256SUMS amd64-19-05.manifest.json amd64-19-05.raw.zst changes.json" "$(assets 19)"
+check "an image that was not promoted is left out" "SHA256SUMS amd64-19-05.manifest.json amd64-19-05.raw.zst amd64-19-05.spdx.json changes.json" "$(assets 19)"
 jq '. + [{id: 99, tag_name: "v1.0", draft: false, body: "", assets: [{id: 99, name: "sal-ami-ubuntu-r-amd64-20250101-052000-0123456789ab.raw.zst", state: "uploaded"}]}]' \
   "$FAKE/releases.json" >"$TMP/m"; mv "$TMP/m" "$FAKE/releases.json"
 run 4; image amd64 26 1
@@ -259,9 +263,9 @@ FAIL_UPLOAD=""
 
 # --- What it refuses ---
 
-# refused <name> <manifest edit> <edit of the annotation>
+# refused <name> <manifest edit> <edit of the annotation> [<edit of the SBOM>]
 refused() {
-  reset; image amd64 05 1 "$2" "$3"; image arm64 05 1
+  reset; image amd64 05 1 "$2" "$3" "${4:-}"; image arm64 05 1
   check "refused: $1" "1 $ARM right" "$(release) $(assets 05) $(sums 05)"
 }
 refused "an annotation without the sha256"    . 's/ sha256.*//'
@@ -277,6 +281,11 @@ check "refused: and the date of the others is the release's" "2026-01-05 --lates
 refused "HTML in a version"                   '.sources[0].version = "<img src=x>"' ''
 refused "a manifest without source packages"  'del(.sources)' ''
 refused "a manifest that is no object"        '[1]' ''
+refused "an SBOM that is not the manifest's"  '.sbom_sha256 = "0" * 64' ''
+refused "a manifest without an SBOM"          'del(.sbom_sha256)' ''
+refused "an SBOM of another image"            . '' '.packages[0].checksums[0].checksumValue = "0" * 64'
+refused "an SBOM that describes no image"     . '' '.documentDescribes = []'
+refused "an SBOM that is no object"           . '' '[1]'
 # zip <name> <python statements that change the archive p, with its members m>: the same for the artifact itself
 zip_() {
   reset; image amd64 05 1; image arm64 05 1
@@ -301,6 +310,8 @@ PY
 zip_ "a file that doesn't match its manifest" 'm["image.raw"] = b"other"; write(m)'
 zip_ "not a zip"                         'open(p, "w").write("not a zip")'
 zip_ "a zip without the image"           'del m["image.raw"]; write(m)'
+zip_ "a zip without the SBOM"            'del m["sbom.spdx.json"]; write(m)'
+zip_ "an SBOM that is too large"         'm["sbom.spdx.json"] = b" " * 3000000; write(m)'
 zip_ "a zip with the encrypted flag"     'patch(6, 8, 1)'
 zip_ "a zip with an unknown compression" 'patch(8, 10, 99)'
 zip_ "a zip with broken data"            'write(m); b = bytearray(open(p, "rb").read()); i = b.find(b"image.raw") + 200; b[i:i+64] = b"\xff" * 64; open(p, "wb").write(b)'
@@ -354,7 +365,7 @@ rewrite() {
 }
 MANY='.sources = [range(1000) | {source: "s\(.)", version: "1", packages: ["\("p" * 100)\(.)"], changelog: null}]'
 reset; both 05 1; release >/dev/null; run 2; image amd64 06 1 "$MANY"; image arm64 06 1
-check "an image with too many changes: left out, the other is released" "1 SHA256SUMS arm64-06-05.manifest.json arm64-06-05.raw.zst changes.json" "$(release) $(assets 06)"
+check "an image with too many changes: left out, the other is released" "1 SHA256SUMS arm64-06-05.manifest.json arm64-06-05.raw.zst arm64-06-05.spdx.json changes.json" "$(release) $(assets 06)"
 run 3; image amd64 07 1; release >/dev/null; rewrite 07 "$MANY"
 run 4; image amd64 08 2
 check "a release with too many changes since the last: compared with the one before" "0 2026-01-05" "$(release) $(file 08 changes.json | jq -r '.images[0].previous')"
