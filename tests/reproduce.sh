@@ -112,6 +112,8 @@ compare() {
     | (["distro", "release", "arch", "snapshot", "mirror", "image_size", "esp_size", "build_id", "root_used_bytes", "image_sha256"] | map([.]))
       + ([$a, $b | ("tools", "indexes", "packages") as $k | (.[$k] // {} | keys[]) as $n | [$k, $n]] | unique) | .[]
     | . as $p | [$a, $b | getpath($p)] | select(.[0] != .[1]) | "  \($p | join(" ") | tojson): \(.[0] | tojson) and \(.[1] | tojson)"'
+  local inputs='[.distro, .release, .arch, .snapshot, .mirror, .image_size, .esp_size, .build_id]'
+  [[ $(jq -c "$inputs" "$1") == "$(jq -c "$inputs" "$2")" ]] || cannot "the two manifests don't have the same inputs"
   if [[ $(jq -cS .indexes "$1") != "$(jq -cS .indexes "$2")" ]]; then
     cannot "the two builds got other package indexes for the snapshot $SNAPSHOT"
   fi

@@ -17,6 +17,7 @@ KEEP=(OUT_DIR SNAPSHOT MIRROR IMG_SIZE ESP_SIZE http_proxy https_proxy no_proxy 
 
 # The caller's environment would reach the packages' install scripts, and so the image. Of it only the proxy settings stay
 # exported. The fixed PATH also makes the tools those of the distro's packages, whose versions the manifest records.
+export -n DISTRO RELEASE ARCH ROOT_DIR KEEP   # set above: a caller that exports one of these names must not unset it here
 while read -r v; do
   if [[ " ${KEEP[*]} SUDO_UID SUDO_GID " != *" $v "* ]]; then unset "$v" 2>/dev/null || true
   elif [[ ${v,,} != *_proxy ]]; then export -n "${v?}"; fi

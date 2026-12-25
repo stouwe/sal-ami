@@ -68,6 +68,8 @@ rm -f "$DOCKER_LOG"
 check "same image, in the container" 0 "$(run --container "$M")"
 check "container: pinned by digest, the checkout read-only" 1 "$(tr '\n' ' ' <"$DOCKER_LOG" | grep -cE "/repo:/src:ro .*debian:trixie@sha256:[0-9a-f]{64} ")"
 check "compare: same" 0 "$(run compare "$M" "$R")"
+jq '.snapshot = "20260102T030406Z" | .image_sha256 = "0" * 64' "$M" >"$TMP/first/other.json"
+check "compare: other inputs are no defect" "2 1" "$(run compare "$TMP/first/other.json" "$R") $(says "don't have the same inputs")"
 
 check "another image" 1 "$(CONTENT=contEnt run "$M")"
 check "another image: where" "1 1" "$(says '"no partition table": 1 of 1 blocks of 4 KiB differ, the first at byte 0') $(says "Not reproducible: debian trixie $ARCH")"
@@ -111,7 +113,9 @@ inputs() {
 base=$(inputs)
 check "ids: the time is the snapshot's" 1767323045 "$(cut -d' ' -f3 <<<"$base")"
 check "ids: a FAT id" ok "$([[ $base =~ \ [0-9A-F]{4}-[0-9A-F]{4}$ ]] && echo ok)"
-check "ids: the environment doesn't matter" "$base" "$(umask 077; inputs LC_ALL=en_US.UTF-8 TZ=Asia/Tokyo SOURCE_DATE_EPOCH=1)"
+# A locale that sorts in another order than C, where the host has one. bash warns about a locale that it doesn't have.
+locale=$(locale -a 2>/dev/null | grep -ixm1 'en_US\.utf-\?8' || echo C.UTF-8)
+check "ids: the environment doesn't matter" "$base" "$(umask 077; inputs LC_ALL="$locale" TZ=Asia/Tokyo SOURCE_DATE_EPOCH=1)"
 for v in DISTRO=ubuntu RELEASE=x ARCH=arm64 MIRROR=x IMG_SIZE=2GiB ESP_SIZE=32MiB SNAPSHOT=20260102T030406Z; do
   check "ids: other with $v" other "$([[ $(inputs "$v" | cut -d' ' -f2,4) != "$(cut -d' ' -f2,4 <<<"$base")" ]] && echo other)"
 done
