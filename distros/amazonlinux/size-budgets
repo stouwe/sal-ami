@@ -1,0 +1,5 @@
+# Size budget per image, in MiB of the root filesystem (tests/check-image.sh). distros/ubuntu/size-budgets explains the columns.
+# upgrade: estimated from upgrades by hand (doc/amazon-linux.md); there is no upgrade test yet.
+#
+# release  arch   max-used  upgrade
+2023       amd64  380       ~485

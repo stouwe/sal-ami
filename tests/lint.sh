@@ -16,7 +16,7 @@ done
 
 echo "shellcheck"
 # The images' own scripts have no extension.
-git ls-files -z --cached --others --exclude-standard '*.sh' distros/ubuntu-nano/sal-init/sal-init distros/debian/initramfs-udev-exit \
+git ls-files -z --cached --others --exclude-standard '*.sh' distros/ubuntu-nano/sal-init/sal-init distros/debian/initramfs-udev-exit 'distros/amazonlinux/*.install' \
   | xargs -0 docker run --rm -v "$PWD:/mnt:ro" -w /mnt "$SHELLCHECK"
 
 echo "actionlint"   # the image brings its own shellcheck for the run: blocks
@@ -45,6 +45,9 @@ tests/ec2-smoke-skip-test.sh
 tests/ec2-smoke-launch-test.sh
 tests/ec2-smoke-sweep-test.sh
 tests/boot-links-test.sh
+tests/kernel-install-test.sh
+tests/check-dnf-log-test.sh
+tests/dnf-plugin-test.py
 tests/metrics-test.sh
 tests/changes-test.sh
 tests/release-test.sh

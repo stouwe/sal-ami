@@ -1,0 +1,27 @@
+# What rpm leaves out of packages, on the instance too: whole directories, or single files by their full path. rpm has no wildcards
+# here (%_netsharedpath). A package installed later loses these files too, so only what a server doesn't miss belongs here.
+# doc/amazon-linux.md says how to get them back. Licence files stay, in /usr/share/licenses. The sizes are those of 2023.12.20261219.
+
+# Documentation and translations (83 MiB): this is a headless server. The man section directories themselves stay (lib/dnf.sh).
+/usr/share/man
+/usr/share/info
+/usr/share/locale
+# Fonts and keyboard layouts for a console with a screen (2 MiB).
+/usr/lib/kbd/consolefonts
+/usr/lib/kbd/consoletrans
+/usr/lib/kbd/keymaps
+# How to write dates and numbers in some 1000 locales (26 MiB). cloud-init's templates need the library, but none of these.
+/usr/lib/python3.9/site-packages/babel/locale-data
+# Names of vendors and models, only for display (8 MiB). As on the other distros; the rest of hwdb.d stays.
+/usr/lib/udev/hwdb.d/20-OUI.hwdb
+/usr/lib/udev/hwdb.d/20-pci-vendor-model.hwdb
+/usr/lib/udev/hwdb.d/20-usb-vendor-model.hwdb
+# CPU microcode (6 MiB): the hypervisor's job. The packages can't be left out: the kernel requires them. Both names of the
+# directory, because packages use both.
+/usr/lib/firmware/intel-ucode
+/lib/firmware/intel-ucode
+/usr/lib/firmware/amd-ucode
+/lib/firmware/amd-ucode
+# A font for GRUB's graphical terminal, twice (5 MiB). Ours is console and serial.
+/usr/share/grub/unicode.pf2
+/boot/grub2/fonts

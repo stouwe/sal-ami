@@ -1,0 +1,4 @@
+# Modules that Amazon's kernel6.18 package has although a module they need is not in it, so they can't load. The image leaves no module out.
+# One per line: <module> <reason>. tests/check-image.sh fails for every other such module: see first which package has what it needs.
+
+usbcore  the rest of USB, such as usb-common and the drivers of USB controllers, is in kernel6.18-modules-extra. No instance type has USB devices, except the virtual keyboards of bare metal's.

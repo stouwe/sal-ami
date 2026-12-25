@@ -1,6 +1,11 @@
 # Finalize steps. Sourced by build.sh; uses OUT, IMG, MNT, DISTRO, RELEASE, ARCH, ROOT_DIR, MIRROR, IMG_SIZE, ESP_SIZE,
 # USED_BYTES and what lib/inputs.sh sets.
 
+# DISTRO_VERSION, as package URLs have it: ubuntu-24.04
+finalize_distro_version() {
+  DISTRO_VERSION=$(sed -nE 's/^ID="?([^"]*)"?$/\1/p' "$MNT/usr/lib/os-release")-$(sed -nE 's/^VERSION_ID="?([^"]*)"?$/\1/p' "$MNT/usr/lib/os-release")
+}
+
 # Package manifest, then strip build leftovers and unmount the chroot mounts.
 finalize_cleanup() {
   local d
@@ -9,7 +14,7 @@ finalize_cleanup() {
     | awk -F'\t' -v OFS='\t' '$1 ~ /^ii/ {print $2, $3, $4}' | sort -rn > "$OUT/packages.tsv"
   # For the SBOM, which finalize_manifest writes: it has the image's sha256.
   python3 "$ROOT_DIR/lib/sbom.py" list "$MNT" >> "$OUT/contents.tsv"
-  DISTRO_VERSION=$(sed -nE 's/^ID="?([^"]*)"?$/\1/p' "$MNT/usr/lib/os-release")-$(sed -nE 's/^VERSION_ID="?([^"]*)"?$/\1/p' "$MNT/usr/lib/os-release")
+  finalize_distro_version
   # Their source packages and CVEs, for the release notes. Twice: apt's downloads are in the tmpfs mounted over
   # debootstrap's.
   rm -f "$OUT/sources.json"
@@ -61,7 +66,7 @@ finalize_manifest() {
   BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   DISTRO=$DISTRO RELEASE=$RELEASE ARCH=$ARCH USED_BYTES=$USED_BYTES IMG_SHA=$IMG_SHA \
   SOURCE_COMMIT=$SOURCE_COMMIT BUILT_AT=$BUILT_AT SNAPSHOT="${SNAPSHOT:-}" GRUB_VERSION=$GRUB_VERSION BIOS_GRUB_VERSION=$BIOS_GRUB_VERSION \
-  MIRROR=$MIRROR IMG_SIZE=$IMG_SIZE ESP_SIZE=$ESP_SIZE BUILD_ID=$BUILD_ID REPRODUCIBLE=$REPRODUCIBLE INDEXES=$INDEXES TOOLS=$(tool_versions) \
+  RELEASEVER="${RELEASEVER:-}" MIRROR=$MIRROR IMG_SIZE=$IMG_SIZE ESP_SIZE=$ESP_SIZE BUILD_ID=$BUILD_ID REPRODUCIBLE=$REPRODUCIBLE INDEXES=$INDEXES TOOLS=$(tool_versions) \
   python3 - "$OUT" <<'EOPY'
 import json, os, sys
 out = sys.argv[1]
@@ -83,11 +88,12 @@ with open(f"{out}/manifest.json", "w") as f:
         "bios_grub_version": e["BIOS_GRUB_VERSION"] or None,   # no image's packages do; none on arm64
         # The inputs, with the build files at source_commit: tests/reproduce.sh builds the image again from these.
         "snapshot": e.get("SNAPSHOT") or None,
+        **({"releasever": e["RELEASEVER"]} if e["RELEASEVER"] else {}),   # Amazon Linux only; the snapshot is its repository's time
         "mirror": e["MIRROR"], "image_size": e["IMG_SIZE"], "esp_size": e["ESP_SIZE"],
         "build_id": e["BUILD_ID"],   # lib/inputs.sh; the ids on the disk follow from it
         "reproducible": e["REPRODUCIBLE"] == "true",   # the packages came from the snapshot, and the ids from the inputs
-        # Suite -> sha256 of the InRelease file that apt used.
-        "indexes": {name.split("_dists_")[1].removesuffix("_InRelease"): sha
+        # Suite -> sha256 of the InRelease file that apt used, or "repomd.xml" -> that of the file that dnf used.
+        "indexes": {name.split("_dists_")[-1].removesuffix("_InRelease"): sha
                     for sha, name in (line.split(maxsplit=1) for line in e["INDEXES"].splitlines())},
         "tools": dict(line.split("=", 1) for line in e["TOOLS"].splitlines()),   # of the build host
         "image_sha256": e["IMG_SHA"],

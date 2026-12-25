@@ -2,8 +2,9 @@
 # Build a minimal raw disk image (GPT: ESP + ext4 root; GRUB for UEFI, on amd64 also for legacy BIOS).
 # Usage: ./build.sh <distro> <release> <arch>     e.g. ./build.sh ubuntu noble amd64
 # Output: out/<distro>-<release>-<arch>/{image.raw,manifest.json,packages.tsv,sbom.spdx.json}
-# Env:    OUT_DIR (another output directory), SNAPSHOT, MIRROR, IMG_SIZE, ESP_SIZE
-# With SNAPSHOT, the same inputs give the same image.raw and sbom.spdx.json, bit for bit (doc/building.md).
+# Env:    OUT_DIR (another output directory), SNAPSHOT, MIRROR, IMG_SIZE, ESP_SIZE,
+#         RELEASEVER (Amazon Linux, instead of SNAPSHOT: its release version, default the newest)
+# With SNAPSHOT or RELEASEVER, the same inputs give the same image.raw and sbom.spdx.json, bit for bit (doc/building.md).
 set -euo pipefail
 
 DISTRO=${1:?usage: $0 <distro> <release> <arch>}
@@ -11,8 +12,8 @@ RELEASE=${2:?}
 ARCH=${3:?}
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# The variables the build reads (proxies: debootstrap and apt). sudo-rs ignores -E, so name them.
-KEEP=(OUT_DIR SNAPSHOT MIRROR IMG_SIZE ESP_SIZE http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY)
+# The variables the build reads (proxies: debootstrap, apt, curl and dnf). sudo-rs ignores -E, so name them.
+KEEP=(OUT_DIR SNAPSHOT RELEASEVER MIRROR IMG_SIZE ESP_SIZE http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY)
 [[ $EUID -eq 0 ]] || exec sudo --preserve-env="$(IFS=,; echo "${KEEP[*]}")" "$0" "$@"
 
 # The caller's environment would reach the packages' install scripts, and so the image. Of it only the proxy settings stay
@@ -29,7 +30,7 @@ DISTRO_DIR="$ROOT_DIR/distros/$DISTRO"
 [[ -f "$DISTRO_DIR/config.sh" ]] || { echo "unknown distro: $DISTRO" >&2; exit 1; }
 # shellcheck source=/dev/null
 source "$DISTRO_DIR/config.sh"
-for f in inputs disk bootstrap nano bootloader finalize; do
+for f in inputs disk bootstrap nano bootloader finalize dnf; do
   # shellcheck source=/dev/null
   source "$ROOT_DIR/lib/$f.sh"
 done
@@ -40,12 +41,14 @@ OUT=$(realpath -m "${OUT_DIR:-$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH}")
 IMG="$OUT/image.raw"
 WORK="$OUT/work.raw"   # the scratch disk the build runs on (lib/disk.sh)
 MNT="$OUT/mnt"
+BUILDER="$OUT/builder"   # lib/dnf.sh
 LOOP=""
 
 cleanup() {
   local p i
   set +e
   trap '' TERM INT HUP
+  [[ ${PACKAGE_FAMILY:-apt} != dnf ]] || dnf_remove_builder   # first: it has a mount of $MNT
   # After an interrupted build something may still run in the chroot (apt starts dpkg in a session of its own) and keep
   # the mounts busy.
   for i in {1..20}; do
@@ -68,16 +71,27 @@ trap "trap '' TERM INT HUP; exit 143" TERM INT HUP
 mkdir -p "$OUT" "$MNT"
 rm -f "$IMG" "$WORK" "$OUT/contents.tsv"
 
+if [[ ${PACKAGE_FAMILY:-apt} == dnf ]]; then dnf_inputs; else RELEASEVER=''; fi
 inputs_set
 inputs_check_tools
 
 disk_create
-bootstrap_base
-bootstrap_mounts
-bootloader_defaults
-bootstrap_packages
-bootloader_install
-finalize_cleanup
+if [[ ${PACKAGE_FAMILY:-apt} == dnf ]]; then
+  dnf_builder
+  dnf_mounts
+  dnf_base
+  dnf_packages
+  dnf_config
+  dnf_bootloader
+  dnf_cleanup
+else
+  bootstrap_base
+  bootstrap_mounts
+  bootloader_defaults
+  bootstrap_packages
+  bootloader_install
+  finalize_cleanup
+fi
 disk_write
 finalize_manifest
 

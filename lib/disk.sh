@@ -74,6 +74,9 @@ disk_write() {
   find "$MNT" -xdev -type d -exec touch -d "@$SOURCE_DATE_EPOCH" {} +
   find "$MNT" -xdev ! -type d -exec touch -a -h -d "@$SOURCE_DATE_EPOCH" {} +
 
+  # Now that the ESP isn't mounted over /boot/efi any more, so that this directory gets its SELinux label too.
+  if [[ ${PACKAGE_FAMILY:-apt} == dnf ]]; then dnf_label; fi
+
   # The published snapshot omits all-zero blocks, which read as random data if the volume is
   # encrypted (publish/publish.sh; tests/check-sparse.py proves none is in use). So don't mark the
   # inode tables as zeroed (nodiscard, lazy_itable_init). This is needed:

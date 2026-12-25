@@ -1,0 +1,10 @@
+#!/usr/bin/bash
+# kernel-install plugin, after all others: this kernel has an initramfs, so it gets its boot entry back (30-sal-ami.install).
+[[ -n $2 ]] || exit 0
+boot=${SAL_AMI_ROOT:-}/boot
+for e in "$boot"/loader/entries/*-"$2".conf.pending; do
+  [[ -e $e ]] || continue
+  if [[ $1 == add && -s $boot/initramfs-$2.img ]]; then mv "$e" "${e%.pending}"; fi
+  if [[ $1 == remove ]]; then rm -f "$e"; fi
+done
+exit 0
