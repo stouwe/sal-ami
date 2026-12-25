@@ -116,7 +116,7 @@ the same on both, with IPv4 and IPv6. So they did after detaching it, compared o
 ## The very first launch of an AMI
 
 Since `image.raw` is [written from the files](building.md#repeat-a-build), the first boot of a just-published AMI often shows a longer `kernel_s` (kernel and initrd, as
-systemd reports it) than before. **From launch to login it is not slower.** `kernel_s` starts when the kernel does, and leaves out what comes before: EC2, the firmware and GRUB.
+systemd reports it) than before. **From launch to login, the launches measured since were not slower: their medians are lower.** `kernel_s` starts when the kernel does, and leaves out what comes before: EC2, the firmware and GRUB.
 From the logs of CI's EC2 smoke tests, seconds, medians (amd64 on c7a.medium, arm64 on c8gb.medium):
 
 | Image | Launch to kernel: before → after | `kernel_s` | Launch to systemd | Launch to login possible |
@@ -141,7 +141,7 @@ first read, so each read may have to wait.
 
 Looked at in QEMU, on a disk that logs every read and can delay the first one in each 512 KiB (Debian 12 and Ubuntu 26.04, amd64, both layouts; two boots each with 50 ms of delay):
 
-- **The new layout doesn't need more pieces**: 59 against 62 on Debian 12, 65 against 62 on Ubuntu 26.04. Nearly every one is a wait of its own.
+- **Both layouts need about as many pieces**: 59 with the new one against 62 on Debian 12, 65 against 62 on Ubuntu 26.04. Nearly every one is a wait of its own.
 - **With the same delay for each piece, both layouts take as long** in that step: 3.1 to 3.4 s on Debian 12, 3.6 to 3.8 s on Ubuntu 26.04. Without a delay neither is slower.
 - **Not the journal or the inode tables**: nothing is written in that step. The two filesystems have the same features and sizes.
 
