@@ -37,7 +37,7 @@ trap cleanup EXIT
 LOOP=$(losetup --find --show --read-only --partscan "$IMG")
 udevadm settle
 mount -o ro,noload "${LOOP}p2" "$MNT"          # noload: never replay the journal
-mount -o ro "${LOOP}p1" "$MNT/boot/efi"
+mount -o ro,tz=UTC "${LOOP}p1" "$MNT/boot/efi"
 
 FAILS=0
 ok()  { echo "PASS $1: $2"; }
@@ -90,6 +90,34 @@ check console-ttyS0 ok "$(grep -q 'console=ttyS0,115200n8' "$GRUB_CFG" && echo o
 # GRUB's serial terminal (com0) exists only on x86; arm64 GRUB errors on it at boot.
 if [[ $ARCH == arm64 ]]; then
   check grub-no-serial-terminal ok "$(grep -qE '^[[:space:]]*(serial|terminal_(input|output).*serial)' "$GRUB_CFG" && echo 'serial terminal present' || echo ok)"
+fi
+
+# --- reproducible ids and times (lib/inputs.sh, lib/disk.sh) -----------------
+MANIFEST=${IMG%/*}/manifest.json
+if [[ $(jq .reproducible "$MANIFEST") == true ]]; then
+  # shellcheck source=lib/inputs.sh
+  source "$ROOT_DIR/lib/inputs.sh"
+  guid() { sgdisk -i "$1" "$LOOP" | awk '/Partition unique GUID/ {print tolower($4)}'; }
+  seed=$(dumpe2fs -h "${LOOP}p2" 2>/dev/null | awk '/^Directory Hash Seed/ {print $4}')
+  got="$(sgdisk -p "$LOOP" | awk '/^Disk identifier/ {print tolower($4)}') $(guid 1) $(guid 2) $EFI_UUID $ROOT_UUID $seed"
+  got_bios=$([[ $ARCH != amd64 ]] || guid 3)
+  want=$(image_ids "$(jq -r .build_id "$MANIFEST")"; echo "$DISK_GUID $ESP_PARTUUID $ROOT_PARTUUID $EFI_UUID $ROOT_UUID $HASH_SEED")
+  want_bios=$([[ $ARCH != amd64 ]] || { image_ids "$(jq -r .build_id "$MANIFEST")"; echo "$BIOS_PARTUUID"; })
+  check ids-from-build-id "$want $want_bios" "$got $got_bios"
+  epoch=$(SNAPSHOT=$(jq -r .snapshot "$MANIFEST"); snapshot_time)
+  check password-dates "" "$(awk -F: -v day=$((epoch / 86400)) '$3 > day {print $1}' "$MNT/etc/shadow" | xargs)"
+  check debconf-random-names "" "$(grep -oE '/tmp/[^ ]*\.[A-Za-z0-9]{6,}$' "$MNT/var/cache/debconf/config.dat" | head -3 | xargs)"
+  # FAT has no change time, and only the day of the last access.
+  check file-times "" "$({ find "$MNT" -xdev ! -path "$MNT/boot/efi" -printf '%T@ %A@ %C@ /%P\n'; find "$MNT/boot/efi" -mindepth 1 -printf "%T@ $epoch $epoch /boot/efi/%P\n"; } |
+    awk -v e="$epoch" '$1 > e || $2 != e || $3 != e' | head -5)"
+  check superblock-times "$(LC_ALL=C date -u -d "@$epoch" '+%a %b %e %T %Y')" \
+    "$(TZ=UTC LC_ALL=C dumpe2fs -h "${LOOP}p2" 2>/dev/null | sed -nE 's/^(Filesystem created|Last write time|Last checked): +//p' | sort -u)"
+  # What mke2fs wrote, in KiB, depends on the filesystem of the build's directory (lib/disk.sh). The superblock and its copies.
+  check superblock-lifetime-writes "5 superblocks" "$(for b in 0 32768 98304 163840 229376; do
+    LC_ALL=C dumpe2fs -h -o "superblock=$b" -o blocksize=4096 "${LOOP}p2" 2>/dev/null | grep -E '^(Lifetime writes|Filesystem UUID)'
+  done | awk '/^Lifetime/ {print} /^Filesystem/ {n++} END {print n " superblocks"}')"
+else
+  echo "SKIP ids and times: not a reproducible image (built without SNAPSHOT, or with an e2fsprogs before 1.47.1)"
 fi
 
 if [[ ${STATIC_BOOT:-0} == 1 ]]; then
@@ -152,12 +180,13 @@ check ext4-features "has_journal ext_attr resize_inode dir_index filetype extent
 
 # Nothing in use lies in a block a sparse upload omits. Records the proof publish.sh asks for. Without
 # it (exit 3: e.g. a package ships a long run of zeros) the image is still good, so that doesn't fail:
-# publish.sh uploads every block.
+# publish.sh uploads every block. Exit 4: something is left in unused space, which would be published with the image.
 sparse=0
 proof=$(python3 -I "$ROOT_DIR/tests/check-sparse.py" "$IMG" "${IMG%/*}/manifest.json" 2>&1) || sparse=$?
 case $sparse in
   0) ok sparse-upload "$proof" ;;
   3) echo "WARN sparse-upload: NOT PROVEN, publish.sh will upload every block of this image"; echo "$proof" ;;
+  4) bad unused-space "not all zero"; echo "$proof" ;;
   *) bad sparse-upload "tests/check-sparse.py failed (exit $sparse)"; echo "$proof" ;;
 esac
 # The same by execution: check the filesystems of a copy with random data in the omitted blocks.
@@ -203,6 +232,7 @@ none tmpfiles-mask "build-time tmpfiles.d mask" etc/tmpfiles.d -name static-node
 none resolv-conf-backup "resolv.conf of the build host" etc -maxdepth 1 -name '.resolv.conf*'
 none config-leftovers "ucf or dpkg copies of config files" etc \( -name '*.ucf-*' -o -name '*.dpkg-*' \)
 # Nothing from the build host: /etc/hostname is neutral and neither file names this machine.
+if out=$(python3 -I "$ROOT_DIR/tests/check-pyc.py" "$MNT"); then ok python-bytecode "$out"; else bad python-bytecode "$out"; fi
 check hostname-file localhost "$(cat "$MNT/etc/hostname" 2>/dev/null)"
 bh=$(hostname -s 2>/dev/null || true)
 if [[ -n "$bh" && "$bh" != localhost ]]; then

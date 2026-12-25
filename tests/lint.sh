@@ -1,5 +1,5 @@
 #!/bin/bash
-# Lint, as CI's `lint` job runs it. Needs jq, python3, dpkg, zstd and docker.
+# Lint, as CI's `lint` job runs it. Needs jq, python3, dpkg, uuidgen, zstd and docker.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -35,6 +35,8 @@ git ls-files -z --cached --others --exclude-standard '*.py' | PYTHONPYCACHEPREFI
 
 echo "Script tests"
 tests/check-images-test.sh
+tests/reproduce-test.sh
+tests/ci-build-test.sh
 tests/size-diff-test.sh
 tests/upstream-leg-test.sh
 tests/publish-test.sh

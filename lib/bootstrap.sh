@@ -12,7 +12,7 @@ bootstrap_base() {
   local n=0 c
   for c in nodoc unused-data kernel-modules; do   # dpkg-<name>.conf, those the distro has; the order matters to dpkg
     n=$((n + 1))
-    if [[ -f "$DISTRO_DIR/dpkg-$c.conf" ]]; then cp "$DISTRO_DIR/dpkg-$c.conf" "$MNT/etc/dpkg/dpkg.cfg.d/0$n-$c"; fi
+    if [[ -f "$DISTRO_DIR/dpkg-$c.conf" ]]; then install -m 644 "$DISTRO_DIR/dpkg-$c.conf" "$MNT/etc/dpkg/dpkg.cfg.d/0$n-$c"; fi
   done
   bootstrap_apply_excludes
   distro_sources_list "$BUILD_MIRROR" > "$MNT/etc/apt/sources.list"   # finalize_cleanup switches to the live mirror

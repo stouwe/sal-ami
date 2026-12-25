@@ -5,7 +5,7 @@
 nano_setup() {
   local src="$ROOT_DIR/distros/ubuntu-nano/sal-init"   # one sal-init for all of them
 
-  cp "$NANO_DIR/dpkg-nano.conf" "$MNT/etc/dpkg/dpkg.cfg.d/04-nano"
+  install -m 644 "$NANO_DIR/dpkg-nano.conf" "$MNT/etc/dpkg/dpkg.cfg.d/04-nano"
   bootstrap_apply_excludes   # again, for the packages debootstrap unpacked
   # Kernel packages recommend GRUB and initramfs-tools (Ubuntu) or AppArmor (Debian): without this, the first kernel
   # upgrade on an instance would bring them in, and on Ubuntu Python with them.

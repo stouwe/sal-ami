@@ -45,6 +45,7 @@ job "leg a" completed cancelled cancelled;                                      
 job "leg a" completed failure success;                                          expect "work step passed but the job failed" false
 job "leg a" completed success skipped; job "upstream" completed failure failure; expect "leg skipped its work after a failure" false
 job "leg a" completed success skipped;                                          expect "work skipped although nothing failed" error
+job "leg a" completed success skipped; job "rebuild leg a" completed failure failure; expect "work skipped, and only a rebuild failed" error
 job "leg a" completed success other; job "leg b" completed failure failure;     expect "unexpected step conclusion" error
 job "leg b" completed success success;                                          expect "no such job" error
 job "leg a" completed success success; job "leg a" completed success success;   expect "ambiguous job name" error

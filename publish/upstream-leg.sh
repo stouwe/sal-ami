@@ -10,7 +10,8 @@
 # they didn't, so the caller skips its work and stays green: the run is already red from the leg that
 # failed. Exits 1 if that can't be established: the API keeps failing, the job doesn't exist (renamed?),
 # the step of a successful job doesn't exist or didn't succeed for another reason than being skipped,
-# or the step was skipped although no job of the run failed.
+# or the step was skipped although no job of the run failed. The `rebuild` jobs don't count: no job waits for them, so a
+# failure of one is no reason for a skipped step.
 set -euo pipefail
 
 JOB=${1:?usage: $0 <job name> <step name>}
@@ -41,7 +42,7 @@ if [[ "$conclusion" == success && "$step" == success ]]; then
 fi
 
 [[ "$conclusion" != success || "$step" == skipped ]] || die "job '$JOB' succeeded, but its step '$STEP' is $step"
-jq -es 'any(.[]; .conclusion | IN("failure", "cancelled", "timed_out"))' <<<"$jobs" >/dev/null ||
+jq -es 'any(.[] | select(.name | startswith("rebuild ") | not); .conclusion | IN("failure", "cancelled", "timed_out"))' <<<"$jobs" >/dev/null ||
   die "'$JOB' did not run step '$STEP', although no job of this run failed"
 
 if [[ "$conclusion" == success ]]; then why="it was skipped itself"; else why="it ended with $conclusion"; fi

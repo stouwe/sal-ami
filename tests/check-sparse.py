@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Prove that uploading an image without its all-zero blocks changes nothing the system reads.
+"""Prove that uploading an image without its all-zero blocks changes nothing the system reads, and that nothing is left
+in the space that nothing reads.
 
 A block left out of the snapshot reads as random data on an encrypted volume (publish/publish.sh).
 So every all-zero block must hold only bytes nothing reads before writing them: free space, or one
 of the exemptions below. Run by tests/check-image.sh.
+And the inverse: every byte that nothing reads must be zero. Otherwise it is a remnant, such as a file the build deleted,
+which would be published with the image.
 
 Usage: check-sparse.py <image.raw> [manifest.json]        (as root: attaches the root partition)
 With a manifest that passes, records "sparse_proof": <image sha256> in it, without which publish.sh
 uploads every block. Exit status: 0 proven; 3 blocks in use are all zeros, so the image can't be
-uploaded sparse (it is otherwise fine); anything else: the check itself failed.
+uploaded sparse (it is otherwise fine); 4 there are remnants, whatever else is found; anything else: the check itself
+failed.
 
 Usage: check-sparse.py --scramble <image.raw> <copy.raw> [seed]
 Writes a copy with random data in every block the upload omits: what an encrypted volume reads there.
@@ -33,7 +37,7 @@ BLOCK = 512 * 1024
 SECTOR = 512
 ESP_TYPE = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b")
 MAX_REPORT = 20
-UNPROVEN = 3   # exit status; an uncaught exception or sys.exit("...") gives 1
+UNPROVEN, REMNANTS = 3, 4   # exit status; an uncaught exception or sys.exit("...") gives 1
 
 
 def run(*cmd):
@@ -142,6 +146,23 @@ def subtract(span, holes):
         yield a, b
 
 
+def remnants(f, size, used):
+    """The parts of the image outside the used ranges that hold a byte other than zero, as (start, end) of 4 KiB at most."""
+    merged = []
+    for a, b in sorted(used):
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(b, merged[-1][1])
+        else:
+            merged.append([a, b])
+    found = []
+    for a, b in subtract((0, size), [tuple(m) for m in merged]):
+        for at in range(a, b, BLOCK):
+            data = read(f, at, min(BLOCK, b - at))
+            if data.count(0) != len(data):
+                found += [(at + i, at + min(i + 4096, len(data))) for i in range(0, len(data), 4096) if any(data[i:i + 4096])]
+    return found
+
+
 @contextlib.contextmanager
 def loop_device(image, start, end):
     """A read-only device for bytes [start, end) of the image, for dumpe2fs and debugfs."""
@@ -162,8 +183,7 @@ def journal_blocks(f, start, device, block_size, inode):
     number or the next expected transaction id (do_one_pass()), before interpreting anything else in
     it. A block never written since the snapshot holds random data, which matches both 32-bit values
     with a chance of 2^-64, with or without journal checksums. Fast commit blocks are replayed by
-    different rules, so a journal with them isn't exempt. The first block, the journal superblock,
-    holds the magic number, so it is never part of an all-zero block that this would excuse.
+    different rules, so a journal with them isn't exempt. Nor is the first block, the journal superblock.
     """
     extents = [(int(first), int(last or first) + 1) for _, first, last in re.findall(
         r"^\s*(\d+)/\s*\1\s+\d+/\s*\d+\s+\d+\s*-\s*\d+\s+(\d+)\s*-\s*(\d+)",
@@ -178,7 +198,8 @@ def journal_blocks(f, start, device, block_size, inode):
     clean = magic == 0xC03B3998 and log_start == 0 and not incompat & 0x20   # FAST_COMMIT
     if not clean or length != sum(b - a for a, b in extents):
         return []
-    return sorted(extents)
+    first, last = extents[0]
+    return sorted([(first + 1, last), *extents[1:]])
 
 
 def ext4(f, start, device):
@@ -258,6 +279,7 @@ def main():
         return [i for i in range(a // BLOCK, (b - 1) // BLOCK + 1) if i in zero_set]
 
     found = {}   # block index -> what is in use there (the first thing found)
+    used = []    # everything in use, as (start, end)
     with open(image, "rb") as f:
         regions, partitions = gpt(f)
         for start, end, kind in partitions:
@@ -266,6 +288,7 @@ def main():
             elif read(f, start + 1080, 2) == b"\x53\xef":
                 with loop_device(image, start, end) as device:
                     for a, b, block_size, label in ext4(f, start, device):
+                        used.append((start + a * block_size, start + b * block_size))
                         for i in hits(start + a * block_size, start + b * block_size):
                             if i not in found:
                                 block = max(a, (i * BLOCK - start) // block_size)
@@ -273,13 +296,19 @@ def main():
             else:
                 regions.append((f"unknown partition of type {kind}", start, end))
         for name, a, b in regions:
+            used.append((a, b))
             for i in hits(a, b):
                 found.setdefault(i, name)
+        left = remnants(f, size, used)
 
     for i in sorted(found)[:MAX_REPORT]:
         print(f"  zero block {i} (image bytes {i * BLOCK}-{min((i + 1) * BLOCK, size) - 1}): {found[i]}")
     if found:
         print(f"{len(found)} of {len(zero)} all-zero blocks are in use")
+    if left:
+        print(f"{len(left)} pieces of unused space are not zero: {', '.join(f'{a}-{b - 1}' for a, b in left[:MAX_REPORT])}")
+        return REMNANTS
+    if found:
         return UNPROVEN
     if manifest is not None:
         if manifest.get("image_sha256") != sha:
@@ -288,7 +317,7 @@ def main():
         manifest["sparse_proof"] = sha
         with open(manifest_path, "w", encoding="utf-8") as f:
             json.dump(manifest, f, indent=2)
-    print(f"all {len(zero)} all-zero blocks of {-(-size // BLOCK)} are unused")
+    print(f"all {len(zero)} all-zero blocks of {-(-size // BLOCK)} are unused, and all unused space is zero")
     return 0
 
 

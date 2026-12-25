@@ -7,6 +7,7 @@ these stages. Each one needs only its own privileges (principle 4 in [project_pr
 |---|---|---|---|
 | Build and boot test ([building.md](building.md)) | pushes to `main`, PRs, the weekly run, manual runs on any branch | none | raw image and manifest |
 | Upgrade test ([upgrade-test.md](upgrade-test.md)) | the same | none | only a result: no other stage waits for it, so [an image can become latest while it fails](upgrade-test.md#when-it-fails-on-main) |
+| [Second build](#second-build) | the same | none | only a result: whether another machine gives the same image, bit for bit |
 | [Publish](#publish-ci) | the same on `main`, and PRs from branches in this repository | `PUBLISH_ROLE_ARN` | private candidate AMI |
 | [EC2 smoke test](#ec2-smoke-test-ci) | wherever an image was published | `SMOKE_TEST_ROLE_ARN` | AMI tagged `passed`, or deleted |
 | [IPv6-only smoke test](#ipv6-only-smoke-test) | after the smoke test, if a subnet for it is set | `SMOKE_TEST_ROLE_ARN` | a report only |
@@ -39,9 +40,11 @@ The build and upgrade-test jobs run on `ubuntu-26.04` and `ubuntu-26.04-arm`: `r
 | OVMF and AAVMF (`ovmf`, `qemu-efi-aarch64`) | 2024.02 | 2025.11 |
 
 What differs on 26.04:
-- Its `mkfs.ext4` turns on two more ext4 features. [lib/disk.sh](../lib/disk.sh) turns them off, so the images' filesystem
-  has the same features from either host, and [tests/check-image.sh](../tests/check-image.sh) checks the list. Not every
-  block is the same: 1.47.2 also writes the block bitmaps of the groups that hold a backup superblock.
+- Its `mke2fs` turns on two more ext4 features by default. The build uses its own [lib/mke2fs.conf](../lib/mke2fs.conf), so the images'
+  filesystem has the same features from either host, and [tests/check-image.sh](../tests/check-image.sh) checks the list.
+- Its e2fsprogs is the version that [reproducible images](building.md#repeat-a-build) need. If the runners get another one, the build warns and the
+  second build, which has its own, differs. With one older than 1.47.1 the image is marked as not reproducible, and the second build
+  says that it could not be repeated. Nothing stops.
 - Its debootstrap installs `usr-is-merged` only on Debian 12; 24.04's also did on Debian 13. So Debian 13 and
   `debian-nano` have one package fewer than before, an empty one that nothing depends on.
 - `sudo` is sudo-rs, which ignores `-E`, and coreutils is uutils. The scripts work with both.
@@ -49,6 +52,47 @@ What differs on 26.04:
   Run the job again.
 - Some runners start with an empty `ubuntu.sources`
   ([runner-images#15501](https://github.com/actions/runner-images/issues/15501)). The jobs put it back.
+
+## The package snapshot
+
+All images of a run are built from one snapshot of the package archives, so that anyone can
+[build them again](building.md#repeat-a-build) from the same packages. The `plan` job picks it: six hours before the run started. Not
+less, because a service can lack an index for hours after it lists the snapshot: on 2026-12-25 snapshot.debian.org still answered 404 for one
+nearly two hours after the import's date. For Ubuntu that means packages of six hours old. Debian's service imports the archive four times a day,
+so there they can be about twelve hours old.
+
+Before it builds, a build leg fetches the package indexes of its image from the snapshot service, with retries for about two minutes per index
+([tests/check-snapshot.sh](../tests/check-snapshot.sh)). **The leg builds from the live mirror instead** ([tests/ci-build.sh](../tests/ci-build.sh)), because security updates
+don't wait for a snapshot service, if:
+
+- the service doesn't have them, or the build from the snapshot fails;
+- the two together take more than 15 minutes. The build is then stopped. That leaves about half of the job's 45 minutes for the build from the live
+  mirror and the boot tests: the 15 minutes start with the build step, and stopping a build can take a minute. A build took 76 to 213 seconds on
+  GitHub's runners (2026-12-25, both architectures). If the stopped build leaves a mount or a loop device behind, the leg fails;
+- the snapshot is more than 24 hours old. That happens with "Re-run failed jobs" on an old run, which doesn't pick another snapshot. Its image would
+  get a newer name than images with newer packages, and promotion would make it "latest".
+
+Such an image goes through the same tests and is promoted and released like any other.
+But its ids are random, its manifest says `"reproducible": false`, and the run page has a "Not reproducible" warning.
+
+The upgrade test has [snapshots of its own](upgrade-test.md).
+
+## Second build
+
+The `rebuild` job builds every image again, on another runner and in another environment: Debian 13 in a container, instead of the
+runner's Ubuntu 26.04. Then it compares the sha256 with the one in the first build's manifest, not with the image itself
+([tests/reproduce.sh](../tests/reproduce.sh), [what a match proves](releases.md#what-a-second-build-proves)). It writes its own sha256 to the
+job summary before it reads anything of the first build.
+
+| Result | Job |
+|---|---|
+| Identical | green, with an "Identical" notice |
+| Nothing to compare: the first build came from the live mirror or failed, the snapshot service failed during the second build, or it gave other package indexes | green, with a "Could not be repeated" notice |
+| The images differ although their inputs were the same | red. The log has the disk areas and files that differ. Something in the build got random, such as a package update that writes a new kind of file |
+| The second build failed, and not on a download | red |
+
+**It gates nothing**: publishing, the EC2 tests, promotion and releases don't wait for it, and it is not a required check. A red leg means that
+somebody has to look, not that the image is bad. At most four legs run at a time, to leave room for the jobs that do matter.
 
 ## Set it up in your own account
 

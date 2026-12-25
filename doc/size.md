@@ -33,6 +33,37 @@ Saved per item, in MiB (disk blocks, before and after):
 A second kernel, as during an upgrade, takes about 100 MiB on resolute. [upgrade-test.md](upgrade-test.md) has the
 space upgrades need on 1 GiB, and the settings that keep apt, old kernels and the journal within it.
 
+## The disk and the snapshot
+
+Since `image.raw` is [written from the files](building.md#repeat-a-build) instead of being the disk that the build ran on, all images are laid out differently.
+The unused space is now empty; before, it had parts of files that the build deleted, and an EBS snapshot stored those too. What is
+stored is counted in blocks of 512 KiB with anything but zeros in them. Built twice from the packages of 2026-12-23, by the old and the new build:
+
+| Image, amd64 | Root used, MiB, before | after | Stored, MiB, before | after |
+|---|---|---|---|---|
+| Ubuntu 24.04 | 316.4 | 314.4 | 438 | 323 |
+| Ubuntu 26.04 | 351.1 | 349.3 | 475 | 358 |
+| Debian 12 | 371.3 | 367.6 | 544 | 376 |
+| Debian 13 | 296.1 | 294.3 | 462 | 303 |
+| `ubuntu-nano` 24.04 | 195.9 | 195.4 | 309 | 204 |
+| `ubuntu-nano` 26.04 | 212.8 | 212.2 | 342 | 220 |
+| `debian-nano` | 160.1 | 159.6 | 312 | 167 |
+
+### Directories without an index
+
+ext4 normally keeps a hash index in a directory of more than one block. The tool that writes the image doesn't make one, and the
+kernel adds it only to a directory that outgrows its first block. So the large directories of the image stay without. The largest is `/var/lib/dpkg/info`, with about 1,050 entries.
+Compared on 2026-12-25 with a copy of the image to which `e2fsck -D` had added the indexes, in a chroot:
+
+| | Without index | With index |
+|---|---|---|
+| `dpkg --verify` of all packages, 24.04, median of 5 | 1002 ms | 976 ms |
+| `apt-get check`, 24.04, median of 5 | 36 ms | 36 ms |
+| Reinstall one package, 24.04, median of 5 | 149 ms | 160 ms |
+| Install 500 small packages at once, 26.04, 3 times | 7.6 to 8.0 s | 8.1 to 8.3 s |
+
+So the index makes no measurable difference, also when the directory grows to 2,078 entries. For more than that nothing was measured that is precise enough to tell.
+
 ## Packages it doesn't have
 
 The images start from debootstrap's `minbase` and add only what [config.sh](../distros/ubuntu/config.sh) lists, without
