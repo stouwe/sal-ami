@@ -76,9 +76,13 @@ What that changes in the image, compared with one that the kernel wrote:
 - `/dev` is empty: 14 static device nodes of debootstrap are gone. The kernel mounts its own `/dev` over it.
 - Files with whole blocks of zeros in them are stored with holes: 8 (`debian-nano`) to 101 (Debian 12) files, mostly programs and libraries, together
   0.4 to 3.3 MiB. They read the same.
-- The bytecode of Python packages has a hash of its source file in it, which Python compares at each import, instead of the source's time. That is what
-  Python does when `SOURCE_DATE_EPOCH` is set. Importing cloud-init took 143-145 ms instead of 135-140 with a warm cache, and 300 ms instead of 283
-  with a cold one. The effect on the first boot was not measured. Bytecode that packages compile on an instance has the time again.
+
+The bytecode of Python packages (`.pyc`) is what a normal install makes: it has the time and size of its source file in it. The packages compile
+it during the build, and with `SOURCE_DATE_EPOCH` set Python writes a hash of the source in it instead. To compare that, each start of a program reads
+the source of every module it imports, and on a new EBS volume every block that is read first comes from the snapshot. So the build replaces the hash by
+the time and size, after it has checked that the bytecode is of that source ([lib/bytecode.py](../lib/bytecode.py)). On 24.04, importing cloud-init
+then reads 22 MiB from the disk instead of 30 (measured on 2026-12-25 with an empty cache). The code in the files is what the packages' own install
+steps wrote: made again by those, without `SOURCE_DATE_EPOCH`, all 1,317 files of that image were the same.
 
 ## Disk layout
 
@@ -112,6 +116,7 @@ doesn't change, and an upgrade doesn't bring it to the new layout. In the new im
   [kernel-modules-dangling](../distros/ubuntu/kernel-modules-dangling)), and on Ubuntu a sample of the
   [excluded ones](size.md#kernel-modules) is not there;
 - build leftovers: no SSH host keys, machine-id, passwords, authorized_keys, logs, apt caches or cloud-init state;
+- Python bytecode: that every `.pyc` file has the time and size of its source ([why](#repeat-a-build));
 - all-zero blocks: that none is in use, so that the upload can leave them out. If it can't prove that, it warns and
   every block is uploaded ([more](pipeline.md#publish-ci));
 - unused space: that it is all zeros, so no part of a deleted build file is in the image;
