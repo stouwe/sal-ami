@@ -1,5 +1,5 @@
-# Finalize steps. Sourced by build.sh; uses OUT, IMG, MNT, LOOP, DISTRO, RELEASE, ARCH, ROOT_DIR.
-# Sets LOOP="" once the loop device is detached (so the cleanup trap skips it).
+# Finalize steps. Sourced by build.sh; uses OUT, IMG, MNT, DISTRO, RELEASE, ARCH, ROOT_DIR, MIRROR, IMG_SIZE, ESP_SIZE,
+# USED_BYTES and what lib/inputs.sh sets.
 
 # Package manifest, then strip build leftovers and unmount the chroot mounts.
 finalize_cleanup() {
@@ -11,6 +11,9 @@ finalize_cleanup() {
   # debootstrap's.
   rm -f "$OUT/sources.json"
   python3 "$ROOT_DIR/lib/sources.py" "$MNT" "$OUT/sources.json"
+
+  # What the packages came from, by content: two builds with the same indexes had the same packages to choose from.
+  INDEXES=$(cd "$MNT/var/lib/apt/lists" && sha256sum ./*_InRelease)
 
   distro_sources_list > "$MNT/etc/apt/sources.list"   # the image uses the live mirror, not the snapshot
   umount "$MNT/var/cache/apt" "$MNT/var/lib/apt/lists"
@@ -26,9 +29,16 @@ finalize_cleanup() {
   find "$MNT/etc" -type f \( -name '*.ucf-*' -o -name '*.dpkg-*' \) -delete
   find "$MNT/var/log" -type f -delete
   rm -f "$MNT"/var/cache/debconf/*-old "$MNT"/var/lib/dpkg/*-old   # backups from the last package run
+  rm -f "$MNT/var/cache/ldconfig/aux-cache"   # has inode numbers and times; ldconfig makes a new one
+  # debconf keeps the arguments of ucf's last question. One is the random name of a temporary file of GRUB's postinst.
+  if [[ -f "$MNT/var/cache/debconf/config.dat" ]]; then
+    sed -i -E 's|^( NEW = /tmp/grub)\.[A-Za-z0-9]{10}$|\1|' "$MNT/var/cache/debconf/config.dat"
+  fi
   # Record that /etc and /var are up to date with /usr. Without it the first boot redoes what the packages did during the
   # build: ldconfig and the journal's message catalog. Later package upgrades do that work themselves, with dpkg triggers.
+  # The stamps hold the time of /usr, so that gets its final one first (disk_write).
   # Debian 12 has neither this program nor the units for those two.
+  touch -d "@$SOURCE_DATE_EPOCH" "$MNT/usr"
   [[ ! -x "$MNT/usr/lib/systemd/systemd-update-done" ]] || chroot "$MNT" /usr/lib/systemd/systemd-update-done
   : > "$MNT/etc/machine-id"          # regenerated on first boot
   rm -f "$MNT/var/lib/dbus/machine-id"
@@ -37,20 +47,13 @@ finalize_cleanup() {
   for d in dev/pts dev proc sys; do umount "$MNT/$d"; done
 }
 
-# Measure, trim, detach the loop device and write manifest.json.
 finalize_manifest() {
-  df -h "$MNT" | tail -1
-  USED_BYTES=$(( $(stat -f -c '%b - %f' "$MNT") ))
-  USED_BYTES=$(( USED_BYTES * $(stat -f -c %S "$MNT") ))
-  fstrim "$MNT"                      # punch holes so the backing file stays sparse
-  umount "$MNT/boot/efi"
-  umount "$MNT"
-  losetup -d "$LOOP"; LOOP=""
   IMG_SHA=$(sha256sum "$IMG" | cut -d' ' -f1)
   SOURCE_COMMIT=$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || echo unknown)
   BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   DISTRO=$DISTRO RELEASE=$RELEASE ARCH=$ARCH USED_BYTES=$USED_BYTES IMG_SHA=$IMG_SHA \
   SOURCE_COMMIT=$SOURCE_COMMIT BUILT_AT=$BUILT_AT SNAPSHOT="${SNAPSHOT:-}" GRUB_VERSION=$GRUB_VERSION BIOS_GRUB_VERSION=$BIOS_GRUB_VERSION \
+  MIRROR=$MIRROR IMG_SIZE=$IMG_SIZE ESP_SIZE=$ESP_SIZE BUILD_ID=$BUILD_ID REPRODUCIBLE=$REPRODUCIBLE INDEXES=$INDEXES TOOLS=$(tool_versions) \
   python3 - "$OUT" <<'EOPY'
 import json, os, sys
 out = sys.argv[1]
@@ -70,7 +73,15 @@ with open(f"{out}/manifest.json", "w") as f:
         "sources": sources,   # lib/sources.py
         "esp_grub_version": e["GRUB_VERSION"],   # nano's packages don't include it
         "bios_grub_version": e["BIOS_GRUB_VERSION"] or None,   # no image's packages do; none on arm64
+        # The inputs, with the build files at source_commit: tests/reproduce.sh builds the image again from these.
         "snapshot": e.get("SNAPSHOT") or None,
+        "mirror": e["MIRROR"], "image_size": e["IMG_SIZE"], "esp_size": e["ESP_SIZE"],
+        "build_id": e["BUILD_ID"],   # lib/inputs.sh; the ids on the disk follow from it
+        "reproducible": e["REPRODUCIBLE"] == "true",   # the packages came from the snapshot, and the ids from the inputs
+        # Suite -> sha256 of the InRelease file that apt used.
+        "indexes": {name.split("_dists_")[1].removesuffix("_InRelease"): sha
+                    for sha, name in (line.split(maxsplit=1) for line in e["INDEXES"].splitlines())},
+        "tools": dict(line.split("=", 1) for line in e["TOOLS"].splitlines()),   # of the build host
         "image_sha256": e["IMG_SHA"],
         "source_commit": e["SOURCE_COMMIT"],
         "built_at": e["BUILT_AT"],
