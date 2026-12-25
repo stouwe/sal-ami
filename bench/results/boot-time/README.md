@@ -10,3 +10,7 @@ Not in the folder above, because [report.py](../../report.py) makes the comparis
   removed (`on`) in the order off, on, on, off. `accept_dad` is what the kernel had. Times are systemd's, counted from the start of
   userspace; `ssh_ms` is what `tests/guest-checks.sh` calls `LoginPossibleTimestampMonotonic`. `dhcp_delay_s` is dhcpcd's random wait
   where the journal had it. The images named `-nosettle` didn't have the change to `cloud-init-hotplugd.socket`.
+- `20261225-first-launches.tsv`: the first launch of each AMI that CI published, one line per launch, from the logs of the EC2 smoke tests. `layout` is `old`
+  before `image.raw` was written from the files, and `new` since. `kernel_start_s`, `systemd_start_s` and `login_possible_s` count from the launch call. The kernel's
+  start comes from the console's `setting system clock to`, which has whole seconds: half a second is added, so it can be off by that much. `kernel_s` is systemd's
+  own, exact number. `login_possible_s` is empty where the test didn't record it yet. Launches whose logs lack one of these times have no line.

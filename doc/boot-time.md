@@ -113,6 +113,45 @@ Tried by hand on 2026-12-24, on c7a.medium, with the images of Ubuntu 24.04, 26.
 reboot, attach a second interface, then detach it. With it attached, addresses, routes, routing rules and netplan's file came out
 the same on both, with IPv4 and IPv6. So they did after detaching it, compared on 24.04 and Debian only. No test repeats this.
 
+## The very first launch of an AMI
+
+Since `image.raw` is [written from the files](building.md#repeat-a-build), the first boot of a just-published AMI often shows a longer `kernel_s` (kernel and initrd, as
+systemd reports it) than before. **From launch to login it is not slower.** `kernel_s` starts when the kernel does, and leaves out what comes before: EC2, the firmware and GRUB.
+From the logs of CI's EC2 smoke tests, seconds, medians (amd64 on c7a.medium, arm64 on c8gb.medium):
+
+| Image | Launch to kernel: before → after | `kernel_s` | Launch to systemd | Launch to login possible |
+|---|---|---|---|---|
+| Debian 12 amd64 | 7.4 → 3.6 | 1.7 → 2.8 | 9.1 → 7.2 | 13.5 → 12.1 |
+| Debian 13 amd64 | 8.1 → 5.0 | 1.6 → 1.8 | 9.7 → 7.2 | 14.1 → 11.7 |
+| Ubuntu 24.04 amd64 | 8.1 → 5.0 | 1.7 → 1.7 | 9.7 → 6.7 | 15.0 → 12.6 |
+| Ubuntu 26.04 amd64 | 8.1 → 4.8 | 1.9 → 2.0 | 10.0 → 7.0 | 16.6 → 14.5 |
+| Debian 12 arm64 | 9.0 → 5.5 | 1.4 → 1.5 | 10.4 → 7.1 | 14.6 → 12.0 |
+| Ubuntu 26.04 arm64 | 10.2 → 5.8 | 1.8 → 2.0 | 11.9 → 7.9 | 17.1 → 13.5 |
+| `ubuntu-nano` 24.04 amd64 | 6.3 → 4.1 | 1.8 → 1.8 | 8.1 → 5.9 | 11.2 → 8.2 |
+| `debian-nano` amd64 | 5.8 → 3.9 | 1.6 → 1.6 | 7.4 → 5.5 | 10.0 → 8.3 |
+
+9 launches before (7 for the last column) and 6 to 8 after, one per CI run ([raw data](../bench/results/boot-time)). The kernel's start is known to about half a second.
+
+**Don't read the gain as the layout's.** All launches before were on 2026-12-24 and in the night after it, all launches after on 2026-12-25 from 07:41 UTC. The kernel of the nano images is on
+the ESP, which is where it was, and it starts about 2 s sooner too. So at least part of the gain may be EC2's.
+
+Where the extra `kernel_s` is: between mounting the root filesystem and systemd's first line. On Debian 12 amd64 that took 0.1 s in most boots before, and 0.15 to 2.8 s after. In
+that time systemd, its libraries and the index of the kernel modules are read, about 12 MiB, one file after the other. A new volume loads a block from the snapshot when it is
+first read, so each read may have to wait.
+
+Looked at in QEMU, on a disk that logs every read and can delay the first one in each 512 KiB (Debian 12 and Ubuntu 26.04, amd64, both layouts; two boots each with 50 ms of delay):
+
+- **The new layout doesn't need more pieces**: 59 against 62 on Debian 12, 65 against 62 on Ubuntu 26.04. Nearly every one is a wait of its own.
+- **With the same delay for each piece, both layouts take as long** in that step: 3.1 to 3.4 s on Debian 12, 3.6 to 3.8 s on Ubuntu 26.04. Without a delay neither is slower.
+- **Not the journal or the inode tables**: nothing is written in that step. The two filesystems have the same features and sizes.
+
+So on EC2 the same reads were quick before, and sometimes slow after. The likely reason, **which was not tested**: EC2 loads the volume in the background too, and the boot now gets to
+these files sooner. That fits with the wait being longest where the files are furthest into the disk (Debian 12 and Ubuntu 26.04 on amd64, at about 355 MiB), and with none in nearly all boots where they are near the
+start (nano, before 220 MiB; one of `debian-nano` on arm64 had 2 s). It fits Ubuntu 24.04 on amd64 less well: 325 MiB, and little wait. AWS doesn't document such an order.
+
+Nothing in the build was changed for it. Putting those files at the front of the disk could save up to about 1 s of the first launch, on the images that wait (an estimate). It needs
+a list of files per image, and only a series of launches on EC2 can show whether it helps.
+
 ## What is left
 
 - **DHCP: up to 2 s**, not on Debian 12, which has another DHCP client. cloud-init gets an address with `dhcpcd` on every boot, which first waits a random time. The only switch
