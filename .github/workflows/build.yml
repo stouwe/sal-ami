@@ -46,12 +46,14 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Lint
-        run: tests/lint.sh
+        run: |
+          command -v uuidgen >/dev/null || { sudo apt-get update && sudo apt-get install -y uuid-runtime; }
+          tests/lint.sh
 
       - name: sal-init tests (ubuntu-nano's first-boot agent)
         run: tests/sal-init-test.sh
 
-  # The images to build, from images.json, as the matrices of the four jobs below. Same `if` as
+  # The images to build, from images.json, as the matrices of the jobs below. Same `if` as
   # build-and-boot. A matrix job's `if` is evaluated first, so a skipped job never reads an empty output.
   # Images past their end of life are left out, with a warning on the run (doc/pipeline.md).
   plan:
@@ -64,12 +66,19 @@ jobs:
     outputs:
       build: ${{ steps.matrix.outputs.build }}
       images: ${{ steps.matrix.outputs.images }}
+      snapshot: ${{ steps.snapshot.outputs.snapshot }}
     steps:
       - uses: actions/checkout@v7
 
       - name: Read images.json
         id: matrix
         run: tests/check-images.sh >> "$GITHUB_OUTPUT"
+
+      # One package snapshot for all images of the run, so that each can be built again from the same packages. Not of
+      # this moment: what the snapshot services answer for the last minutes still changes (doc/pipeline.md).
+      - name: Pick the package snapshot
+        id: snapshot
+        run: echo "snapshot=$(date -u -d '1 hour ago' +%Y%m%dT%H%M%SZ)" | tee -a "$GITHUB_OUTPUT"
 
   build-and-boot:
     name: ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
@@ -96,10 +105,18 @@ jobs:
           [ -s $s ] || grep -q '{{' $t || sudo cp $t $s
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk parted dosfstools mtools e2fsprogs uuid-runtime qemu-utils openssh-client kmod initramfs-tools-core ${{ matrix.qemu }}
+            debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk dosfstools mtools e2fsprogs uuid-runtime qemu-utils openssh-client kmod initramfs-tools-core ${{ matrix.qemu }}
 
+      # From the run's package snapshot. Security updates must not wait for a snapshot service, so without it the image is
+      # built from the live mirror. That image is as good, but nobody can repeat its build.
       - name: Build raw image
-        run: ./build.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
+        env:
+          SNAPSHOT: ${{ needs.plan.outputs.snapshot }}
+        run: |
+          image=(${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }})
+          if tests/check-snapshot.sh "${image[@]}" && ./build.sh "${image[@]}"; then exit 0; fi
+          echo "::warning title=Not reproducible: ${image[*]}::Building it from the package snapshot $SNAPSHOT failed, so it is built from the live mirror"
+          SNAPSHOT='' ./build.sh "${image[@]}"
 
       - name: Size report
         run: |
@@ -199,7 +216,7 @@ jobs:
           [ -s $s ] || grep -q '{{' $t || sudo cp $t $s
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk parted dosfstools mtools e2fsprogs uuid-runtime qemu-utils openssh-client kmod initramfs-tools-core ${{ matrix.image.qemu }}
+            debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk dosfstools mtools e2fsprogs uuid-runtime qemu-utils openssh-client kmod initramfs-tools-core ${{ matrix.image.qemu }}
 
       # Three upgrades: only the third finds three kernels, and has to remove the oldest. Four weeks apart, because
       # Ubuntu's kernels come about every two and Debian's every four to eight.
@@ -222,6 +239,69 @@ jobs:
         env:
           TIMEOUT: 600   # per boot; the reboot after an upgrade took up to 290 s on arm64
         run: UPGRADE=1 UPGRADE_REBOOT=last UPGRADE_SUMMARY=$GITHUB_STEP_SUMMARY tests/boot.sh ${{ matrix.image.distro }} ${{ matrix.image.release }} ${{ matrix.image.arch }}
+
+  # Builds every image a second time, on another machine and in another environment (Debian 13 in a container), and
+  # compares it with the first, bit for bit (tests/reproduce.sh, doc/pipeline.md). No other job needs this one, and it isn't
+  # a required check: a red leg means "look at it". Red only if the images differ although their inputs were the same, or
+  # if the second build fails by itself. If there is nothing to compare, or a server was unreachable, it is green with a notice.
+  rebuild:
+    name: rebuild ${{ matrix.image.distro }} ${{ matrix.image.release }} ${{ matrix.image.arch }}
+    needs: [plan, build-and-boot]
+    if: "!cancelled() && needs.plan.result == 'success'"   # also when a build leg failed
+    runs-on: ${{ matrix.image.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 4   # the jobs that publish and test run at the same time: leave them room in the account's limit of jobs
+      matrix:
+        image: ${{ fromJSON(needs.plan.outputs.build) }}
+    env:
+      IMAGE: ${{ matrix.image.distro }}-${{ matrix.image.release }}-${{ matrix.image.arch }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # Before anything of the first build is on this machine: its artifacts are another job's data.
+      - name: Build again
+        id: build
+        env:
+          SNAPSHOT: ${{ needs.plan.outputs.snapshot }}
+        run: |
+          rc=0
+          tests/reproduce.sh --container build ${{ matrix.image.distro }} ${{ matrix.image.release }} ${{ matrix.image.arch }} || rc=$?
+          [ $rc != 0 ] || echo "built=true" >> "$GITHUB_OUTPUT"
+          [ $rc = 0 ] || [ $rc = 2 ]   # 2: a server didn't answer
+
+      - uses: actions/download-artifact@v8
+        id: first
+        if: steps.build.outputs.built == 'true'
+        continue-on-error: true   # not there if the first build failed
+        with:
+          name: ${{ env.IMAGE }}
+          path: first
+
+      - name: Compare
+        id: compare
+        if: steps.build.outputs.built == 'true'
+        run: |
+          manifest=$(find first -path "*/$IMAGE/manifest.json" 2>/dev/null | head -n 1)
+          if [ -z "$manifest" ]; then
+            echo "::notice title=Could not be repeated: $IMAGE::The first build made no image to compare with"; exit 0
+          fi
+          rc=0; tests/reproduce.sh compare "$manifest" "out/rebuild-$IMAGE/manifest.json" || rc=$?
+          [ $rc = 0 ] || [ $rc = 2 ]   # 2: the first image is from the live mirror, or the two builds got other packages
+
+      # Only then the image itself: 1 GiB. A pull request from a fork has no such artifact.
+      - uses: actions/download-artifact@v8
+        if: failure() && steps.compare.outcome == 'failure'
+        with:
+          name: image-${{ env.IMAGE }}
+          path: first-image
+
+      - name: Show what differs
+        if: failure() && steps.compare.outcome == 'failure'
+        run: sudo python3 -I tests/image-diff.py first-image/image.raw "out/rebuild-$IMAGE/image.raw"
 
   # Uploads the tested raw image as an EBS snapshot and registers a private candidate AMI.
   # Its AWS credentials (OIDC -> vars.PUBLISH_ROLE_ARN) can create candidates only.
