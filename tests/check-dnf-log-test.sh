@@ -30,6 +30,11 @@ fails "dnf's message" "Error in POSTTRANS scriptlet in rpm package grub2-common"
 fails "a program's: no device" "grub2-probe: error: failed to get canonical path of \`/dev/loop0p2'."
 fails "a program's: no space" "cp: error writing '/boot/x': No space left on device"
 fails "dracut's" "dracut[F]: Creation of /boot/initramfs.img failed"
+# With one word each that gives them away.
+fails "only 'scriptlet'" "warning: %post(foo-1-1.noarch) scriptlet returned 1"
+fails "only 'no space'" "write: No space left on device"
+fails "only dracut's E" "dracut[E]: Module 'x' depends on 'y', which is missing"
+fails "only dracut's F" "dracut[F]: Need write access to /boot"
 fails "another unit than the allowed ones" "Failed to disable unit, unit sshd.service does not exist."
 fails "an allowed line with something after it" "efivar: show variable: Function not implemented, and more"
 check "on the line of dnf's progress" "1 /sbin/ldconfig: Writing of cache data failed: No space left on device" \

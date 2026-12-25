@@ -5,11 +5,12 @@ set -euo pipefail
 export LC_ALL=C
 DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/distros/amazonlinux
 R=$(mktemp -d); trap 'rm -rf "$R"' EXIT
+mkdir "$R/bin"; printf '#!/bin/sh\necho "$@" >> "%s/restorecon.log"\nexit 1\n' "$R" > "$R/bin/restorecon"; chmod +x "$R/bin/restorecon"
 
 FAILS=0
 check() { if [[ "$3" == "$2" ]]; then echo "PASS $1"; else echo "FAIL $1: got '$3', want '$2'"; FAILS=$((FAILS + 1)); fi; }
 entries() { (cd "$R/boot/loader/entries"; find . -type f -printf '%f\n' | sort | xargs); }
-plugin() { SAL_AMI_ROOT=$R bash "$DIR/$1" "${@:2}" || check "$1 ${*:2}: exit code" 0 $?; }
+plugin() { PATH=$R/bin:$PATH SAL_AMI_ROOT=$R bash "$DIR/$1" "${@:2}" || check "$1 ${*:2}: exit code" 0 $?; }
 
 # install <version> [full]: what "kernel-install add" does; with "full", dracut fails, and no plugin after it runs.
 install() {
@@ -36,9 +37,17 @@ remove() {   # 20-grub.install removes the kernel and its entry, 50-dracut.insta
 install 6.18.1
 check "a kernel gets its entry" "ffff-6.18.1.conf" "$(entries)"
 check "one file with two names" "2 2 2" "$(cd "$R/boot"; stat -c %h vmlinuz-6.18.1 System.map-6.18.1 config-6.18.1 | xargs)"
+check "labelled by their names in /boot" "$R/boot/vmlinuz-6.18.1 $R/boot/System.map-6.18.1 $R/boot/config-6.18.1" "$(xargs < "$R/restorecon.log")"
 check "of the right content" "vmlinuz 6.18.1" "$(cat "$R/boot/vmlinuz-6.18.1")"
 install 6.18.2 full
 check "no initramfs: GRUB doesn't see the entry, and still has the old one" "ffff-6.18.1.conf ffff-6.18.2.conf.pending" "$(entries)"
+add 6.18.2 full
+check "again, with an empty initramfs: still not" "ffff-6.18.1.conf ffff-6.18.2.conf.pending" "$(entries)"
+remove 6.18.2
+check "removed without ever having had an initramfs: nothing is left of it" "ffff-6.18.1.conf" "$(entries)"
+install 6.18.2 full
+plugin 99-sal-ami.install add 6.18.2
+check "the last plugin runs, but there is still no initramfs" "ffff-6.18.1.conf ffff-6.18.2.conf.pending" "$(entries)"
 add 6.18.2
 check "kernel-install again: the entry is there" "ffff-6.18.1.conf ffff-6.18.2.conf" "$(entries)"
 add 6.18.2 full

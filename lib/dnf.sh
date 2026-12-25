@@ -5,6 +5,7 @@
 # build host needs no dnf or rpm, and which one it is doesn't matter.
 # The directory with the boot entries' id, where kernel-install would use the machine id (dnf_base).
 BLS_ID=ffffffffffffffffffffffffffffffff
+GRUB_SERIAL="serial --speed=115200 --unit=0 --word=8 --parity=no --stop=1"
 
 dnf_fetch() { curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --max-time 600 "$@"; }
 
@@ -22,6 +23,8 @@ dnf_inputs() {
   fi
   [[ $RELEASEVER =~ ^$RELEASE\.[0-9]+\.[0-9]{8}$ ]] || { echo "RELEASEVER is not $RELEASE.<n>.<YYYYMMDD>: '$RELEASEVER'" >&2; exit 1; }
   REPO_URL=$(dnf_fetch "$MIRROR/core/mirrors/$RELEASEVER/$RPM_ARCH/mirror.list" | sed -n 1p)
+  # The packages are signed, but not the list of them. MIRROR is part of the build id, and this follows from it.
+  [[ $MIRROR == https://* && $REPO_URL == https://* ]] || { echo "not https: MIRROR '$MIRROR' or its repository '$REPO_URL'" >&2; exit 1; }
   dnf_fetch -o "$xml" "${REPO_URL%/}/repodata/repomd.xml"
   revision=$(sed -n 's|.*<revision>\([0-9]*\)</revision>.*|\1|p' "$xml")
   [[ $revision =~ ^[0-9]+$ ]] || { echo "no revision in the repomd.xml of $RELEASEVER" >&2; exit 1; }
@@ -34,6 +37,8 @@ dnf_inputs() {
 # Download and unpack the builder.
 dnf_builder() {
   local file=$OUT/builder.tar.xz
+  dnf_remove_builder   # of a build that was killed
+  [[ ! -e $BUILDER ]] || { echo "can't remove $BUILDER" >&2; exit 1; }
   dnf_fetch -o "$file" "$MIRROR/os-images/$BUILDER_VERSION/$BUILDER_FILE"
   echo "$BUILDER_SHA256  $file" | sha256sum -c --quiet
   mkdir -p "$BUILDER"
@@ -107,12 +112,22 @@ dnf_remove_builder() {
 
 # What the packages' scripts read, so it has to be there before them.
 dnf_base() {
+  local args
   mkdir -p "$MNT"/etc/{kernel/install.d,default,dracut.conf.d,rpm} "$MNT/boot/grub2" "$MNT/boot/efi/EFI/amzn"
   # The kernel arguments of every boot entry, on upgrades too. Without this file 20-grub.install takes those of the running
   # system: here, the build host's. The two of nvme and rd.* are Amazon's. rd.shell=0 and rd.emergency: nobody can type at a prompt.
-  echo "root=UUID=$ROOT_UUID ro console=tty0 console=ttyS0,115200n8 nvme_core.io_timeout=4294967295 rd.emergency=poweroff rd.shell=0 selinux=1 security=selinux" > "$MNT/etc/kernel/cmdline"
-  # No GRUB_UPDATE_DEFAULT_KERNEL: without a saved_entry, the newest kernel boots.
-  echo 'GRUB_ENABLE_BLSCFG="true"' > "$MNT/etc/default/grub"
+  args="console=tty0 console=ttyS0,115200n8 nvme_core.io_timeout=4294967295 rd.emergency=poweroff rd.shell=0 selinux=1 security=selinux"
+  echo "root=UUID=$ROOT_UUID ro $args" > "$MNT/etc/kernel/cmdline"
+  # What an administrator edits. grub2-mkconfig writes these arguments into /etc/kernel/cmdline and every boot entry, and a grub.cfg
+  # that does the same as the one in dnf_bootloader. ec2-console is Amazon's name for the serial port under BIOS and the firmware's
+  # console under UEFI; the default is a graphical terminal. No GRUB_UPDATE_DEFAULT_KERNEL: without a saved_entry, the newest kernel boots.
+  cat > "$MNT/etc/default/grub" <<EOT
+GRUB_CMDLINE_LINUX="$args"
+GRUB_TIMEOUT=0
+GRUB_TERMINAL="ec2-console"
+GRUB_SERIAL_COMMAND="$GRUB_SERIAL"
+GRUB_ENABLE_BLSCFG="true"
+EOT
   # If this one is newer than the other, 20-grub.install runs grub2-mkconfig.
   touch -d "@$SOURCE_DATE_EPOCH" "$MNT/etc/default/grub" "$MNT/etc/kernel/cmdline"
   # A fixed id in the names of the boot entries. With the machine id, which changes on the first boot, removing the build's kernel
@@ -146,34 +161,40 @@ EOT
   mkdir -p "$MNT"/usr/share/man/man{1..8}
 }
 
-# builder_dnf <args...>: PYTHONHASHSEED fixes the order of Python's sets, and so the order of the packages.
+# builder_dnf <root directory> <args...>: runs the builder's dnf for the image or for the builder itself, whose root directory that is.
+# PYTHONHASHSEED fixes the order of Python's sets, and so the order of the packages.
 builder_dnf() {
-  chroot "$BUILDER" env PYTHONHASHSEED=0 dnf -y --releasever="$RELEASEVER" --setopt=install_weak_deps=False --setopt=tsflags=nodocs "$@" </dev/null
-}
-
-dnf_packages() {
-  local log=$OUT/dnf.log
-  builder_dnf --installroot=/target install "${PACKAGES[@]}" > "$log" 2>&1 || { tail -n 60 "$log"; exit 1; }
+  local root=$1 log=$OUT/dnf.log used; shift
+  chroot "$BUILDER" env PYTHONHASHSEED=0 dnf -y --releasever="$RELEASEVER" --setopt=install_weak_deps=False --setopt=tsflags=nodocs "$@" \
+    </dev/null > "$log" 2>&1 || { tail -n 60 "$log"; exit 1; }
   grep -E '^(Install |Total |Installed size)' "$log" || true
   # dnf ends with status 0 when a package's script fails.
   "$ROOT_DIR/lib/check-dnf-log.sh" "$log" "$DISTRO_DIR/dnf-log-allowed" || { echo "a package's script failed (distros/$DISTRO/dnf-log-allowed)" >&2; exit 1; }
+  # The manifest has the sha256 of the list that dnf_inputs fetched. dnf fetched it again.
+  used=$(sha256sum "$root"/var/cache/dnf/*/repodata/repomd.xml | cut -d' ' -f1)
+  [[ $used == "${INDEXES%% *}" ]] || { echo "dnf used another repomd.xml than the one of the manifest: ${used:-none}" >&2; exit 1; }
+}
+
+dnf_packages() {
+  builder_dnf "$MNT" --installroot=/target install "${PACKAGES[@]}"
   in_image systemctl enable "${SERVICES[@]}"
   in_image systemctl disable "${NO_SERVICES[@]}"
 }
 
 dnf_config() {
   local plugins=/usr/lib/python3.9/site-packages/dnf-plugins
+  # No check of the ESP at boot (0): that takes dosfstools, which the image doesn't have.
   cat > "$MNT/etc/fstab" <<EOT
 UUID=$ROOT_UUID  /          ext4  defaults,noatime  0 1
-UUID=$EFI_UUID   /boot/efi  vfat  umask=0077        0 2
+UUID=$EFI_UUID   /boot/efi  vfat  umask=0077        0 0
 EOT
   # Amazon's 80-ec2.network is for the drivers of EC2's network cards only. QEMU's would get no address.
   mkdir -p "$MNT/etc/systemd/network"
   sed 's/^Driver=.*/Driver=virtio_net/; /^MTUBytes/d' "$MNT/usr/lib/systemd/network/80-ec2.network" > "$MNT/etc/systemd/network/81-sal-ami-virtio.network"
   echo localhost > "$MNT/etc/hostname"
   echo 'LANG=C.UTF-8' > "$MNT/etc/locale.conf"
-  printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' > "$MNT/etc/ssh/sshd_config.d/60-sal-ami.conf"
-  chmod 600 "$MNT/etc/ssh/sshd_config.d/60-sal-ami.conf"
+  # No file for sshd: Amazon's configuration has no password logins. One in sshd_config.d would win over what cloud-init's ssh_pwauth
+  # and administrators write in sshd_config.
   sed -i 's/^SELINUX=.*/SELINUX=permissive/' "$MNT/etc/selinux/config"   # as in Amazon's own image
   bootstrap_boot_time   # lib/bootstrap.sh
 
@@ -188,12 +209,20 @@ EOT
   in_image env -u SOURCE_DATE_EPOCH python3 -m py_compile "$plugins/sal_ami.py"
 }
 
-# UEFI: Amazon's prebuilt GRUB, which its package puts at the removable-media path. Legacy BIOS: GRUB from the same source package,
-# with what boot entries and a grub.cfg made by grub2-mkconfig ask for built in.
+# UEFI: Amazon's prebuilt GRUB, which its package puts at the removable-media path. Legacy BIOS: GRUB from the same source package.
+# Built in is what our grub.cfg, boot entries, and a grub.cfg made by grub2-mkconfig with our /etc/default/grub ask for. That has to be
+# all, because the image has no modules for BIOS in /boot/grub2: a graphical terminal, or a root on LVM or XFS, doesn't work.
 dnf_bootloader() {
   local mods=/usr/lib/grub/i386-pc
-  cat > "$MNT/boot/grub2/grub.cfg" <<'EOT'
-# sal-ami: written by the build, and no upgrade changes it. The kernels are in /boot/loader/entries; blscfg lists the newest first.
+  cat > "$MNT/boot/grub2/grub.cfg" <<EOT
+# sal-ami: written by the build. The kernels are in /boot/loader/entries; blscfg lists the newest first. grub2-mkconfig replaces this file.
+if [ "\$grub_platform" = pc ]; then
+  $GRUB_SERIAL
+  terminal_input serial
+  terminal_output serial
+fi
+EOT
+  cat >> "$MNT/boot/grub2/grub.cfg" <<'EOT'
 if [ -s $prefix/grubenv ]; then load_env; fi
 if [ "${saved_entry}" ]; then set default="${saved_entry}"; else set default=0; fi
 set timeout=0
@@ -202,8 +231,9 @@ function load_video { set gfxpayload=keep; }
 blscfg
 EOT
   GRUB_VERSION=$(in_image rpm -q --qf '%{EVR}' "$GRUB_PKG")
-  # Into the builder, not the image: nothing on an instance needs them.
-  builder_dnf install grub2-pc-modules grub2-tools >> "$OUT/dnf.log" 2>&1 || { tail -n 60 "$OUT/dnf.log"; exit 1; }
+  # Into the builder, not the image: nothing on an instance needs them. Only for their files, so without scripts: GRUB's look for the
+  # disk that /boot is on, and the builder's is on none.
+  builder_dnf "$BUILDER" --setopt=tsflags=nodocs,noscripts install grub2-pc-modules grub2-tools
   BIOS_GRUB_VERSION=$(chroot "$BUILDER" rpm -q --qf '%{EVR}' grub2-pc-modules)
   python3 "$ROOT_DIR/lib/sbom.py" list "$BUILDER" grub-bios grub2-pc-modules >> "$OUT/contents.tsv"
   chroot "$BUILDER" grub2-mkimage -d "$mods" -O i386-pc -p '(,gpt2)/boot/grub2' -o /core.img normal biosdisk part_gpt ext2 fat \

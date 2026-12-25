@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Tests distros/amazonlinux/dnf-plugin.py with a made-up dnf. tests/guest-checks.sh tries it with the real one.
 Usage: tests/dnf-plugin-test.py"""
+import atexit
 import importlib.util
 import os
+import shutil
 import sys
 import tempfile
 import types
 import unittest
 
+sys.dont_write_bytecode = True   # the plugin's would be in distros/
 PLUGIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../distros/amazonlinux/dnf-plugin.py")
 
 
@@ -15,7 +18,7 @@ class PluginTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.cache = os.path.join(tmp.name, "dnf")
+        self.cache = os.path.join(tmp.name, "var/cache/dnf")
         self.calls = calls = []
 
         class Sack:
@@ -69,18 +72,74 @@ class PluginTest(unittest.TestCase):
         self.Sack().load_repo("r", build_cache=True)
         self.assertEqual(self.calls, [("r", True)])
 
+    def test_type_error_of_dnf_itself(self):
+        """The same error again from a call without our argument: it isn't ours to hide."""
+        def load_repo(sack, repo, load_filelists=False):
+            raise TypeError("no str")
+        self.Sack.load_repo = load_repo
+        self.plugin().config()
+        with self.assertRaises(TypeError):
+            self.Sack().load_repo("r")
+
     def test_other_errors_are_dnfs(self):
         def load_repo(sack, repo, load_filelists=False):
+            self.calls.append(repo)
             raise OSError("no space")
         self.Sack.load_repo = load_repo
         self.plugin().config()
         with self.assertRaises(OSError):
             self.Sack().load_repo("r")
+        self.assertEqual(self.calls, ["r"])   # not tried again
 
     def test_empty_after_a_transaction(self):
         self.fill()
         self.plugin().transaction()
         self.assertEqual(os.listdir(self.cache), [])
+
+    def test_a_directory_that_cannot_be_removed(self):
+        self.fill()
+        real = os.rmdir
+
+        def refuse(*args, **kwargs):
+            raise OSError("busy")
+        os.rmdir = refuse   # shutil.rmtree's
+        try:
+            self.plugin().transaction()
+        finally:
+            os.rmdir = real
+        self.assertEqual(os.listdir(self.cache), ["repo"])
+
+    def test_not_somebodys_own_directory(self):
+        """--setopt=cachedir=<a directory with other things in it>"""
+        self.cache = os.path.join(self.cache, "../mine")
+        self.fill()
+        plugin = self.plugin()
+        plugin.config()
+        plugin.transaction()
+        self.assertEqual(sorted(os.listdir(self.cache)), ["link", "repo", "repo.solv"])
+
+    def test_other_users(self):
+        """Their cache goes at the end of the command, and nothing else does."""
+        calls = []
+        real, atexit.register = atexit.register, lambda *args, **kwargs: calls.append((args, kwargs))
+        self.addCleanup(setattr, atexit, "register", real)
+        self.uid(1000)
+        for self.cache in ("/home/me", "/var/cache/dnf", "/var/tmp", "/var/tmp/dnf-me-x/y", "/var/tmp/dnf-", "/var/tmp/dnf-me-abc123"):
+            self.plugin().config()
+        self.assertEqual(calls, [((shutil.rmtree, "/var/tmp/dnf-me-abc123"), {"ignore_errors": True})])
+        self.uid(0)
+        self.cache = "/var/tmp/dnf-me-abc123"
+        self.plugin().config()
+        self.assertEqual(len(calls), 1)
+
+    def test_no_release(self):
+        """dnf has None if it can't tell the release."""
+        self.fill()
+        self.plugin(None).config()
+        self.assertEqual(sorted(os.listdir(self.cache)), ["link", "repo", "repo.solv"])
+        self.plugin("2023.1").config()
+        self.plugin(None).config()
+        self.assertEqual(os.listdir(self.cache), ["releasever"])
 
     def test_no_cache(self):
         self.plugin().transaction()

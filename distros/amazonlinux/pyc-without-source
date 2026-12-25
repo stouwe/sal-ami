@@ -1,5 +1,5 @@
-# Python bytecode that Amazon's packages ship without its source, or as a link to nothing (tests/check-pyc.py). Shell patterns, * also
-# matches a slash; # starts a comment. The image leaves no Python source out: every one of these is the same on an instance of Amazon's.
+# Python bytecode that Amazon's packages ship without its source, or as a link to nothing (tests/check-pyc.py). Shell patterns, *
+# matches no slash; # starts a comment. The image leaves no Python source out: every one of these is the same on an instance of Amazon's.
 
 # On purpose, to save space: Python reads bytecode at these places without a source.
 /usr/lib64/python3.9/encodings/*.pyc

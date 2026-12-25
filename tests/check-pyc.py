@@ -3,7 +3,7 @@
 and are those the source's? Otherwise Python reads the source at each start, or compiles it again (lib/bytecode.py).
 
 Usage: tests/check-pyc.py <root directory> [<file with exceptions>]
-The file has shell patterns for the paths of files that may be without a source, one per line; * also matches a slash, # starts a comment.
+The file has shell patterns for the paths of files that may be without a source, one per line; * matches no slash, # starts a comment.
 Prints the files that aren't, or how many were checked. Exits 1 if any isn't."""
 import fnmatch, os, re, struct, sys
 
@@ -12,6 +12,11 @@ allowed = []
 if len(sys.argv) > 2:
     with open(sys.argv[2], encoding="utf-8") as f:
         allowed = [line.strip() for line in f if line.strip() and not line.startswith("#")]
+
+
+def matches(path, pattern):
+    names, patterns = path.split("/"), pattern.split("/")
+    return len(names) == len(patterns) and all(map(fnmatch.fnmatchcase, names, patterns))
 
 
 def in_root(path):
@@ -51,7 +56,7 @@ for directory, _, files in os.walk(root):
         if name.endswith(".pyc"):
             count += 1
             path = os.path.join(directory, name)
-            if any(fnmatch.fnmatchcase(path[len(root.rstrip("/")):], p) for p in allowed):
+            if any(matches(path[len(root.rstrip("/")):], p) for p in allowed):
                 continue
             if what := problem(path):
                 bad.append(f"{path[len(root.rstrip('/')):]} {what}")

@@ -27,8 +27,9 @@ MNT=$(mktemp -d); TMP=$(mktemp -d); LOOP=; SLOOP=
 SCRAMBLED=${IMG%/*}/scrambled-check.raw   # 1 GiB: next to the image, not on /tmp
 # shellcheck disable=SC2329  # invoked by the EXIT trap
 cleanup() {
+  local d
   set +e
-  mountpoint -q "$MNT/proc" && umount "$MNT/proc"
+  for d in proc run dev; do mountpoint -q "$MNT/$d" && umount "$MNT/$d"; done
   mountpoint -q "$MNT/boot/efi" && umount "$MNT/boot/efi"
   mountpoint -q "$MNT" && umount "$MNT"
   [[ -n "$LOOP" ]] && losetup -d "$LOOP"
@@ -277,7 +278,15 @@ else
        | awk '/^ii/ {sub(/^ii. ?/, ""); print}' | xargs || true)
 fi
 [[ -z "$mc" ]] && ok microcode "no CPU microcode" || bad microcode "installed: $mc"
-check sshd-password-auth "PasswordAuthentication no" "$(cat "$MNT"/etc/ssh/sshd_config.d/*.conf 2>/dev/null | grep -m1 -i '^PasswordAuthentication')"
+if [[ -n $DNF ]]; then   # Amazon's own files say so: what sshd makes of them. It wants a host key, and /dev/null.
+  mount -t tmpfs tmpfs "$MNT/run"; mount --bind /dev "$MNT/dev"
+  ssh-keygen -q -t ed25519 -N '' -f "$MNT/run/key"
+  check sshd-password-auth "passwordauthentication no kbdinteractiveauthentication no" \
+    "$(chroot "$MNT" /usr/sbin/sshd -T -h /run/key 2>&1 | grep -E '^(password|kbdinteractive)authentication ' | xargs)"
+  umount "$MNT/dev" "$MNT/run"
+else
+  check sshd-password-auth "PasswordAuthentication no" "$(cat "$MNT"/etc/ssh/sshd_config.d/*.conf 2>/dev/null | grep -m1 -i '^PasswordAuthentication')"
+fi
 
 # --- SELinux (dnf_label in lib/dnf.sh) -----------------------------------------
 if [[ -n $DNF ]]; then
