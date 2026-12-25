@@ -15,8 +15,11 @@
 #        3 the build failed for another reason
 set -euo pipefail
 
-# Debian 13, for e2fsprogs 1.47.2. The digest is of the index for all architectures. The tools come from Debian's mirror.
+# Debian 13, for e2fsprogs 1.47.2. The digest is of the index for all architectures. The tools aren't in it. They come from
+# Debian's snapshot of REFERENCE_PACKAGES, which must not be older than the container (it has the same date in its
+# /etc/apt/sources.list.d).
 REFERENCE=debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+REFERENCE_PACKAGES=20261224T000000Z
 CONTAINER_PACKAGES="debootstrap ubuntu-archive-keyring debian-archive-keyring distro-info-data gdisk dosfstools mtools e2fsprogs
   uuid-runtime python3 udev wget ca-certificates"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -71,12 +74,16 @@ build() {
     # shellcheck disable=SC2016  # for the container's shell
     docker run --rm --init --privileged -v /dev:/dev -v "$ROOT_DIR:/src:ro" -v "$OUT_DIR:/out" \
       -e OUT_DIR=/out -e SNAPSHOT -e MIRROR -e IMG_SIZE -e ESP_SIZE -e "SUDO_UID=$(id -u)" -e "SUDO_GID=$(id -g)" \
-      -e http_proxy -e https_proxy -e no_proxy -e "TOOLS=$CONTAINER_PACKAGES" "$REFERENCE" bash -c '
+      -e http_proxy -e https_proxy -e no_proxy -e "TOOLS=$CONTAINER_PACKAGES" -e "AT=$REFERENCE_PACKAGES" "$REFERENCE" bash -c '
         export DEBIAN_FRONTEND=noninteractive
-        apt=(apt-get -qq -o Acquire::Retries=8)
+        rm /etc/apt/sources.list.d/*
+        for s in "debian/$AT trixie" "debian/$AT trixie-updates" "debian-security/$AT trixie-security"; do
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/$s main"
+        done >/etc/apt/sources.list
+        apt=(apt-get -qq -o Acquire::Retries=8 -o APT::Update::Error-Mode=any)
         { "${apt[@]}" update && "${apt[@]}" install -y --no-install-recommends $TOOLS; } >/tmp/apt.log 2>&1 ||
           { cat /tmp/apt.log; echo "E: Failed to fetch the build tools"; exit 1; }
-        unset TOOLS DEBIAN_FRONTEND
+        unset TOOLS AT DEBIAN_FRONTEND
         exec /src/build.sh "$@"' build "$DISTRO" "$RELEASE" "$ARCH" 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
   fi
   [[ $rc != 0 ]] || return 0
@@ -94,7 +101,7 @@ sha_of() { jq -r '.image_sha256 | if type == "string" and test("\\A[0-9a-f]{64}\
 compare() {
   local a b
   [[ $(jq .reproducible "$2") == true ]] || cannot "the second build isn't a reproducible one"
-  [[ $(jq .reproducible "$1") == true ]] || cannot "the image was built from the live mirror, not from a package snapshot"
+  [[ $(jq .reproducible "$1") == true ]] || cannot "the image isn't a reproducible one: built from the live mirror, or with an old e2fsprogs"
   a=$(sha_of "$1") b=$(sha_of "$2")
   if [[ $a == "$b" && $a != '?' ]]; then
     result notice "Identical: $IMAGE" "two builds from the package snapshot $SNAPSHOT have the sha256 $a"
