@@ -7,6 +7,9 @@ finalize_cleanup() {
   # Installed packages only (not ones left in config-files state).
   dpkg-query --root="$MNT" -Wf '${db:Status-Abbrev}\t${Installed-Size}\t${Package}\t${Version}\n' \
     | awk -F'\t' -v OFS='\t' '$1 ~ /^ii/ {print $2, $3, $4}' | sort -rn > "$OUT/packages.tsv"
+  # For the SBOM, which finalize_manifest writes: it has the image's sha256.
+  python3 "$ROOT_DIR/lib/sbom.py" list "$MNT" >> "$OUT/contents.tsv"
+  DISTRO_VERSION=$(sed -nE 's/^ID="?([^"]*)"?$/\1/p' "$MNT/usr/lib/os-release")-$(sed -nE 's/^VERSION_ID="?([^"]*)"?$/\1/p' "$MNT/usr/lib/os-release")
   # Their source packages and CVEs, for the release notes. Twice: apt's downloads are in the tmpfs mounted over
   # debootstrap's.
   rm -f "$OUT/sources.json"
@@ -93,6 +96,7 @@ with open(f"{out}/manifest.json", "w") as f:
     }, f, indent=2)
     f.write("\n")
 EOPY
+  python3 "$ROOT_DIR/lib/sbom.py" write "$OUT/manifest.json" "$OUT/contents.tsv" "$DISTRO_VERSION" "$OUT/sbom.spdx.json"
   # Only what this build wrote: OUT_DIR may be a directory with other files in it.
-  chown "${SUDO_UID:-0}:${SUDO_GID:-0}" "$OUT" "$OUT"/{mnt,image.raw,manifest.json,packages.tsv}
+  chown "${SUDO_UID:-0}:${SUDO_GID:-0}" "$OUT" "$OUT"/{mnt,image.raw,manifest.json,packages.tsv,sbom.spdx.json}
 }

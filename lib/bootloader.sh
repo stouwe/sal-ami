@@ -1,8 +1,9 @@
-# Bootloader steps. Sourced by build.sh; uses DISTRO, ARCH, LOOP, GRUB_PKG, GRUB_TARGET, MNT, ROOT_UUID, EFI_UUID,
+# Bootloader steps. Sourced by build.sh; uses DISTRO, ARCH, LOOP, OUT, ROOT_DIR, GRUB_PKG, GRUB_TARGET, MNT, ROOT_UUID, EFI_UUID,
 # ROOT_PARTUUID and the distro config's STATIC_BOOT (1: no GRUB packages and no initramfs in the image), and with
 # that STATIC_BOOT_CONF (settings of static-boot-links.sh) and STATIC_BOOT_ARGS (more kernel arguments).
 # bootloader_install sets, for the manifest: GRUB_VERSION, the version of the GRUB binary on the ESP, and
-# BIOS_GRUB_VERSION, that of the core image for BIOS boot (empty on arm64, which has none).
+# BIOS_GRUB_VERSION, that of the core image for BIOS boot (empty on arm64, which has none). For the SBOM it adds a line to
+# $OUT/contents.tsv for each GRUB that is made of a package the image doesn't have (lib/sbom.py).
 BIOS_GRUB_VERSION=
 
 # Must run before bootstrap_packages.
@@ -130,6 +131,7 @@ grub_mkimage() {
 bootloader_install_bios() {
   local prefix=$1 mods=$GRUB_DIR/root/usr/lib/grub/i386-pc; shift
   BIOS_GRUB_VERSION=$(dpkg-deb -f "$MNT$GRUB_DIR"/debs/grub-pc-bin_*.deb Version)
+  python3 "$ROOT_DIR/lib/sbom.py" list "$MNT$GRUB_DIR"/debs/grub-pc-bin_*.deb grub-bios >> "$OUT/contents.tsv"
   grub_mkimage -d "$mods" -O i386-pc -p "$prefix" -o "$GRUB_DIR/core.img" "$@"
   python3 - "$MNT$mods/boot.img" "$MNT$GRUB_DIR/core.img" "$LOOP" <<'EOPY'
 import os, struct, sys
@@ -180,7 +182,9 @@ bootloader_install_static() {
 
   packages=("$GRUB_PKG"); [[ $ARCH != amd64 ]] || packages+=(grub-pc-bin)
   grub_unpack "${packages[@]}"
-  GRUB_VERSION=$(dpkg-deb -f "$MNT$GRUB_DIR/debs/$GRUB_PKG"_*.deb Version)
+  # The -bin package has the code; $GRUB_PKG itself is what sets it up on a system.
+  GRUB_VERSION=$(dpkg-deb -f "$MNT$GRUB_DIR/debs/$GRUB_PKG-bin"_*.deb Version)
+  python3 "$ROOT_DIR/lib/sbom.py" list "$MNT$GRUB_DIR/debs/$GRUB_PKG-bin"_*.deb grub-efi >> "$OUT/contents.tsv"
 
   # gzio: arm64 kernels are gzip files. The other modules read the disk (GPT, ESP, ext4), run the config,
   # or are for whoever has to fix a boot at the GRUB prompt.

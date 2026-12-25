@@ -182,6 +182,7 @@ jobs:
           path: |
             out/*/manifest.json
             out/*/packages.tsv
+            out/*/sbom.spdx.json
             ${{ runner.temp }}/serial-*.log
 
       # The raw image is the hand-off between build and publish (principle 4).
@@ -193,6 +194,7 @@ jobs:
           path: |
             out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}/image.raw
             out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}/manifest.json
+            out/${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.arch }}/sbom.spdx.json
           retention-days: 7
 
   # Does an instance on a 1 GiB volume keep taking updates, kernels included (principle 1,
@@ -246,8 +248,8 @@ jobs:
         run: UPGRADE=1 UPGRADE_REBOOT=last UPGRADE_SUMMARY=$GITHUB_STEP_SUMMARY tests/boot.sh ${{ matrix.image.distro }} ${{ matrix.image.release }} ${{ matrix.image.arch }}
 
   # Builds every image a second time, on another machine and in another environment (Debian 13 in a container), and
-  # compares its sha256 with the one in the first build's manifest (tests/reproduce.sh, doc/pipeline.md). No other job needs this one, and it isn't
-  # a required check: a red leg means "look at it". Red only if the images differ although their inputs were the same, or
+  # compares its sha256 and that of its SBOM with those in the first build's manifest (tests/reproduce.sh, doc/pipeline.md). No other job needs this one, and it isn't
+  # a required check: a red leg means "look at it". Red only if the images or SBOMs differ although their inputs were the same, or
   # if the second build fails by itself. If there is nothing to compare, or a server was unreachable, it is green with a notice.
   rebuild:
     name: rebuild ${{ matrix.image.distro }} ${{ matrix.image.release }} ${{ matrix.image.arch }}
@@ -295,17 +297,18 @@ jobs:
             echo "::notice title=Could not be repeated: $IMAGE::The first build made no image to compare with"; exit 0
           fi
           rc=0; tests/reproduce.sh compare "$manifest" "out/rebuild-$IMAGE/manifest.json" || rc=$?
+          [ $rc != 1 ] || echo "image_differs=true" >> "$GITHUB_OUTPUT"   # 4: only the SBOM, and the script showed how
           [ $rc = 0 ] || [ $rc = 2 ]   # 2: the first image is from the live mirror, or the two builds got other packages
 
       # Only then the image itself: 1 GiB. A pull request from a fork has no such artifact.
       - uses: actions/download-artifact@v8
-        if: failure() && steps.compare.outcome == 'failure'
+        if: failure() && steps.compare.outputs.image_differs == 'true'
         with:
           name: image-${{ env.IMAGE }}
           path: first-image
 
       - name: Show what differs
-        if: failure() && steps.compare.outcome == 'failure'
+        if: failure() && steps.compare.outputs.image_differs == 'true'
         run: sudo python3 -I tests/image-diff.py first-image/image.raw "out/rebuild-$IMAGE/image.raw"
 
   # Uploads the tested raw image as an EBS snapshot and registers a private candidate AMI.

@@ -50,7 +50,7 @@ of an AMI](doc/benchmarks.md#first-launches-of-an-ami), which are usually slower
 The AMIs are **not public yet**. To have one in your own AWS account, do one of these:
 
 - **Download an image** from the [weekly releases](https://github.com/stouwe/sal-ami/releases), which also say what changed
-  and which CVEs that fixes, and register it as below.
+  and which CVEs that fixes, and have an [SBOM](doc/releases.md#the-sbom) of each image. Register it as below.
 - Build an image locally ([below](#build-and-test-locally)) and register it.
 - Fork this repository and [set up the pipeline](doc/pipeline.md#set-it-up-in-your-own-account).
 
@@ -122,7 +122,7 @@ arm64 hosts, reproducible builds and what is tested: [doc/building.md](doc/build
 - [Boot time](doc/boot-time.md): what the images change to boot faster, and what those settings cost
 - [ubuntu-nano and debian-nano](doc/nano.md): how they differ from the standard images
 - [Metrics](doc/metrics.md): size, boot time and package changes of every image built from `main`, [charted over time](https://stouwe.github.io/sal-ami/)
-- [Release notes and downloads](doc/releases.md): what changed in each build, where the CVEs come from, and what is in a release
+- [Release notes and downloads](doc/releases.md): what changed in each build, where the CVEs come from, and what is in a release, SBOMs included
 - [Image size](doc/size.md): what the Ubuntu images leave out, what that affects, and how to get it back
 - [Debian](doc/debian.md): how the Debian images differ from the Ubuntu ones and from Debian's own
 - [Upgrade test](doc/upgrade-test.md): kernel upgrades on 1 GiB, the settings that make them fit, and what those cost

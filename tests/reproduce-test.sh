@@ -17,7 +17,7 @@ check() {
     printf 'FAIL %s\n  want: %s\n  got:  %s\n' "$1" "$2" "$3"; FAILS=$((FAILS + 1)); fi
 }
 
-# A checkout with the real scripts, but a build that writes $CONTENT as the image, and ends with $BUILD_RC after $BUILD_SAYS.
+# A checkout with the real scripts, but a build that writes $CONTENT as the image and $SBOM in the SBOM, and ends with $BUILD_RC after $BUILD_SAYS.
 mkdir -p "$TMP/repo/tests" "$TMP/bin" "$TMP/first"
 cp -r "$REPO/lib" "$REPO/distros" "$TMP/repo"
 cp "$REPO"/tests/{reproduce.sh,image-diff.py} "$TMP/repo/tests"
@@ -33,10 +33,12 @@ echo "${BUILD_SAYS:-}"
 ROOT_DIR=$(cd "$(dirname "$0")" && pwd) DISTRO=$1 RELEASE=$2 ARCH=$3
 source "$ROOT_DIR/lib/inputs.sh"
 printf '%s' "${CONTENT:-content}" >"$OUT_DIR/image.raw"
+jq -n --arg v "${SBOM:-1}" '{packages: [{SPDXID: "SPDXRef-foo", versionInfo: $v}]}' >"$OUT_DIR/sbom.spdx.json"
+SBOM_SHA=$(sha256sum "$OUT_DIR/sbom.spdx.json" | cut -d' ' -f1); export SBOM_SHA
 jq -n --arg sha "$(sha256sum "$OUT_DIR/image.raw" | cut -d' ' -f1)" --arg id "$(build_id)" --arg indexes "${INDEXES:-1}" \
   --args '$ARGS.positional as [$d, $r, $a, $s, $m, $i, $e] | {distro: $d, release: $r, arch: $a, snapshot: $s, mirror: $m,
     image_size: $i, esp_size: $e, build_id: $id, reproducible: true, indexes: {x: $indexes}, tools: {e2fsprogs: "1"},
-    source_commit: "c0ffee", image_sha256: $sha}' "$1" "$2" "$3" "$SNAPSHOT" "$MIRROR" "$IMG_SIZE" "$ESP_SIZE" >"$OUT_DIR/manifest.json"
+    source_commit: "c0ffee", image_sha256: $sha, sbom_sha256: env.SBOM_SHA}' "$1" "$2" "$3" "$SNAPSHOT" "$MIRROR" "$IMG_SIZE" "$ESP_SIZE" >"$OUT_DIR/manifest.json"
 EOT
 # docker run: what is mounted at /src and /out, and the command's last arguments; runs the build of the checkout.
 cat >"$TMP/bin/docker" <<'EOT'
@@ -61,13 +63,28 @@ M=$TMP/first/manifest.json R=$TMP/repo/out/rebuild-debian-trixie-$ARCH/manifest.
 check "build: works" 0 "$(SNAPSHOT=$S run build debian trixie "$ARCH")"
 check "build: says the sha256" 1 "$(says "sha256 $(jq -r .image_sha256 "$R"), from the package snapshot $S")"
 check "build: the defaults of build.sh" "http://deb.debian.org/debian 1GiB 16MiB" "$(jq -r '"\(.mirror) \(.image_size) \(.esp_size)"' "$R")"
-cp "${R%/*}"/{manifest.json,image.raw} "$TMP/first"
+cp "${R%/*}"/{manifest.json,image.raw,sbom.spdx.json} "$TMP/first"
 check "same image" 0 "$(run "$M")"
 check "same image: says so" 1 "$(says "Identical: debian trixie $ARCH")"
 rm -f "$DOCKER_LOG"
 check "same image, in the container" 0 "$(run --container "$M")"
 check "container: pinned by digest, the checkout read-only" 1 "$(tr '\n' ' ' <"$DOCKER_LOG" | grep -cE "/repo:/src:ro .*debian:trixie@sha256:[0-9a-f]{64} ")"
 check "compare: same" 0 "$(run compare "$M" "$R")"
+
+check "same image, another SBOM" 4 "$(SBOM=2 run "$M")"
+check "same image, another SBOM: says so, and what differs" "1 0 1" \
+  "$(says "Same image, another SBOM: debian trixie $ARCH") $(says "Not reproducible") $(says '"packages SPDXRef-foo versionInfo": "1" and "2"')"
+check "same image, another SBOM: shown on the run's page" "4 1" \
+  "$(GITHUB_ACTIONS=true run compare "$M" "$R") $(grep -c '^::error title=Same image, another SBOM: debian' "$TMP/out")"
+mv "$TMP/first/sbom.spdx.json" "$TMP"
+check "same image, another SBOM, the first one isn't here" "4 1" "$(run compare "$M" "$R") $(says 'To see what differs')"
+mv "$TMP/sbom.spdx.json" "$TMP/first"
+jq 'del(.sbom_sha256)' "$M" >"$TMP/first/none.json"; jq 'del(.sbom_sha256)' "$R" >"${R%/*}/none.json"
+check "same image, no SBOM in one of the manifests" "4 1 4 1" "$(run compare "$TMP/first/none.json" "$R") $(says "their SBOMs differ: ?") \
+$(run compare "$M" "${R%/*}/none.json") $(says "and ?")"
+check "same image, manifests of before the SBOM" "0 1" "$(run compare "$TMP/first/none.json" "${R%/*}/none.json") $(says "Neither manifest has an SBOM")"
+jq '.source_commit = "f00"' "$M" >"$TMP/first/commit.json"
+check "compare: another commit with the same build files is no difference" "0 1" "$(run compare "$TMP/first/commit.json" "$M") $(says "and their SBOMs")"
 jq '.snapshot = "20260102T030406Z" | .image_sha256 = "0" * 64' "$M" >"$TMP/first/other.json"
 check "compare: other inputs are no defect" "2 1" "$(run compare "$TMP/first/other.json" "$R") $(says "don't have the same inputs")"
 

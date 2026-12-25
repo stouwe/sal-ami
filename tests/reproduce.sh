@@ -5,7 +5,7 @@
 #        tests/reproduce.sh compare <manifest.json> <manifest.json of the second build>
 #   --container: build in the reference container instead of on this host. Needs docker, and root through it: the
 #   container is privileged, for loop devices and mounts.
-#   To see what differs, and not only that something does, put each image.raw next to its manifest.
+#   To see what differs, and not only that something does, put each image.raw and sbom.spdx.json next to its manifest.
 # Env:   OUT_DIR (where the second build goes, default out/rebuild-<distro>-<release>-<arch>),
 #        GITHUB_ACTIONS, GITHUB_STEP_SUMMARY (the result is then also shown on the run's page)
 # Exit:  0 the same image (or "build": it was built)
@@ -13,6 +13,7 @@
 #        2 says nothing about the image: it can't be repeated (built from the live mirror, other build files), or a server
 #          didn't give what the build needs
 #        3 the build failed for another reason
+#        4 the same image, but another SBOM: a defect too
 set -euo pipefail
 
 # Debian 13, for e2fsprogs 1.47.2. The digest is of the index for all architectures. The tools aren't in it. They come from
@@ -59,7 +60,7 @@ build() {
   [[ $ARCH == "$(dpkg --print-architecture)" ]] || cannot "an image for $ARCH has to be built on a host of that architecture"
   # build.sh runs as root, so out/ may be root's.
   mkdir -p "$OUT_DIR" 2>/dev/null || sudo install -d -o "$(id -u)" -g "$(id -g)" "$OUT_DIR"
-  rm -f "${OUT_DIR:?}"/{image.raw,manifest.json,packages.tsv}
+  rm -f "${OUT_DIR:?}"/{image.raw,manifest.json,packages.tsv,sbom.spdx.json}
   export SNAPSHOT MIRROR IMG_SIZE ESP_SIZE OUT_DIR
   "$ROOT_DIR/tests/check-snapshot.sh" "$DISTRO" "$RELEASE" "$ARCH" || cannot "the snapshot service doesn't have the package indexes of $SNAPSHOT"
   if [[ -z $CONTAINER ]]; then
@@ -95,27 +96,48 @@ build() {
   exit 3
 }
 
-sha_of() { jq -r '.image_sha256 | if type == "string" and test("\\A[0-9a-f]{64}\\z") then . else "?" end' "$1"; }
+# sha_of <manifest.json> <image_sha256 or sbom_sha256>
+sha_of() { jq -r --arg k "$2" '.[$k] | if type == "string" and test("\\A[0-9a-f]{64}\\z") then . else "?" end' "$1"; }
+
+# sbom_diff <sbom.spdx.json> <sbom.spdx.json>: the first fields that differ. As JSON strings, like in compare.
+sbom_diff() {
+  if [[ ! -f $1 || ! -f $2 ]]; then echo "To see what differs: put each sbom.spdx.json next to its manifest, and compare those."; return; fi
+  jq -rn --slurpfile a "$1" --slurpfile b "$2" 'def by_id: .packages |= (map({key: .SPDXID, value: .}) | from_entries);
+    ($a[0] | by_id) as $a | ($b[0] | by_id) as $b | [[$a, $b | paths(type != "object" and type != "array")] | unique[] | . as $p | [$a, $b | getpath($p)] | select(.[0] != .[1])
+      | "  \($p | map(tostring) | join(" ") | tojson): \(.[0] | tojson) and \(.[1] | tojson)"] | .[:20][], (if length > 20 then "  and \(length - 20) more" else empty end)' ||
+    echo "One of the SBOMs can't be read."
+}
 
 # compare <manifest.json> <manifest.json of the second build>
 compare() {
-  local a b
+  local a b sbom_a sbom_b
   [[ $(jq .reproducible "$2") == true ]] || cannot "the second build isn't a reproducible one"
   [[ $(jq .reproducible "$1") == true ]] || cannot "the image isn't a reproducible one: built from the live mirror, or with an old e2fsprogs"
-  a=$(sha_of "$1") b=$(sha_of "$2")
+  a=$(sha_of "$1" image_sha256) b=$(sha_of "$2" image_sha256) sbom_a=$(sha_of "$1" sbom_sha256) sbom_b=$(sha_of "$2" sbom_sha256)
   if [[ $a == "$b" && $a != '?' ]]; then
-    result notice "Identical: $IMAGE" "two builds from the package snapshot $SNAPSHOT have the sha256 $a"
-    return 0
+    if [[ $sbom_a == "$sbom_b" && $sbom_a != '?' ]]; then
+      result notice "Identical: $IMAGE" "two builds from the package snapshot $SNAPSHOT have the sha256 $a, and their SBOMs $sbom_a"
+      return 0
+    fi
+    if [[ $(jq -n '[inputs | .sbom_sha256 == null] | all' "$1" "$2") == true ]]; then
+      result notice "Identical: $IMAGE" "two builds from the package snapshot $SNAPSHOT have the sha256 $a. Neither manifest has an SBOM"
+      return 0
+    fi
   fi
   # As JSON strings: the first manifest is another job's data, and a line of it must not become a workflow command.
   jq -rn --slurpfile a "$1" --slurpfile b "$2" '$a[0] as $a | $b[0] as $b
-    | (["distro", "release", "arch", "snapshot", "mirror", "image_size", "esp_size", "build_id", "root_used_bytes", "image_sha256"] | map([.]))
+    | (["distro", "release", "arch", "snapshot", "mirror", "image_size", "esp_size", "build_id", "root_used_bytes", "image_sha256", "sbom_sha256"] | map([.]))
       + ([$a, $b | ("tools", "indexes", "packages") as $k | (.[$k] // {} | keys[]) as $n | [$k, $n]] | unique) | .[]
     | . as $p | [$a, $b | getpath($p)] | select(.[0] != .[1]) | "  \($p | join(" ") | tojson): \(.[0] | tojson) and \(.[1] | tojson)"'
   local inputs='[.distro, .release, .arch, .snapshot, .mirror, .image_size, .esp_size, .build_id]'
   [[ $(jq -c "$inputs" "$1") == "$(jq -c "$inputs" "$2")" ]] || cannot "the two manifests don't have the same inputs"
   if [[ $(jq -cS .indexes "$1") != "$(jq -cS .indexes "$2")" ]]; then
     cannot "the two builds got other package indexes for the snapshot $SNAPSHOT"
+  fi
+  if [[ $a == "$b" && $a != '?' ]]; then
+    sbom_diff "${1%/*}/sbom.spdx.json" "${2%/*}/sbom.spdx.json"
+    result error "Same image, another SBOM: $IMAGE" "two builds from the same inputs have the same image, but their SBOMs differ: $sbom_a and $sbom_b"
+    exit 4
   fi
   if [[ -f ${1%/*}/image.raw && -f ${2%/*}/image.raw ]]; then
     sudo python3 -I "$ROOT_DIR/tests/image-diff.py" "${1%/*}/image.raw" "${2%/*}/image.raw" || true
@@ -138,7 +160,7 @@ case "$#-${1:-}" in
     # shellcheck source=/dev/null
     MIRROR=$(source "$ROOT_DIR/distros/$DISTRO/config.sh"; echo "$MIRROR")
     build
-    result notice "Second build: $IMAGE" "sha256 $(sha_of "$OUT_DIR/manifest.json"), from the package snapshot $SNAPSHOT"
+    result notice "Second build: $IMAGE" "sha256 $(sha_of "$OUT_DIR/manifest.json" image_sha256), from the package snapshot $SNAPSHOT; its SBOM $(sha_of "$OUT_DIR/manifest.json" sbom_sha256)"
     ;;
   3-compare)
     first=$(realpath "$2") second=$(realpath "$3")
