@@ -20,9 +20,6 @@ check() {
 # A checkout with the real scripts, but a build that writes $CONTENT as the image and $SBOM in the SBOM, and ends with $BUILD_RC after $BUILD_SAYS.
 mkdir -p "$TMP/repo/tests" "$TMP/bin" "$TMP/first"
 cp -r "$REPO/lib" "$REPO/distros" "$TMP/repo"
-git init -q "$TMP/repo"
-git -C "$TMP/repo" -c user.name=x -c user.email=x@example.com commit -q --allow-empty -m x
-COMMIT=$(git -C "$TMP/repo" rev-parse HEAD)
 cp "$REPO"/tests/{reproduce.sh,image-diff.py} "$TMP/repo/tests"
 cat >"$TMP/repo/tests/check-snapshot.sh" <<'EOT'
 #!/bin/sh
@@ -41,16 +38,15 @@ SBOM_SHA=$(sha256sum "$OUT_DIR/sbom.spdx.json" | cut -d' ' -f1); export SBOM_SHA
 jq -n --arg sha "$(sha256sum "$OUT_DIR/image.raw" | cut -d' ' -f1)" --arg id "$(build_id)" --arg indexes "${INDEXES:-1}" \
   --args '$ARGS.positional as [$d, $r, $a, $s, $m, $i, $e] | {distro: $d, release: $r, arch: $a, snapshot: $s, mirror: $m,
     image_size: $i, esp_size: $e, build_id: $id, reproducible: true, indexes: {x: $indexes}, tools: {e2fsprogs: "1"},
-    source_commit: env.SOURCE_COMMIT, image_sha256: $sha, sbom_sha256: env.SBOM_SHA}' "$1" "$2" "$3" "$SNAPSHOT" "$MIRROR" "$IMG_SIZE" "$ESP_SIZE" >"$OUT_DIR/manifest.json"
+    source_commit: "c0ffee", image_sha256: $sha, sbom_sha256: env.SBOM_SHA}' "$1" "$2" "$3" "$SNAPSHOT" "$MIRROR" "$IMG_SIZE" "$ESP_SIZE" >"$OUT_DIR/manifest.json"
 EOT
 # docker run: what is mounted at /src and /out, and the command's last arguments; runs the build of the checkout.
 cat >"$TMP/bin/docker" <<'EOT'
 #!/bin/bash
 [[ $1 == run ]] || exit 0
 echo "docker $*" >>"$DOCKER_LOG"
-while [[ $1 != build ]]; do [[ $1 != *:/out ]] || export OUT_DIR=${1%:/out}; [[ $1 != *:/src:ro ]] || src=${1%:/src:ro}; [[ $1 != SOURCE_COMMIT ]] || commit=$SOURCE_COMMIT; shift; done
+while [[ $1 != build ]]; do [[ $1 != *:/out ]] || export OUT_DIR=${1%:/out}; [[ $1 != *:/src:ro ]] || src=${1%:/src:ro}; shift; done
 shift
-export SOURCE_COMMIT=${commit:-unknown}   # the container has no git
 exec "$src/build.sh" "$@"
 EOT
 printf '#!/bin/sh\nexec "$@"\n' >"$TMP/bin/sudo"
@@ -69,26 +65,26 @@ check "build: says the sha256" 1 "$(says "sha256 $(jq -r .image_sha256 "$R"), fr
 check "build: the defaults of build.sh" "http://deb.debian.org/debian 1GiB 16MiB" "$(jq -r '"\(.mirror) \(.image_size) \(.esp_size)"' "$R")"
 cp "${R%/*}"/{manifest.json,image.raw,sbom.spdx.json} "$TMP/first"
 check "same image" 0 "$(run "$M")"
-check "the commit is in the manifest" "$COMMIT" "$(jq -r .source_commit "$M")"
 check "same image: says so" 1 "$(says "Identical: debian trixie $ARCH")"
 rm -f "$DOCKER_LOG"
 check "same image, in the container" 0 "$(run --container "$M")"
-check "container: gets the commit" "$COMMIT" "$(jq -r .source_commit "$R")"
 check "container: pinned by digest, the checkout read-only" 1 "$(tr '\n' ' ' <"$DOCKER_LOG" | grep -cE "/repo:/src:ro .*debian:trixie@sha256:[0-9a-f]{64} ")"
 check "compare: same" 0 "$(run compare "$M" "$R")"
 
-check "same image, another SBOM" 1 "$(SBOM=2 run "$M")"
+check "same image, another SBOM" 4 "$(SBOM=2 run "$M")"
 check "same image, another SBOM: says so, and what differs" "1 0 1" \
   "$(says "Same image, another SBOM: debian trixie $ARCH") $(says "Not reproducible") $(says '"packages SPDXRef-foo versionInfo": "1" and "2"')"
-check "same image, another SBOM: shown on the run's page" "1 1" \
+check "same image, another SBOM: shown on the run's page" "4 1" \
   "$(GITHUB_ACTIONS=true run compare "$M" "$R") $(grep -c '^::error title=Same image, another SBOM: debian' "$TMP/out")"
 mv "$TMP/first/sbom.spdx.json" "$TMP"
-check "same image, another SBOM, the first one isn't here" "1 1" "$(run compare "$M" "$R") $(says 'To see what differs')"
+check "same image, another SBOM, the first one isn't here" "4 1" "$(run compare "$M" "$R") $(says 'To see what differs')"
 mv "$TMP/sbom.spdx.json" "$TMP/first"
-jq 'del(.sbom_sha256)' "$M" >"$TMP/first/none.json"
-check "same image, no SBOM in the first manifest" "1 1" "$(run compare "$TMP/first/none.json" "$R") $(says "their SBOMs differ: ?")"
+jq 'del(.sbom_sha256)' "$M" >"$TMP/first/none.json"; jq 'del(.sbom_sha256)' "$R" >"${R%/*}/none.json"
+check "same image, no SBOM in one of the manifests" "4 1 4 1" "$(run compare "$TMP/first/none.json" "$R") $(says "their SBOMs differ: ?") \
+$(run compare "$M" "${R%/*}/none.json") $(says "and ?")"
+check "same image, manifests of before the SBOM" "0 1" "$(run compare "$TMP/first/none.json" "${R%/*}/none.json") $(says "Neither manifest has an SBOM")"
 jq '.source_commit = "f00"' "$M" >"$TMP/first/commit.json"
-check "same image from another commit: its SBOM is not compared" "0 1" "$(run compare "$TMP/first/commit.json" "$R") $(says 'SBOMs were not compared: they are of different commits, "f00" and')"
+check "compare: another commit with the same build files is no difference" "0 1" "$(run compare "$TMP/first/commit.json" "$M") $(says "and their SBOMs")"
 jq '.snapshot = "20260102T030406Z" | .image_sha256 = "0" * 64' "$M" >"$TMP/first/other.json"
 check "compare: other inputs are no defect" "2 1" "$(run compare "$TMP/first/other.json" "$R") $(says "don't have the same inputs")"
 
@@ -115,7 +111,7 @@ cannot() {
 }
 cannot "built from the live mirror" '.reproducible = false' "doesn't say that the image is reproducible"
 cannot "a manifest of before" 'del(.reproducible)' "doesn't say that the image is reproducible"
-cannot "other build files" '.build_id = "x"' "Check out commit \"$COMMIT\""
+cannot "other build files" '.build_id = "x"' 'Check out commit "c0ffee"'
 cannot "a distro that is a path" '.distro = "../x"' "no usable 'distro'"
 # shellcheck disable=SC2016  # not to be expanded
 cannot "a mirror with shell characters" '.mirror = "http://x/$(id)"' "no usable 'mirror'"

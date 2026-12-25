@@ -285,12 +285,13 @@ refused "an SBOM that is not the manifest's"  '.sbom_sha256 = "0" * 64' ''
 refused "a manifest without an SBOM"          'del(.sbom_sha256)' ''
 refused "an SBOM of another image"            . '' '.packages[0].checksums[0].checksumValue = "0" * 64'
 refused "an SBOM that describes no image"     . '' '.documentDescribes = []'
+refused "an SBOM with too many packages"      . '' '.packages += [range(2000) | {SPDXID: "SPDXRef-\(.)"}]'
 refused "an SBOM that is no object"           . '' '[1]'
 # zip <name> <python statements that change the archive p, with its members m>: the same for the artifact itself
 zip_() {
   reset; image amd64 05 1; image arm64 05 1
   python3 - "$FAKE"/zip/image-ubuntu-r-amd64.* "$2" <<'PY'
-import sys, zipfile
+import hashlib, json, sys, zipfile
 p = sys.argv[1]
 with zipfile.ZipFile(p) as z:
     m = {n: z.read(n) for n in z.namelist()}
@@ -311,7 +312,8 @@ zip_ "a file that doesn't match its manifest" 'm["image.raw"] = b"other"; write(
 zip_ "not a zip"                         'open(p, "w").write("not a zip")'
 zip_ "a zip without the image"           'del m["image.raw"]; write(m)'
 zip_ "a zip without the SBOM"            'del m["sbom.spdx.json"]; write(m)'
-zip_ "an SBOM that is too large"         'm["sbom.spdx.json"] = b" " * 3000000; write(m)'
+zip_ "an SBOM that is too large"         's = m["sbom.spdx.json"]; big = s + b" " * 3000000; j = json.loads(m["manifest.json"]); j["sbom_sha256"] = hashlib.sha256(big).hexdigest(); m |= {"sbom.spdx.json": big, "manifest.json": json.dumps(j).encode()}; write(m)'
+check "refused: an SBOM that is too large, before unpacking it" 1 "$(grep -c "the artifact's files are too large" "$TMP/log")"
 zip_ "a zip with the encrypted flag"     'patch(6, 8, 1)'
 zip_ "a zip with an unknown compression" 'patch(8, 10, 99)'
 zip_ "a zip with broken data"            'write(m); b = bytearray(open(p, "rb").read()); i = b.find(b"image.raw") + 200; b[i:i+64] = b"\xff" * 64; open(p, "wb").write(b)'

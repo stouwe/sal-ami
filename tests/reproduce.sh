@@ -9,10 +9,11 @@
 # Env:   OUT_DIR (where the second build goes, default out/rebuild-<distro>-<release>-<arch>),
 #        GITHUB_ACTIONS, GITHUB_STEP_SUMMARY (the result is then also shown on the run's page)
 # Exit:  0 the same image (or "build": it was built)
-#        1 another image, or the same one with another SBOM, although the inputs were the same: a defect
+#        1 another image, although the inputs were the same: a defect
 #        2 says nothing about the image: it can't be repeated (built from the live mirror, other build files), or a server
 #          didn't give what the build needs
 #        3 the build failed for another reason
+#        4 the same image, but another SBOM: a defect too
 set -euo pipefail
 
 # Debian 13, for e2fsprogs 1.47.2. The digest is of the index for all architectures. The tools aren't in it. They come from
@@ -56,8 +57,6 @@ EOT
 # build: builds into $OUT_DIR.
 build() {
   local rc=0 log=$OUT_DIR/build.log wait
-  # It is in the SBOM, and the container has no git.
-  SOURCE_COMMIT=$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || echo unknown); export SOURCE_COMMIT
   [[ $ARCH == "$(dpkg --print-architecture)" ]] || cannot "an image for $ARCH has to be built on a host of that architecture"
   # build.sh runs as root, so out/ may be root's.
   mkdir -p "$OUT_DIR" 2>/dev/null || sudo install -d -o "$(id -u)" -g "$(id -g)" "$OUT_DIR"
@@ -75,7 +74,7 @@ build() {
     # /dev: the loop device's partitions appear in the host's. /src is read-only: the build writes only to /out.
     # shellcheck disable=SC2016  # for the container's shell
     docker run --rm --init --privileged -v /dev:/dev -v "$ROOT_DIR:/src:ro" -v "$OUT_DIR:/out" \
-      -e OUT_DIR=/out -e SNAPSHOT -e MIRROR -e IMG_SIZE -e ESP_SIZE -e SOURCE_COMMIT -e "SUDO_UID=$(id -u)" -e "SUDO_GID=$(id -g)" \
+      -e OUT_DIR=/out -e SNAPSHOT -e MIRROR -e IMG_SIZE -e ESP_SIZE -e "SUDO_UID=$(id -u)" -e "SUDO_GID=$(id -g)" \
       -e http_proxy -e https_proxy -e no_proxy -e "TOOLS=$CONTAINER_PACKAGES" -e "AT=$REFERENCE_PACKAGES" "$REFERENCE" bash -c '
         export DEBIAN_FRONTEND=noninteractive
         rm /etc/apt/sources.list.d/*
@@ -120,9 +119,8 @@ compare() {
       result notice "Identical: $IMAGE" "two builds from the package snapshot $SNAPSHOT have the sha256 $a, and their SBOMs $sbom_a"
       return 0
     fi
-    # The SBOM names the commit, and one that changed no build file gives the same image.
-    if [[ $(jq -c .source_commit "$1") != "$(jq -c .source_commit "$2")" ]]; then
-      result notice "Identical: $IMAGE" "two builds from the package snapshot $SNAPSHOT have the sha256 $a. Their SBOMs were not compared: they are of different commits, $(jq -c .source_commit "$1") and $(jq -c .source_commit "$2")"
+    if [[ $(jq -n '[inputs | .sbom_sha256 == null] | all' "$1" "$2") == true ]]; then
+      result notice "Identical: $IMAGE" "two builds from the package snapshot $SNAPSHOT have the sha256 $a. Neither manifest has an SBOM"
       return 0
     fi
   fi
@@ -139,7 +137,7 @@ compare() {
   if [[ $a == "$b" && $a != '?' ]]; then
     sbom_diff "${1%/*}/sbom.spdx.json" "${2%/*}/sbom.spdx.json"
     result error "Same image, another SBOM: $IMAGE" "two builds from the same inputs have the same image, but their SBOMs differ: $sbom_a and $sbom_b"
-    exit 1
+    exit 4
   fi
   if [[ -f ${1%/*}/image.raw && -f ${2%/*}/image.raw ]]; then
     sudo python3 -I "$ROOT_DIR/tests/image-diff.py" "${1%/*}/image.raw" "${2%/*}/image.raw" || true

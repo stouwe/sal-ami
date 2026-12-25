@@ -2,7 +2,7 @@
 # Build a minimal raw disk image (GPT: ESP + ext4 root; GRUB for UEFI, on amd64 also for legacy BIOS).
 # Usage: ./build.sh <distro> <release> <arch>     e.g. ./build.sh ubuntu noble amd64
 # Output: out/<distro>-<release>-<arch>/{image.raw,manifest.json,packages.tsv,sbom.spdx.json}
-# Env:    OUT_DIR (another output directory), SNAPSHOT, MIRROR, IMG_SIZE, ESP_SIZE, SOURCE_COMMIT (for a checkout without git)
+# Env:    OUT_DIR (another output directory), SNAPSHOT, MIRROR, IMG_SIZE, ESP_SIZE
 # With SNAPSHOT, the same inputs give the same image.raw and sbom.spdx.json, bit for bit (doc/building.md).
 set -euo pipefail
 
@@ -12,7 +12,7 @@ ARCH=${3:?}
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # The variables the build reads (proxies: debootstrap and apt). sudo-rs ignores -E, so name them.
-KEEP=(OUT_DIR SNAPSHOT MIRROR IMG_SIZE ESP_SIZE SOURCE_COMMIT http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY)
+KEEP=(OUT_DIR SNAPSHOT MIRROR IMG_SIZE ESP_SIZE http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY)
 [[ $EUID -eq 0 ]] || exec sudo --preserve-env="$(IFS=,; echo "${KEEP[*]}")" "$0" "$@"
 
 # The caller's environment would reach the packages' install scripts, and so the image. Of it only the proxy settings stay
@@ -58,7 +58,7 @@ cleanup() {
     sleep 0.5
   done
   [[ -n "$LOOP" ]] && losetup -d "$LOOP"
-  rm -f "$WORK" "$OUT/esp.img"
+  rm -f "$WORK" "$OUT/esp.img" "$OUT/contents.tsv"
 }
 trap cleanup EXIT
 # Without this a second signal, such as the one timeout(1) sends to the whole process group after the first, ends bash before
@@ -66,7 +66,7 @@ trap cleanup EXIT
 trap "trap '' TERM INT HUP; exit 143" TERM INT HUP
 
 mkdir -p "$OUT" "$MNT"
-rm -f "$IMG" "$WORK"
+rm -f "$IMG" "$WORK" "$OUT/contents.tsv"
 
 inputs_set
 inputs_check_tools

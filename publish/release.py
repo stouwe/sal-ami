@@ -10,8 +10,8 @@ Needs gh and zstd.
 Every run makes a release of its own, and a published release is never changed, except that old image files are
 deleted. Until all files are there it is a draft with the tag draft-<run id>. What was promoted, and with which sha256,
 comes from the promote jobs' annotations, which no other job can write. The artifacts are untrusted data: the image file
-is checked against that sha256, but the manifest and the SBOM only for their form and for being of this image and run
-(doc/releases.md).
+is checked against that sha256, but the manifest only for its form and for being of this image and run, and the SBOM only
+for being the one the manifest names, a JSON object with a limited number of packages, and of this image (doc/releases.md).
 """
 import calendar
 import contextlib
@@ -290,13 +290,15 @@ def child(*args, **kwargs):
 
 
 def check_sbom(path, manifest, image):
-    """Is this the SBOM that the manifest names, and of the promoted image? As with the manifest, not whether its content is true."""
+    """Is this the SBOM that the manifest names, a JSON object with at most MAX_PACKAGES packages, and does the one it describes
+    have the promoted image's sha256? Not whether it is valid SPDX, or what it lists is true."""
     with open(path, "rb") as stream:
         digest = sha256(stream)
     changes.need(manifest.get("sbom_sha256") == digest, "SBOM: its sha256 is not the manifest's", digest)
     sbom = changes.load(path)
-    main = [p for p in changes.items(sbom.get("packages"), list, "packages in the SBOM")
-            if isinstance(p, dict) and [p.get("SPDXID")] == sbom.get("documentDescribes")]
+    packages = sbom.get("packages")
+    changes.need(isinstance(packages, list) and len(packages) <= changes.MAX_PACKAGES, "packages in the SBOM", packages)
+    main = [p for p in packages if isinstance(p, dict) and [p.get("SPDXID")] == sbom.get("documentDescribes")]
     want = [{"algorithm": "SHA256", "checksumValue": image["image_sha256"]}]
     changes.need([p.get("checksums") for p in main] == [want], "image in the SBOM", [p.get("checksums") for p in main])
 
