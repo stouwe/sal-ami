@@ -52,6 +52,21 @@ builds on the host itself, with the packages listed above.
 - **"Could not be repeated"** says nothing about the image: it was built from the live mirror or with an old e2fsprogs, the checkout has other build files, or the
   snapshot service didn't have the packages or gave other indexes.
 
+CI goes one step further, up to the AMI. Each link is checked by another job:
+
+| From | To | Checked by |
+|---|---|---|
+| the build files and the package snapshot | the image's sha256 | the [second build](pipeline.md#second-build), and you, with the command above |
+| the sha256 in the build's manifest | the snapshot behind the AMI | [reading the snapshot back](pipeline.md#is-the-snapshot-the-image), before the AMI is tested |
+
+Not covered:
+- **The AMI, for anyone but us.** The AMIs are private, and the second check only works from the account that owns the snapshot. What you can check is a
+  [released image file](releases.md#what-a-second-build-proves).
+- **An image whose check couldn't be done.** Neither check holds an image back when it can't run, and a second build that differs doesn't either. The run page shows it.
+- **A compromised build job.** The two checks read the build's manifest from different artifacts, so such a job could show each another sha256
+  ([how to compare them yourself](releases.md#what-a-second-build-proves)).
+- **Whether the packages are good**, and anything about who built the image: nothing is signed.
+
 What it depends on:
 - **e2fsprogs 1.47.2** (Debian 13, Ubuntu 26.04), and 1.47.1 at least. 1.47.0 (Ubuntu 24.04, Debian 12) doesn't lower the times of files to the
   snapshot's: with that the image gets random ids and `"reproducible": false`. 1.47.4 places directory entries differently. The build warns about
@@ -174,7 +189,7 @@ locally, and its limits.
 
 `tests/lint.sh` runs CI's `lint` job: shellcheck on every `*.sh` (settings in `.shellcheckrc`), actionlint on
 the workflow (a pinned container image), syntax checks of `publish/iam/*.json` and every `*.py`, the
-`images.json` check, whether the benchmark docs match [bench/results](../bench/README.md), and the script tests (`images.json` and end-of-life dates, repeating a build, size diff, upstream leg, publish retries, smoke-test skip and launch, nano's boot links, metrics). It needs
+`images.json` check, whether the benchmark docs match [bench/results](../bench/README.md), and the script tests (`images.json` and end-of-life dates, repeating a build, size diff, upstream leg, publish retries, comparing a snapshot with its image, smoke-test skip and launch, nano's boot links, metrics). It needs
 `jq`, `python3`, `uuidgen` and `docker` (shellcheck runs from a pinned container image too). The job also runs `tests/sal-init-test.sh`.
 
 ## Add a release or distro

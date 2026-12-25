@@ -9,7 +9,7 @@ these stages. Each one needs only its own privileges (principle 4 in [project_pr
 | Upgrade test ([upgrade-test.md](upgrade-test.md)) | the same | none | only a result: no other stage waits for it, so [an image can become latest while it fails](upgrade-test.md#when-it-fails-on-main) |
 | [Second build](#second-build) | the same | none | only a result: whether another machine gives the same image, bit for bit |
 | [Publish](#publish-ci) | the same on `main`, and PRs from branches in this repository | `PUBLISH_ROLE_ARN` | private candidate AMI |
-| [EC2 smoke test](#ec2-smoke-test-ci) | wherever an image was published | `SMOKE_TEST_ROLE_ARN` | AMI tagged `passed`, or deleted |
+| [EC2 smoke test](#ec2-smoke-test-ci) | wherever an image was published | `SMOKE_TEST_ROLE_ARN` | [snapshot compared with the image](#is-the-snapshot-the-image); AMI tagged `passed`, or deleted |
 | [IPv6-only smoke test](#ipv6-only-smoke-test) | after the smoke test, if a subnet for it is set | `SMOKE_TEST_ROLE_ARN` | a report only |
 | [Promotion](#promotion-ci) | `main` only | `PROMOTE_ROLE_ARN` | `/sal-ami/<distro>/<release>/<arch>/latest` |
 | [Metrics](metrics.md) | `main` only, after the smoke tests | none | a line per image on the `gh-pages` branch, and [what changed](releases.md) |
@@ -259,6 +259,29 @@ the BIOS path of the amd64 images: see [bare metal](#bare-metal).
   whatever the result, cleanup didn't finish (an instance, or a failed AMI or snapshot, may remain); the
   workflow then runs its own cleanup.
 
+### Is the snapshot the image?
+
+Before it launches anything, the `smoke-test` job checks that the AMI holds the image that was built
+([publish/verify-ami.sh](../publish/verify-ami.sh)). It reads the whole snapshot back through the EBS direct APIs, with `coldsnap`, and
+compares its sha256 with the AMI's tag `sal-ami:image-sha256`, read from EC2. That tag must equal the sha256 in the build's manifest too. Blocks
+that the snapshot doesn't have count as zeros, as they read on an unencrypted volume.
+
+| Result | Exit code | Job | AMI |
+|---|---|---|---|
+| The same sha256 | 0 | goes on to the smoke test | |
+| Mismatch: another sha256, no valid tag, or not exactly one block device with a snapshot | 1 | red, no smoke test, so not promoted | kept as an untested candidate, to look at. [Retention](#scheduled-rebuilds-and-retention-ci) removes it later |
+| The check couldn't run: no permission, throttled, an API or network error, over 5 minutes, no `coldsnap` in the cache, or an encrypted snapshot | 2 | goes on to the smoke test, with a "Snapshot not verified" warning on the run page | |
+
+- **An image can be promoted without this check**, if it couldn't run: security updates don't wait for it. The warning is the only sign of that.
+- After a mismatch, "re-run failed jobs" checks the same AMI again. Re-run all jobs to build and publish a new one.
+- A re-run also checks an AMI that was promoted already. A mismatch then is red too, but doesn't withdraw the AMI or change "latest".
+- An encrypted snapshot is not read: blocks left out of it may be random data on a volume. So in an account with EBS encryption by default
+  this check never runs.
+- It took 28 seconds for one image, and 64 to 68 seconds each for three at once, measured on 2026-12-25 over an internet connection outside AWS. The
+  step's log has the time in CI. `coldsnap` comes from the cache that the publish job fills.
+- **It only works from the account that owns the AMI**, so for now only CI does it. AWS refuses to read another account's public snapshot through these APIs
+  ("Public snapshots are not supported").
+
 ### IPv6-only smoke test
 
 If the variable `SMOKE_TEST_IPV6_ONLY_SUBNET_IDS` is set, the `smoke-test-ipv6` job runs the same test in that subnet
@@ -306,7 +329,8 @@ One-time setup in the account (all free):
    protection: the sweep may clear it (that attribute only, only to false) before terminating.
    It can launch only candidate and promoted AMIs published from the run's own git ref (TIP `ref` claim), tag instances
    and volumes `sal-ami:role=smoke-test`, terminate and read the console of only those, set only the
-   `sal-ami:smoke-test` tag on its own candidate AMIs, and deregister/delete only those. A PR can change the
+   `sal-ami:smoke-test` tag on its own candidate AMIs, and deregister/delete only those. It can read the contents of snapshots
+   with the tag `candidate` from the run's own git ref, which a promoted AMI's snapshot keeps. A PR can change the
    workflow and tag its own AMI `passed`; that is harmless
    because PR AMIs are never promoted. If AMIs are encrypted with a customer-managed KMS key, the role also
    needs `kms:CreateGrant`/`kms:Decrypt` on it to launch them.
