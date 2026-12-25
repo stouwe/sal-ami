@@ -15,12 +15,14 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KEEP=(OUT_DIR SNAPSHOT MIRROR IMG_SIZE ESP_SIZE http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY)
 [[ $EUID -eq 0 ]] || exec sudo --preserve-env="$(IFS=,; echo "${KEEP[*]}")" "$0" "$@"
 
-# Nothing else of the caller's environment: it would reach the packages' install scripts, and so the image.
+# The caller's environment would reach the packages' install scripts, and so the image. Of it only the proxy settings stay
+# exported. The fixed PATH also makes the tools those of the distro's packages, whose versions the manifest records.
 while read -r v; do
-  [[ " ${KEEP[*]} PATH SUDO_UID SUDO_GID " == *" $v "* ]] || unset "$v" 2>/dev/null || true
+  if [[ " ${KEEP[*]} SUDO_UID SUDO_GID " != *" $v "* ]]; then unset "$v" 2>/dev/null || true
+  elif [[ ${v,,} != *_proxy ]]; then export -n "${v?}"; fi
 done < <(compgen -e)
 umask 022
-export HOME=/root LC_ALL=C TZ=UTC
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LC_ALL=C TZ=UTC
 
 DISTRO_DIR="$ROOT_DIR/distros/$DISTRO"
 [[ -f "$DISTRO_DIR/config.sh" ]] || { echo "unknown distro: $DISTRO" >&2; exit 1; }
@@ -40,12 +42,27 @@ MNT="$OUT/mnt"
 LOOP=""
 
 cleanup() {
+  local p i
   set +e
-  mountpoint -q "$MNT" && umount -R "$MNT"
+  trap '' TERM INT HUP
+  # After an interrupted build something may still run in the chroot (apt starts dpkg in a session of its own) and keep
+  # the mounts busy.
+  for i in {1..20}; do
+    mountpoint -q "$MNT" || break
+    for p in /proc/[0-9]*; do
+      [[ $(readlink "$p/root" 2>/dev/null) != "$MNT" ]] || kill -KILL "${p#/proc/}" 2>/dev/null
+    done
+    if umount -R "$MNT" 2>/dev/null; then break; fi
+    [[ $i != 20 ]] || umount -R "$MNT"   # for its message
+    sleep 0.5
+  done
   [[ -n "$LOOP" ]] && losetup -d "$LOOP"
   rm -f "$WORK" "$OUT/esp.img"
 }
 trap cleanup EXIT
+# Without this a second signal, such as the one timeout(1) sends to the whole process group after the first, ends bash before
+# or during the cleanup. Bash runs it when the command it waits for has ended.
+trap "trap '' TERM INT HUP; exit 143" TERM INT HUP
 
 mkdir -p "$OUT" "$MNT"
 rm -f "$IMG" "$WORK"

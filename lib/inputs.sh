@@ -21,24 +21,29 @@ build_id() {
 # image_ids <build id>: sets every id that is on the disk.
 image_ids() {
   local build_id=$1
-  id() { uuidgen --sha1 --namespace "$build_id" --name "$1"; }
-  DISK_GUID=$(id disk) ESP_PARTUUID=$(id esp-partition) ROOT_PARTUUID=$(id root-partition) BIOS_PARTUUID=$(id bios-partition)
-  ROOT_UUID=$(id root) HASH_SEED=$(id hash-seed)
-  EFI_UUID=$(id esp); EFI_UUID=${EFI_UUID^^}; EFI_UUID=${EFI_UUID:0:4}-${EFI_UUID:4:4}   # FAT has 32 bits for it
+  derived_id() { uuidgen --sha1 --namespace "$build_id" --name "$1"; }
+  DISK_GUID=$(derived_id disk) ESP_PARTUUID=$(derived_id esp-partition) ROOT_PARTUUID=$(derived_id root-partition)
+  BIOS_PARTUUID=$(derived_id bios-partition) ROOT_UUID=$(derived_id root) HASH_SEED=$(derived_id hash-seed)
+  EFI_UUID=$(derived_id esp); EFI_UUID=${EFI_UUID^^}; EFI_UUID=${EFI_UUID:0:4}-${EFI_UUID:4:4}   # FAT has 32 bits for it
 }
 
 # inputs_set: the build's one point in time (SOURCE_DATE_EPOCH), BUILD_ID, REPRODUCIBLE (true or false) and the ids.
-# Without SNAPSHOT the packages are whatever the mirror has at that moment, so nothing would tell two such images apart:
-# their ids are random.
+# Without SNAPSHOT the packages are whatever the mirror has at that moment, and an e2fsprogs before 1.47.1 leaves the time of
+# the build in the filesystem. So nothing would tell two such images apart: their ids are random.
 inputs_set() {
+  local v
   if [[ -n "${SNAPSHOT:-}" ]]; then
     SOURCE_DATE_EPOCH=$(snapshot_time)
     [[ $SOURCE_DATE_EPOCH -le $(date +%s) ]] || { echo "SNAPSHOT is in the future: $SNAPSHOT" >&2; exit 1; }
-    BUILD_ID=$(build_id) REPRODUCIBLE=true
+    v=$(e2fsprogs_version)
+    if [[ $v != unknown ]] && dpkg --compare-versions "$v" ge 1.47.1; then REPRODUCIBLE=true; else REPRODUCIBLE=false; fi
   else
-    SOURCE_DATE_EPOCH=$(date +%s) BUILD_ID=$(uuidgen --random) REPRODUCIBLE=false
+    SOURCE_DATE_EPOCH=$(date +%s) REPRODUCIBLE=false
   fi
-  # Read by mke2fs, mtools, initramfs-tools, and the tools that write password dates.
+  if [[ $REPRODUCIBLE == true ]]; then BUILD_ID=$(build_id); else BUILD_ID=$(uuidgen --random); fi
+  # Read by mke2fs, mtools, initramfs-tools, and the tools that write password dates. Python too: the packages' install
+  # scripts then make bytecode that has a hash of its source file, which Python checks at each import, instead of the
+  # file's time. Loading cloud-init's modules takes a few ms more (doc/building.md).
   export SOURCE_DATE_EPOCH
   image_ids "$BUILD_ID"
 }
@@ -52,10 +57,11 @@ tool_versions() {
   done
 }
 
+e2fsprogs_version() { tool_versions | sed -n 's/^e2fsprogs=//p'; }
+
 # Only a warning: the second build is what tells whether an image can be repeated.
 inputs_check_tools() {
   local v
-  v=$(tool_versions | sed -n 's/^e2fsprogs=//p')
-  [[ $REPRODUCIBLE == false || $v == 1.47.2 || $v == 1.47.2[-+~]* ]] ||
-    echo "WARNING: this host has e2fsprogs $v. Other versions than 1.47.2 write another image from the same inputs (doc/building.md)." >&2
+  v=$(e2fsprogs_version)
+  [[ -z ${SNAPSHOT:-} || $v == 1.47.2 || $v == 1.47.2[-+~]* ]] || echo "WARNING: this host has e2fsprogs $v. Other versions than 1.47.2 write another image from the same inputs (doc/building.md). Reproducible: $REPRODUCIBLE." >&2
 }

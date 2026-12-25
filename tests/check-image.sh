@@ -107,17 +107,15 @@ if [[ $(jq .reproducible "$MANIFEST") == true ]]; then
   epoch=$(SNAPSHOT=$(jq -r .snapshot "$MANIFEST"); snapshot_time)
   check password-dates "" "$(awk -F: -v day=$((epoch / 86400)) '$3 > day {print $1}' "$MNT/etc/shadow" | xargs)"
   check debconf-random-names "" "$(grep -oE '/tmp/[^ ]*\.[A-Za-z0-9]{6,}$' "$MNT/var/cache/debconf/config.dat" | head -3 | xargs)"
-  if dpkg --compare-versions "$(jq -r .tools.e2fsprogs "$MANIFEST")" lt 1.47.1 2>/dev/null; then
-    echo "SKIP file-times, superblock-times: written by an e2fsprogs that doesn't know SOURCE_DATE_EPOCH, so not reproducible"
-  else
-    # FAT has no change time, and only the day of the last access.
-    check file-times "" "$({ find "$MNT" -xdev ! -path "$MNT/boot/efi" -printf '%T@ %A@ %C@ /%P\n'; find "$MNT/boot/efi" -mindepth 1 -printf "%T@ $epoch $epoch /boot/efi/%P\n"; } |
-      awk -v e="$epoch" '$1 > e || $2 != e || $3 != e' | head -5)"
-    check superblock-times "$(LC_ALL=C date -u -d "@$epoch" '+%a %b %e %T %Y')" \
-      "$(TZ=UTC LC_ALL=C dumpe2fs -h "${LOOP}p2" 2>/dev/null | sed -nE 's/^(Filesystem created|Last write time|Last checked): +//p' | sort -u)"
-  fi
+  # FAT has no change time, and only the day of the last access.
+  check file-times "" "$({ find "$MNT" -xdev ! -path "$MNT/boot/efi" -printf '%T@ %A@ %C@ /%P\n'; find "$MNT/boot/efi" -mindepth 1 -printf "%T@ $epoch $epoch /boot/efi/%P\n"; } |
+    awk -v e="$epoch" '$1 > e || $2 != e || $3 != e' | head -5)"
+  check superblock-times "$(LC_ALL=C date -u -d "@$epoch" '+%a %b %e %T %Y')" \
+    "$(TZ=UTC LC_ALL=C dumpe2fs -h "${LOOP}p2" 2>/dev/null | sed -nE 's/^(Filesystem created|Last write time|Last checked): +//p' | sort -u)"
+  # What mke2fs wrote, in KiB: depends on the filesystem of the build's directory (lib/disk.sh).
+  check superblock-lifetime-writes "" "$(LC_ALL=C dumpe2fs -h "${LOOP}p2" 2>/dev/null | grep '^Lifetime writes')"
 else
-  echo "SKIP ids and times: not a reproducible image (built without SNAPSHOT)"
+  echo "SKIP ids and times: not a reproducible image (built without SNAPSHOT, or with an e2fsprogs before 1.47.1)"
 fi
 
 if [[ ${STATIC_BOOT:-0} == 1 ]]; then

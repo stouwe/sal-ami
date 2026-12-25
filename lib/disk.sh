@@ -6,6 +6,7 @@
 # in a fixed order. That image is never mounted writable. It also has nothing of the files the build deleted.
 
 export MKE2FS_CONFIG="$ROOT_DIR/lib/mke2fs.conf"
+export MTOOLSRC=/dev/null   # instead of root's ~/.mtoolsrc. mtools always reads /etc/mtools.conf too
 
 # disk_partition <image file>: ESP + root, on amd64 also BIOS boot.
 disk_partition() {
@@ -51,7 +52,7 @@ disk_write() {
   mkfs.vfat --invariant -F16 -n ESP -i "${EFI_UUID/-/}" -h "$first" "$esp" >/dev/null
   # One by one in a fixed order: mcopy -s takes them in the order of the directory.
   while read -r f; do
-    if [[ -d "$MNT/boot/efi/$f" ]]; then mmd -i "$esp" "::$f"; else mcopy -i "$esp" "$MNT/boot/efi/$f" "::$f"; fi
+    if [[ -d "$MNT/boot/efi/$f" ]]; then mmd -i "$esp" "::$f"; else mcopy -i "$esp" "$MNT/boot/efi/$f" "::$f"; fi </dev/null
   done < <(cd "$MNT/boot/efi" && find . -mindepth 1 -printf '%P\n' | sort)
   dd if="$esp" of="$IMG" bs=512 seek="$first" conv=notrunc,sparse status=none
   rm -f "$esp"
@@ -84,6 +85,9 @@ disk_write() {
   mke2fs -q -t ext4 -m 1 -L root -U "$ROOT_UUID" -d "$MNT" \
     -E "offset=$((first * 512)),hash_seed=$HASH_SEED,nodiscard,lazy_itable_init=1,root_owner=0:0" \
     "$IMG" "$(( (last - first + 1) / 2 ))k"
+  # The superblock counts what was written to it. That depends on where $OUT is: on a filesystem that can't punch holes
+  # or zero a range, mke2fs writes zeros. From 0 on, neither it nor debugfs counts.
+  debugfs -w -R "set_super_value kbytes_written 0" "$IMG?offset=$((first * 512))" 2>&1 | { grep -v '^debugfs ' >&2 || true; }
   umount "$MNT"
   losetup -d "$LOOP"; LOOP=""
 

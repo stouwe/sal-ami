@@ -48,6 +48,8 @@ shift
 exec "$src/build.sh" "$@"
 EOT
 printf '#!/bin/sh\nexec "$@"\n' >"$TMP/bin/sudo"
+# shellcheck disable=SC2016  # for the fake's shell
+printf '#!/bin/sh\necho "${TOOL_VERSION:-1.47.2-3}"\n' >"$TMP/bin/dpkg-query"
 chmod +x "$TMP/repo/build.sh" "$TMP/repo/tests/check-snapshot.sh" "$TMP/bin"/*
 export PATH="$TMP/bin:$PATH" DOCKER_LOG="$TMP/docker.log"
 
@@ -115,6 +117,8 @@ for v in DISTRO=ubuntu RELEASE=x ARCH=arm64 MIRROR=x IMG_SIZE=2GiB ESP_SIZE=32Mi
 done
 check "ids: random without a snapshot" "false other" \
   "$(inputs SNAPSHOT= | cut -d' ' -f1) $([[ $(inputs SNAPSHOT= | cut -d' ' -f2) != "$(inputs SNAPSHOT= | cut -d' ' -f2)" ]] && echo other)"
+check "ids: random with an e2fsprogs that writes the time of the build" "false 1767323045 other" \
+  "$(inputs TOOL_VERSION=1.47.0-2 | cut -d' ' -f1,3) $([[ $(inputs TOOL_VERSION=1.47.0-2 | cut -d' ' -f2) != "$(cut -d' ' -f2 <<<"$base")" ]] && echo other)"
 check "refused: a snapshot in the future" "SNAPSHOT is in the future: 29990101T000000Z" "$(inputs SNAPSHOT=29990101T000000Z)"
 check "refused: no timestamp" "SNAPSHOT is not <YYYYMMDDTHHMMSSZ>: yesterday" "$(inputs SNAPSHOT=yesterday)"
 echo >>"$TMP/repo/lib/disk.sh"

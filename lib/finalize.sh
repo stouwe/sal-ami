@@ -13,6 +13,9 @@ finalize_cleanup() {
   python3 "$ROOT_DIR/lib/sources.py" "$MNT" "$OUT/sources.json"
 
   # What the packages came from, by content: two builds with the same indexes had the same packages to choose from.
+  if ! compgen -G "$MNT/var/lib/apt/lists/*_InRelease" >/dev/null; then
+    echo "$BUILD_MIRROR has no InRelease files, only Release with Release.gpg. The build needs a mirror that has them." >&2; exit 1
+  fi
   INDEXES=$(cd "$MNT/var/lib/apt/lists" && sha256sum ./*_InRelease)
 
   distro_sources_list > "$MNT/etc/apt/sources.list"   # the image uses the live mirror, not the snapshot
@@ -49,7 +52,7 @@ finalize_cleanup() {
 
 finalize_manifest() {
   IMG_SHA=$(sha256sum "$IMG" | cut -d' ' -f1)
-  SOURCE_COMMIT=$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || echo unknown)
+  SOURCE_COMMIT=$(SUDO_UID=${SUDO_UID:-0} git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || echo unknown)
   BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   DISTRO=$DISTRO RELEASE=$RELEASE ARCH=$ARCH USED_BYTES=$USED_BYTES IMG_SHA=$IMG_SHA \
   SOURCE_COMMIT=$SOURCE_COMMIT BUILT_AT=$BUILT_AT SNAPSHOT="${SNAPSHOT:-}" GRUB_VERSION=$GRUB_VERSION BIOS_GRUB_VERSION=$BIOS_GRUB_VERSION \
