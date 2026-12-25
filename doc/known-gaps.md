@@ -39,6 +39,9 @@
   or was too slow, or in a re-run of an old run, can't
   ([when](pipeline.md#the-package-snapshot)). For the others it depends on the snapshot services keeping the packages, and on having e2fsprogs 1.47.2
   ([more](building.md#repeat-a-build)).
+- **That a stopped build cleans up is tested by hand, not in CI.** A build leg stops a build from the snapshot that takes too long
+  ([when](pipeline.md#the-package-snapshot)). The script test for it uses a fake build. With real builds it was done by hand: 25 builds stopped
+  at different moments left no mount, loop device or process behind.
 - **A smoke test that couldn't run is not tried again by itself.** The image keeps its previous "latest" until a later
   run on `main` promotes a new one: a push, the weekly run or a manual one. The untested AMI stays a candidate until
   three newer ones of the same image were left unpromoted too, or for a day if somebody disabled it

@@ -10,15 +10,18 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE=("${1:?usage: $0 <distro> <release> <arch>}" "${2:?}" "${3:?}")
 OUT_DIR=$(realpath -m "${OUT_DIR:-$ROOT_DIR/out/$1-$2-$3}"); export OUT_DIR
 : "${SNAPSHOT:?not set}"
-# The default leaves a job of 45 minutes 30 for a second build and the boot tests. Builds take 1 to 4 minutes.
+# The default leaves about half of a job of 45 minutes for a build from the live mirror and the boot tests. Builds take 1 to
+# 4 minutes.
 LIMIT=${TIME_LIMIT:-900}
+# What build.sh keeps of the environment (its KEEP).
+KEEP=OUT_DIR,SNAPSHOT,MIRROR,IMG_SIZE,ESP_SIZE,http_proxy,https_proxy,no_proxy,HTTP_PROXY,HTTPS_PROXY,NO_PROXY
 
 # limited <command...>: ends it when the time is up. As root: only root can end the build, which is root's. TERM goes to
 # the whole process group; timeout then waits for build.sh, which cleans up. KILL if that takes over a minute.
 limited() {
   local left=$((LIMIT - SECONDS))
   if ((left <= 0)); then return 124; fi
-  sudo env SNAPSHOT="$SNAPSHOT" OUT_DIR="$OUT_DIR" timeout --verbose --signal=TERM --kill-after=60 "$left" "$@"
+  sudo --preserve-env="$KEEP" timeout --verbose --signal=TERM --kill-after=60 "$left" "$@"
 }
 
 # leftovers: what a build that was stopped still has mounted or attached.
@@ -38,7 +41,8 @@ else
   [[ $rc != 0 ]] || exit 0
   why="Building it from the package snapshot $SNAPSHOT failed"
   [[ $rc != 124 && $rc != 137 ]] || why="Building it from the package snapshot $SNAPSHOT took more than $LIMIT seconds"
-  left=$(leftovers)
+  # A loop device can stay listed for a moment after build.sh has detached it.
+  for _ in {1..5}; do left=$(leftovers); [[ -n $left ]] || break; sleep 1; done
   if [[ -n $left ]]; then
     echo "::error title=Not built: ${IMAGE[*]}::$why, and it left mounts or loop devices behind"
     echo "$left"

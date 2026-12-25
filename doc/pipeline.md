@@ -43,7 +43,8 @@ What differs on 26.04:
 - Its `mke2fs` turns on two more ext4 features by default. The build uses its own [lib/mke2fs.conf](../lib/mke2fs.conf), so the images'
   filesystem has the same features from either host, and [tests/check-image.sh](../tests/check-image.sh) checks the list.
 - Its e2fsprogs is the version that [reproducible images](building.md#repeat-a-build) need. If the runners get another one, the build warns and the
-  second build, which has its own, differs. Nothing stops.
+  second build, which has its own, differs. With one older than 1.47.1 the image is marked as not reproducible, and the second build
+  says that it could not be repeated. Nothing stops.
 - Its debootstrap installs `usr-is-merged` only on Debian 12; 24.04's also did on Debian 13. So Debian 13 and
   `debian-nano` have one package fewer than before, an empty one that nothing depends on.
 - `sudo` is sudo-rs, which ignores `-E`, and coreutils is uutils. The scripts work with both.
@@ -65,9 +66,9 @@ Before it builds, a build leg fetches the package indexes of its image from the 
 don't wait for a snapshot service, if:
 
 - the service doesn't have them, or the build from the snapshot fails;
-- the two together take more than 15 minutes. The build is then stopped. That leaves 30 of the job's 45 minutes for the second build and the boot
-  tests. On the developer's machine a build took 1 to 4 minutes; GitHub's runners were not measured. If the stopped build leaves a mount or
-  a loop device behind, the leg fails;
+- the two together take more than 15 minutes. The build is then stopped. That leaves about half of the job's 45 minutes for the build from the live
+  mirror and the boot tests: the 15 minutes start with the build step, and stopping a build can take a minute. A build took 76 to 213 seconds on
+  GitHub's runners (2026-12-25, both architectures). If the stopped build leaves a mount or a loop device behind, the leg fails;
 - the snapshot is more than 24 hours old. That happens with "Re-run failed jobs" on an old run, which doesn't pick another snapshot. Its image would
   get a newer name than images with newer packages, and promotion would make it "latest".
 

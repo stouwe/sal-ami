@@ -8,7 +8,7 @@ trap 'rm -rf "$TMP"' EXIT
 FAILS=0
 mkdir -p "$TMP/repo/tests" "$TMP/bin"
 cp "$REPO/tests/ci-build.sh" "$TMP/repo/tests"
-# The fakes read what to do from files, because ci-build.sh passes on only the variables it knows.
+# The fakes read what to do from files, because the real sudo passes on only the variables ci-build.sh names.
 cat >"$TMP/repo/tests/check-snapshot.sh" <<'EOT'
 #!/bin/bash
 echo "check" >>"${0%/*}/log"; exit "$(cat "${0%/*}/check-rc")"
@@ -18,7 +18,8 @@ cat >"$TMP/repo/build.sh" <<'EOT'
 echo "building"; echo "build ${SNAPSHOT:-live}" >>"${0%/*}/tests/log"
 [[ -z ${SNAPSHOT:-} ]] || { sleep "$(cat "${0%/*}/tests/build-sleep")"; exit "$(cat "${0%/*}/tests/build-rc")"; }
 EOT
-printf '#!/bin/sh\nexec "$@"\n' >"$TMP/bin/sudo"
+# shellcheck disable=SC2016  # for the fake's shell
+printf '#!/bin/sh\nwhile [ "${1#-}" != "$1" ]; do shift; done\nexec "$@"\n' >"$TMP/bin/sudo"
 printf '#!/bin/sh\ncat "%s/loops"\n' "$TMP" >"$TMP/bin/losetup"
 chmod +x "$TMP/repo/build.sh" "$TMP/repo/tests"/*.sh "$TMP/bin"/*
 export PATH="$TMP/bin:$PATH" OUT_DIR="$TMP/out"

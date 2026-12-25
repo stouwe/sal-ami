@@ -237,7 +237,7 @@ jobs:
         run: UPGRADE=1 UPGRADE_REBOOT=last UPGRADE_SUMMARY=$GITHUB_STEP_SUMMARY tests/boot.sh ${{ matrix.image.distro }} ${{ matrix.image.release }} ${{ matrix.image.arch }}
 
   # Builds every image a second time, on another machine and in another environment (Debian 13 in a container), and
-  # compares it with the first, bit for bit (tests/reproduce.sh, doc/pipeline.md). No other job needs this one, and it isn't
+  # compares its sha256 with the one in the first build's manifest (tests/reproduce.sh, doc/pipeline.md). No other job needs this one, and it isn't
   # a required check: a red leg means "look at it". Red only if the images differ although their inputs were the same, or
   # if the second build fails by itself. If there is nothing to compare, or a server was unreachable, it is green with a notice.
   rebuild:
