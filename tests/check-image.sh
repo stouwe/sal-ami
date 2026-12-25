@@ -20,6 +20,7 @@ DISTRO_DIR=$ROOT_DIR/distros/$DISTRO       # as in build.sh: a config may point 
 # Sets TEST_*: what this distro's image is expected to look like.
 # shellcheck source=/dev/null
 source "$ROOT_DIR/distros/$DISTRO/config.sh"
+DNF=; [[ ${PACKAGE_FAMILY:-apt} != dnf ]] || DNF=1
 case "$ARCH" in amd64) EFI_BIN=BOOTX64.EFI ;; arm64) EFI_BIN=BOOTAA64.EFI ;; *) exit 1 ;; esac
 
 MNT=$(mktemp -d); TMP=$(mktemp -d); LOOP=; SLOOP=
@@ -27,6 +28,7 @@ SCRAMBLED=${IMG%/*}/scrambled-check.raw   # 1 GiB: next to the image, not on /tm
 # shellcheck disable=SC2329  # invoked by the EXIT trap
 cleanup() {
   set +e
+  mountpoint -q "$MNT/proc" && umount "$MNT/proc"
   mountpoint -q "$MNT/boot/efi" && umount "$MNT/boot/efi"
   mountpoint -q "$MNT" && umount "$MNT"
   [[ -n "$LOOP" ]] && losetup -d "$LOOP"
@@ -65,7 +67,16 @@ ROOT_UUID=$(blkid -s UUID -o value "${LOOP}p2"); EFI_UUID=$(blkid -s UUID -o val
 check fstab-root "UUID=$ROOT_UUID" "$(awk '$2 == "/" {print $1}' "$MNT/etc/fstab")"
 check fstab-esp "UUID=$EFI_UUID" "$(awk '$2 == "/boot/efi" {print $1}' "$MNT/etc/fstab")"
 # STATIC_BOOT (lib/bootloader.sh): the only GRUB config is on the ESP, and the root is found by partition GUID.
-if [[ ${STATIC_BOOT:-0} == 0 ]]; then
+ESP_CFG=$MNT/boot/efi/EFI/BOOT/grub.cfg
+if [[ -n $DNF ]]; then   # Amazon's GRUB has another place for its config, and the kernel arguments are in the boot entries (lib/dnf.sh)
+  GRUB_CFG=$TMP/boot-entries ROOT_ARG="root=UUID=$ROOT_UUID" ESP_SEARCH=$ROOT_UUID ESP_CFG=$MNT/boot/efi/EFI/amzn/grub.cfg
+  cat "$MNT"/boot/loader/entries/*.conf > "$GRUB_CFG" || true
+  # One kernel, with the arguments that those of upgrades get too, and no menu entry chosen beforehand.
+  check boot-entries "options $(cat "$MNT/etc/kernel/cmdline")" "$(grep '^options' "$GRUB_CFG" || true)"
+  check boot-entries-pending "" "$(find "$MNT/boot/loader/entries" -mindepth 1 ! -name '*.conf' -printf '%f ')"
+  check grub-reads-entries "blscfg" "$(grep -x blscfg "$MNT/boot/grub2/grub.cfg" || true)"
+  check grub-no-saved-entry "" "$(grep -a '^saved_entry' "$MNT/boot/grub2/grubenv" 2>/dev/null || true)"
+elif [[ ${STATIC_BOOT:-0} == 0 ]]; then
   GRUB_CFG=$MNT/boot/grub/grub.cfg ROOT_ARG="root=UUID=$ROOT_UUID" ESP_SEARCH=$EFI_UUID
 else
   GRUB_CFG=$MNT/boot/efi/EFI/BOOT/grub.cfg ROOT_ARG="root=PARTUUID=$(blkid -s PARTUUID -o value "${LOOP}p2")" ESP_SEARCH=$ROOT_UUID
@@ -74,8 +85,8 @@ check grub-root-uuid ok "$(grep -q "$ROOT_ARG" "$GRUB_CFG" && echo ok)"
 check grub-no-devpath ok "$(grep -q 'root=/dev/' "$GRUB_CFG" && echo 'root=/dev/ present' || echo ok)"
 check grub-no-other-uuid ok "$(grep -oE 'root=(PART)?UUID=[^ ]*' "$GRUB_CFG" | grep -vxF "$ROOT_ARG" | head -1 || echo ok)"
 check efi-removable present "$([[ -f "$MNT/boot/efi/EFI/BOOT/$EFI_BIN" ]] && echo present)"
-check efi-grub-search ok "$(grep -q "search .*--fs-uuid --set=root $ESP_SEARCH" "$MNT/boot/efi/EFI/BOOT/grub.cfg" 2>/dev/null && echo ok)"
-if [[ ${STATIC_BOOT:-0} == 0 ]]; then   # a static-boot image has no GRUB package to upgrade
+check efi-grub-search ok "$(grep -q "search .*--fs-uuid --set=root $ESP_SEARCH" "$ESP_CFG" 2>/dev/null && echo ok)"
+if [[ ${STATIC_BOOT:-0} == 0 && -z $DNF ]]; then   # a static-boot image has no GRUB package to upgrade
   # What the GRUB package does by itself when it is upgraded on an instance (see lib/bootloader.sh). Debian installs
   # the fallback loader if force_efi_extra_removable is true, Ubuntu unless no_efi_extra_removable is.
   debconf() { awk -v n="$1" '$1 == "Name:" {k = ($2 == n)} k && $1 == "Value:" {print $2}' "$MNT/var/cache/debconf/config.dat"; }
@@ -106,7 +117,7 @@ if [[ $(jq .reproducible "$MANIFEST") == true ]]; then
   check ids-from-build-id "$want $want_bios" "$got $got_bios"
   epoch=$(SNAPSHOT=$(jq -r .snapshot "$MANIFEST"); snapshot_time)
   check password-dates "" "$(awk -F: -v day=$((epoch / 86400)) '$3 > day {print $1}' "$MNT/etc/shadow" | xargs)"
-  check debconf-random-names "" "$(grep -oE '/tmp/[^ ]*\.[A-Za-z0-9]{6,}$' "$MNT/var/cache/debconf/config.dat" | head -3 | xargs)"
+  [[ -n $DNF ]] || check debconf-random-names "" "$(grep -oE '/tmp/[^ ]*\.[A-Za-z0-9]{6,}$' "$MNT/var/cache/debconf/config.dat" | head -3 | xargs)"
   # FAT has no change time, and only the day of the last access.
   check file-times "" "$({ find "$MNT" -xdev ! -path "$MNT/boot/efi" -printf '%T@ %A@ %C@ /%P\n'; find "$MNT/boot/efi" -mindepth 1 -printf "%T@ $epoch $epoch /boot/efi/%P\n"; } |
     awk -v e="$epoch" '$1 > e || $2 != e || $3 != e' | head -5)"
@@ -153,8 +164,12 @@ if [[ ${STATIC_BOOT:-0} == 1 ]]; then
   done
 fi
 
-check ntp-server FallbackNTP=169.254.169.123 \
-  "$(grep -hE '^(Fallback)?NTP=' "$MNT"/etc/systemd/timesyncd.conf{,.d/*.conf} 2>/dev/null | xargs)"
+if [[ -n $DNF ]]; then   # amazon-chrony-config
+  check ntp-server 169.254.169.123 "$(grep -rhoE '^(server|pool) 169.254.169.123' "$MNT"/etc/chrony.* "$MNT/usr/share/amazon-chrony-config" 2>/dev/null | awk '{print $2}' | sort -u)"
+else
+  check ntp-server FallbackNTP=169.254.169.123 \
+    "$(grep -hE '^(Fallback)?NTP=' "$MNT"/etc/systemd/timesyncd.conf{,.d/*.conf} 2>/dev/null | xargs)"
+fi
 
 # No waits at boot that have no use on EC2 (bootstrap_boot_time in lib/bootstrap.sh). The guest checks look at the network
 # interface's setting. Here only what goes unnoticed in QEMU.
@@ -229,6 +244,12 @@ none shell-history "shell history" root home -name '.*_history'
 none cloud-init-state "cloud-init instance state" var/lib/cloud -mindepth 1 -maxdepth 1 -name 'instance*'
 none logs "log files" var/log -type f
 none tmp "files in /tmp or /var/tmp" tmp var/tmp -mindepth 1
+if [[ -n $DNF ]]; then
+  none dnf-cache "dnf cache files" var/cache/dnf -mindepth 1
+  none rpm-leftovers "rpm copies of config files" etc usr boot \( -name '*.rpmnew' -o -name '*.rpmsave' -o -name '*.rpmorig' \)
+  none rpm-wal "write-ahead logs of the package databases, without which only root can read them" var/lib/rpm var/lib/dnf \( -name '*-wal' -o -name '*-shm' \)
+  none rpm-root-gnupg "keyrings of the build" root -name '.gnupg'
+fi
 none apt-cache "apt cache files" var/cache/apt -type f
 none apt-lists "apt lists" var/lib/apt/lists -type f ! -name lock
 none policy-rc "policy-rc.d" usr/sbin -name policy-rc.d
@@ -236,7 +257,8 @@ none tmpfiles-mask "build-time tmpfiles.d mask" etc/tmpfiles.d -name static-node
 none resolv-conf-backup "resolv.conf of the build host" etc -maxdepth 1 -name '.resolv.conf*'
 none config-leftovers "ucf or dpkg copies of config files" etc \( -name '*.ucf-*' -o -name '*.dpkg-*' \)
 # Nothing from the build host: /etc/hostname is neutral and neither file names this machine.
-if out=$(python3 -I "$ROOT_DIR/tests/check-pyc.py" "$MNT"); then ok python-bytecode "$out"; else bad python-bytecode "$out"; fi
+f=$DISTRO_DIR/pyc-without-source; [[ -f $f ]] || f=
+if out=$(python3 -I "$ROOT_DIR/tests/check-pyc.py" "$MNT" ${f:+"$f"}); then ok python-bytecode "$out"; else bad python-bytecode "$out"; fi
 check hostname-file localhost "$(cat "$MNT/etc/hostname" 2>/dev/null)"
 bh=$(hostname -s 2>/dev/null || true)
 if [[ -n "$bh" && "$bh" != localhost ]]; then
@@ -248,10 +270,40 @@ else
   ok hosts-no-build-host "build host name is localhost or unset (nothing to compare)"
 fi
 # CPU microcode is left out on purpose (see distros/ubuntu/config.sh); catch it creeping back.
-mc=$(dpkg-query --root="$MNT" -Wf '${db:Status-Abbrev}${Package}\n' intel-microcode amd64-microcode microcode-initrd 2>/dev/null \
-     | awk '/^ii/ {sub(/^ii. ?/, ""); print}' | xargs || true)
-[[ -z "$mc" ]] && ok microcode "no CPU microcode packages" || bad microcode "installed: $mc"
+if [[ -n $DNF ]]; then   # the kernel requires the packages, but their files are left out (netsharedpath)
+  mc=$(find "$MNT"/{usr/,}lib/firmware/{intel,amd}-ucode -type f 2>/dev/null | head -n 3 | xargs || true)
+else
+  mc=$(dpkg-query --root="$MNT" -Wf '${db:Status-Abbrev}${Package}\n' intel-microcode amd64-microcode microcode-initrd 2>/dev/null \
+       | awk '/^ii/ {sub(/^ii. ?/, ""); print}' | xargs || true)
+fi
+[[ -z "$mc" ]] && ok microcode "no CPU microcode" || bad microcode "installed: $mc"
 check sshd-password-auth "PasswordAuthentication no" "$(cat "$MNT"/etc/ssh/sshd_config.d/*.conf 2>/dev/null | grep -m1 -i '^PasswordAuthentication')"
+
+# --- SELinux (dnf_label in lib/dnf.sh) -----------------------------------------
+if [[ -n $DNF ]]; then
+  check selinux-mode SELINUX=permissive "$(grep '^SELINUX=' "$MNT/etc/selinux/config")"
+  # Every file has a label (what the kernel shows for one without isn't in its attributes), and it is the one of the policy.
+  check selinux-unlabelled "" "$(python3 -I - "$MNT" <<'EOPY'
+import os, sys
+root = sys.argv[1]
+bad = []
+for directory, dirs, files in os.walk(root):
+    dirs[:] = [d for d in dirs if not os.path.ismount(os.path.join(directory, d))]
+    for p in [directory, *(os.path.join(directory, f) for f in files), *(p for d in dirs if os.path.islink(p := os.path.join(directory, d)))]:
+        if "security.selinux" not in os.listxattr(p, follow_symlinks=False):
+            bad.append(p[len(root):] or "/")
+print(*bad[:5])
+EOPY
+)"
+  mount -t proc proc "$MNT/proc"   # setfiles reads /proc/mounts
+  labels() { chroot "$MNT" setfiles -n -v -F "$@" 2>&1 || echo "setfiles: exit $?"; }
+  contexts=/etc/selinux/targeted/contexts/files/file_contexts
+  # A kernel's files with a second name in /boot (30-sal-ami.install) have the label for that name.
+  out=$(labels "$contexts" /boot; labels -e /boot -e /proc "$contexts" / |
+    grep -vE '^Would relabel /usr/lib/modules/[^/]+/(vmlinuz|System\.map|config) from ' || true)
+  umount "$MNT/proc"
+  [[ -z $out ]] && ok selinux-labels "as the policy says" || bad selinux-labels "$(head -n 5 <<<"$out")"
+fi
 
 # --- kernel modules, excluded files, initrd ----------------------------------
 KVER=$(find "$MNT/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -1)   # newest
