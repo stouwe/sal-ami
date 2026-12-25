@@ -124,6 +124,8 @@ the same on both, with IPv4 and IPv6. So they did after detaching it, compared o
   28.2 to 49.6 s from launch to SSH on the three x86 types measured. No virtualized type that boots only by BIOS was
   measured. In all, the same type took 3 to 4 s longer to boot by BIOS than by UEFI.
 - About 1 s before cloud-init starts, for udev and for Python to start next to it on one vCPU, and then cloud-init itself.
+- **On Debian, 15 to 20 ms in the initrd**, waiting for its udev to be gone. Without that a boot can
+  [end in a kernel panic](debian.md#the-handover-from-the-initrd).
 
 Looked at and left alone:
 

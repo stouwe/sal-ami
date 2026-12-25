@@ -120,7 +120,7 @@ the console, and the boot goes on: the real system's udev handles all devices ag
 | Image | Concerned? |
 |---|---|
 | Debian 12 | Yes |
-| Debian 13 | The same `run-init`, and udev can still be busy. Less likely: its initrd first waits until udev has nothing to do (`udevadm settle`), so only an event that comes right after that counts. It never happened by itself in our tests. It has the script too |
+| Debian 13 | The same `run-init`, and udev can still be busy. Less likely: its initrd first waits until udev has nothing to do (`udevadm settle`), so only an event that comes right after that counts. With a stream of artificial events, a worker was still there in 3 of 24 boots; none of our boots with an unchanged initrd script panicked. It has the script too |
 | Ubuntu 24.04, 26.04 | No. udev can still be busy, but their `run-init` is busybox's, which ignores what it can't delete |
 | `ubuntu-nano`, `debian-nano` | No: they have no initrd |
 
@@ -129,7 +129,7 @@ the console, and the boot goes on: the real system's udev handles all devices ag
 | Boots with | Debian 12 without | with | Debian 13 without | with |
 |---|---|---|---|---|
 | Events that end during the handover | 4 of 40 panicked | 0 of 40 | 9 of 40, with `settle` left out | 0 of 40 |
-| Nothing changed | @PB@ | @PF@ | - | - |
+| Nothing changed | 0 of 300 | 0 of 300 | - | - |
 
 With the same events, Ubuntu 24.04 and 26.04 didn't panic in 40 boots each. arm64 has the same scripts and was not tested.
 

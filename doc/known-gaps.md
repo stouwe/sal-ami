@@ -27,6 +27,9 @@
 - **Xen instance types are not supported**, although EC2 lets you launch the amd64 images on them ([what happens](#xen-instance-types)).
 - **arm64 boots in CI are emulated**: GitHub's arm runners have no KVM. The QEMU test also doesn't cover ENA, on either
   architecture. Only the EC2 smoke test covers both, so a pull request from a fork, which gets none, is tested less.
+- **The wait for udev in Debian's initrd is tested on amd64 only** ([what it is for](debian.md#the-handover-from-the-initrd)): the test boots the
+  image many times, which is slow without KVM. On arm64 only the static check looks whether the script is in the initrd. The panic it prevents was
+  seen once in 98 launches on EC2. That it is gone was shown in QEMU, not with a series of launches there.
 - **Upgrades are tested in QEMU only**, not on EC2 ([limits](upgrade-test.md#limits)).
 - **The release notes don't name every fixed CVE**, and of the kernel's only a part
   ([how many](releases.md#where-the-cves-come-from)).
