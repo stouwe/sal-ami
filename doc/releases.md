@@ -82,8 +82,8 @@ package URLs of one image:
     jq -r '.packages[].externalRefs[]?.referenceLocator' sal-ami-ubuntu-noble-arm64-*.spdx.json
 
 It has every installed package with its version, architecture and source package; the GRUB that is in the image without being an installed package; and
-the inputs of the build. It has no licenses, no list of files and no vulnerabilities ([what is in it, and what isn't](building.md#sbom)). It is a plain file:
-nothing signs it. The manifest has its sha256.
+the inputs of the build. It has no licenses, no list of files and no vulnerabilities ([what is in it, and what isn't](building.md#sbom)), but [a scanner can read it](building.md#with-a-scanner).
+It is a plain file: nothing signs it. The manifest, next to it in the release, has its sha256, and names the source commit, which the SBOM doesn't.
 
 ### What is checked
 
@@ -102,7 +102,7 @@ So the image file is the one that became the AMI. What is **not** checked yet:
 
 - **The manifest and the SBOM, and so the notes.** They come from the build job's artifact. The job checks that the manifest names this image,
   sha256 and commit and a build time within this run, and that each field that the notes use has a valid form, and that the SBOM is
-  the one that the manifest names and has the sha256 of this image. It does not check that the
+  the one that the manifest names, a JSON object with at most 2000 packages, and describes an image with this sha256. It does not check that the
   packages, versions and CVEs in them are true. Another job of the same run that is compromised could replace that artifact by one
   with the same image and another manifest and SBOM. `SHA256SUMS` then has the sha256 of those, and the next release is compared
   with it.

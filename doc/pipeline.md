@@ -89,7 +89,7 @@ to the job summary before it reads anything of the first build.
 | Identical | green, with an "Identical" notice |
 | Nothing to compare: the first build came from the live mirror or failed, the snapshot service failed during the second build, or it gave other package indexes | green, with a "Could not be repeated" notice |
 | The images differ although their inputs were the same | red. The log has the disk areas and files that differ. Something in the build got random, such as a package update that writes a new kind of file |
-| The images are the same, but their SBOMs differ | red, with "Same image, another SBOM". The log has the fields that differ |
+| The images are the same, but their SBOMs differ | red, with "Same image, another SBOM". The log has the fields that differ, and the image isn't downloaded |
 | The second build failed, and not on a download | red |
 
 **It gates nothing**: publishing, the EC2 tests, promotion and releases don't wait for it, and it is not a required check. A red leg means that

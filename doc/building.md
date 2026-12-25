@@ -44,24 +44,40 @@ The entries, which SPDX calls packages:
 
 | SPDX id | What |
 |---|---|
-| `SPDXRef-Image` | the image itself, which the document describes: the sha256 of `image.raw`, and in `sourceInfo` the snapshot, mirror, build id and source commit |
-| `SPDXRef-Package-<name>-<arch>` | each installed package: name, version, source package with its version (`sourceInfo`), and a [package URL](https://github.com/package-url/purl-spec) with the architecture and release, such as `pkg:deb/debian/sudo@1.9.16p2-3?arch=amd64&distro=trixie`. A `+` in the name is `PLUS` in the id |
+| `SPDXRef-Image` | the image itself, which the document describes: the sha256 of `image.raw`, and in `sourceInfo` the inputs of the build: snapshot, mirror, sizes and build id |
+| `SPDXRef-Package-<name>-<arch>` | each installed package: name, version, source package with its version (`sourceInfo`), and a [package URL](https://github.com/package-url/purl-spec) such as `pkg:deb/debian/login@1:4.16.0-2%2Breally2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13&upstream=util-linux%402.41.5-0%2Bdeb13u1`. `upstream` is the source package if it has another name. The specification doesn't have it, but Syft and Grype read it. A `+` in the name is `PLUS` in the id |
 | `SPDXRef-Build-grub-bios` | amd64: GRUB for legacy BIOS, by the package it is made from, `grub-pc-bin`. It is in the boot sectors, and in no installed package |
 | `SPDXRef-Build-grub-efi` | nano: the same for the GRUB binary on the ESP. On the other images the installed GRUB package makes that one |
-| `SPDXRef-Build-sal-ami` | the files that the build adds from this repository: configuration, hooks for kernel packages, and on nano `sal-init`. Its version is the source commit |
+| `SPDXRef-Build-sal-ami` | the files that the build adds from this repository: configuration, hooks for kernel packages, and on nano `sal-init`. Its version is the build id |
 
 The empty stand-in packages of the build, such as `sal-ami-no-microcode`, have `sal-ami` as the vendor in their URL: neither Ubuntu nor Debian has them.
 
 What it doesn't say:
 - **Licenses**: they are all `NOASSERTION`. The packages' own copyright files are in the image, in `/usr/share/doc`.
+- **Suppliers**: `NOASSERTION` too. dpkg knows a package's maintainer, but not whether that is a person or an organization, which SPDX wants to know.
 - **Files**: it has no list of them. Those that packages' install scripts generate, such as the initrd, Python's bytecode and the bundle of CA certificates,
   come from the packages listed, and are not named.
-- **Vulnerabilities**: it has none. It is what a scanner starts from.
+- **What is left out of a package**: the images don't have all files of the packages they list. Man pages, translations, documentation and on Ubuntu many
+  kernel modules [are not installed](size.md). So a listed package can have a vulnerability in a file that isn't there.
+- **The source of a signed kernel**: Debian's and Ubuntu's kernel images are built from a source package that only signs them, such as `linux-signed-amd64`. That is the one listed,
+  not the kernel's own source, which dpkg has in another field (`Built-Using`).
+- **Vulnerabilities**: it has none. A scanner can look them up, see below.
 - **What an instance has later**: it is of the image as built, not after an upgrade.
 
-The same inputs and commit give the same SBOM, byte for byte: its time is the snapshot's, and it leaves out the time of the build and the versions of the
-host's tools. The commit is in it, so another commit gives another SBOM, also if it changed no build file and the image is the same.
-A copy of the files without git has no commit to record: set `SOURCE_COMMIT`, or it says `unknown`.
+The same inputs give the same SBOM, byte for byte, like the image. Its time is the snapshot's, and it leaves out the time of the build and the versions of the
+host's tools. It doesn't have the source commit either: another commit with the same build files gives the same image, and so the same SBOM. The commit is in
+the manifest.
+
+### With a scanner
+
+    grype sbom:out/ubuntu-noble-amd64/sbom.spdx.json
+
+Tried by hand on 2026-12-25 with Grype 0.124.0, on the SBOMs of Ubuntu 24.04, Debian 13 and `debian-nano`; nothing in CI does it. It needs no flags:
+- It recognises the distribution and its version from the package URLs, and looks packages up by their source package.
+- For `debian-nano` it found the same as when it read the dpkg database of the image itself, plus what concerns the two GRUBs that aren't installed packages.
+- **It finds nothing for Debian's kernel**, from the SBOM or from the image: it looks for `linux-signed-amd64`, and Debian's data is about `linux`. For Ubuntu's kernel it does,
+  by `linux-modules-*`, which comes from the kernel's own source.
+- Its list says which packages have a known vulnerability, not whether it matters here: of Ubuntu 24.04's 3003 findings, 2724 are of the kernel. It compares versions only, so it also names those in drivers that the image leaves out.
 
 ## Repeat a build
 
@@ -76,7 +92,6 @@ builds on the host itself, with the packages listed above.
 - **The same sha256** says that these inputs give this image. It says nothing about whether the packages are good
   ([what a second build proves](releases.md#what-a-second-build-proves)).
 - **The same image, another SBOM**: also a defect, but of the list only. If each `sbom.spdx.json` is next to its manifest, the script says which fields differ.
-  It doesn't compare the SBOMs of two commits.
 - **Another sha256**: the script says which tools and packages differ. If each `image.raw` is next to its manifest, it also says which
   areas of the disk and which files differ.
 - **"Could not be repeated"** says nothing about the image: it was built from the live mirror or with an old e2fsprogs, the checkout has other build files, or the
