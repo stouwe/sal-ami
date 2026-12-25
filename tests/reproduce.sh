@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build an image again from the inputs in its manifest.json, and compare (doc/building.md, "Repeat a build").
 # Usage: tests/reproduce.sh [--container] <manifest.json>
-#        tests/reproduce.sh [--container] build <distro> <release> <arch>     only the build; SNAPSHOT etc. as for build.sh
+#        tests/reproduce.sh [--container] build <distro> <release> <arch>     only the build; SNAPSHOT or RELEASEVER etc. as for build.sh
 #        tests/reproduce.sh compare <manifest.json> <manifest.json of the second build>
 #   --container: build in the reference container instead of on this host. Needs docker, and root through it: the
 #   container is privileged, for loop devices and mounts.
@@ -22,7 +22,7 @@ set -euo pipefail
 REFERENCE=debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
 REFERENCE_PACKAGES=20261224T000000Z
 CONTAINER_PACKAGES="debootstrap ubuntu-archive-keyring debian-archive-keyring distro-info-data gdisk dosfstools mtools e2fsprogs
-  uuid-runtime python3 udev wget ca-certificates"
+  uuid-runtime python3 udev wget ca-certificates curl xz-utils"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() { sed -n '3,5s/^# *//p' "$0" >&2; exit 2; }
@@ -34,7 +34,7 @@ result() {
 }
 cannot() { result notice "Could not be repeated${IMAGE:+: $IMAGE}" "$1"; exit 2; }
 
-# read_inputs <manifest.json>: sets DISTRO, RELEASE, ARCH, SNAPSHOT, MIRROR, IMG_SIZE, ESP_SIZE. A manifest is somebody
+# read_inputs <manifest.json>: sets DISTRO, RELEASE, ARCH, SNAPSHOT, MIRROR, IMG_SIZE, ESP_SIZE, RELEASEVER (empty if it has none). A manifest is somebody
 # else's data, and these end up in commands.
 read_inputs() {
   local name key pattern value
@@ -52,6 +52,8 @@ IMG_SIZE image_size [0-9]+[A-Za-z]*
 ESP_SIZE esp_size [0-9]+[A-Za-z]*
 EOT
   IMAGE="$DISTRO $RELEASE $ARCH"
+  RELEASEVER=$(jq -r '.releasever // empty' "$1")
+  [[ $RELEASEVER =~ ^([0-9]+\.[0-9]+\.[0-9]{8})?$ ]] || cannot "the manifest has no usable 'releasever'"
 }
 
 # build: builds into $OUT_DIR.
@@ -61,8 +63,9 @@ build() {
   # build.sh runs as root, so out/ may be root's.
   mkdir -p "$OUT_DIR" 2>/dev/null || sudo install -d -o "$(id -u)" -g "$(id -g)" "$OUT_DIR"
   rm -f "${OUT_DIR:?}"/{image.raw,manifest.json,packages.tsv,sbom.spdx.json}
-  export SNAPSHOT MIRROR IMG_SIZE ESP_SIZE OUT_DIR
-  "$ROOT_DIR/tests/check-snapshot.sh" "$DISTRO" "$RELEASE" "$ARCH" || cannot "the snapshot service doesn't have the package indexes of $SNAPSHOT"
+  export SNAPSHOT RELEASEVER MIRROR IMG_SIZE ESP_SIZE OUT_DIR
+  # Amazon Linux has release versions instead of a snapshot service, and its build ends with a download error if this one is gone.
+  [[ -n $RELEASEVER ]] || "$ROOT_DIR/tests/check-snapshot.sh" "$DISTRO" "$RELEASE" "$ARCH" || cannot "the snapshot service doesn't have the package indexes of $SNAPSHOT"
   if [[ -z $CONTAINER ]]; then
     "$ROOT_DIR/build.sh" "$DISTRO" "$RELEASE" "$ARCH" 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
   else
@@ -74,7 +77,7 @@ build() {
     # /dev: the loop device's partitions appear in the host's. /src is read-only: the build writes only to /out.
     # shellcheck disable=SC2016  # for the container's shell
     docker run --rm --init --privileged -v /dev:/dev -v "$ROOT_DIR:/src:ro" -v "$OUT_DIR:/out" \
-      -e OUT_DIR=/out -e SNAPSHOT -e MIRROR -e IMG_SIZE -e ESP_SIZE -e "SUDO_UID=$(id -u)" -e "SUDO_GID=$(id -g)" \
+      -e OUT_DIR=/out -e SNAPSHOT -e RELEASEVER -e MIRROR -e IMG_SIZE -e ESP_SIZE -e "SUDO_UID=$(id -u)" -e "SUDO_GID=$(id -g)" \
       -e http_proxy -e https_proxy -e no_proxy -e "TOOLS=$CONTAINER_PACKAGES" -e "AT=$REFERENCE_PACKAGES" "$REFERENCE" bash -c '
         export DEBIAN_FRONTEND=noninteractive
         rm /etc/apt/sources.list.d/*
@@ -88,8 +91,9 @@ build() {
         exec /src/build.sh "$@"' build "$DISTRO" "$RELEASE" "$ARCH" 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
   fi
   [[ $rc != 0 ]] || return 0
-  # debootstrap's and apt's messages when a download fails.
-  if grep -qE "^E: (Failed to fetch|Unable to fetch|Failed getting release|Couldn't download|Couldn't find these debs)" "$log"; then
+  # debootstrap's and apt's messages when a download fails, and those of curl and dnf (lib/dnf.sh).
+  if grep -qE "^E: (Failed to fetch|Unable to fetch|Failed getting release|Couldn't download|Couldn't find these debs)|^curl: \([0-9]+\)|\
+^Error: (Failed to download metadata|Error downloading packages)|^  Cannot download " "$log"; then
     cannot "a download failed during the build"
   fi
   result error "The second build failed: $IMAGE" "it ended with status $rc, and not because of a download"
@@ -126,10 +130,10 @@ compare() {
   fi
   # As JSON strings: the first manifest is another job's data, and a line of it must not become a workflow command.
   jq -rn --slurpfile a "$1" --slurpfile b "$2" '$a[0] as $a | $b[0] as $b
-    | (["distro", "release", "arch", "snapshot", "mirror", "image_size", "esp_size", "build_id", "root_used_bytes", "image_sha256", "sbom_sha256"] | map([.]))
+    | (["distro", "release", "arch", "releasever", "snapshot", "mirror", "image_size", "esp_size", "build_id", "root_used_bytes", "image_sha256", "sbom_sha256"] | map([.]))
       + ([$a, $b | ("tools", "indexes", "packages") as $k | (.[$k] // {} | keys[]) as $n | [$k, $n]] | unique) | .[]
     | . as $p | [$a, $b | getpath($p)] | select(.[0] != .[1]) | "  \($p | join(" ") | tojson): \(.[0] | tojson) and \(.[1] | tojson)"'
-  local inputs='[.distro, .release, .arch, .snapshot, .mirror, .image_size, .esp_size, .build_id]'
+  local inputs='[.distro, .release, .arch, .releasever, .snapshot, .mirror, .image_size, .esp_size, .build_id]'
   [[ $(jq -c "$inputs" "$1") == "$(jq -c "$inputs" "$2")" ]] || cannot "the two manifests don't have the same inputs"
   if [[ $(jq -cS .indexes "$1") != "$(jq -cS .indexes "$2")" ]]; then
     cannot "the two builds got other package indexes for the snapshot $SNAPSHOT"
@@ -153,13 +157,15 @@ if [[ ${1:-} == --container ]]; then CONTAINER=1; shift; fi
 case "$#-${1:-}" in
   4-build)
     DISTRO=$2 RELEASE=$3 ARCH=$4 IMAGE="$2 $3 $4"
-    : "${SNAPSHOT:?not set}"
+    RELEASEVER=${RELEASEVER:-}   # Amazon Linux: instead of SNAPSHOT, which follows from it
+    if [[ -n $RELEASEVER ]]; then SNAPSHOT=''; else : "${SNAPSHOT:?not set}"; fi
     OUT_DIR=$(realpath -m "${OUT_DIR:-$ROOT_DIR/out/rebuild-$DISTRO-$RELEASE-$ARCH}")
     # build.sh's defaults. Here too, because the container gets them by name.
     IMG_SIZE=${IMG_SIZE:-1GiB} ESP_SIZE=${ESP_SIZE:-16MiB}
     # shellcheck source=/dev/null
     MIRROR=$(source "$ROOT_DIR/distros/$DISTRO/config.sh"; echo "$MIRROR")
     build
+    SNAPSHOT=$(jq -r .snapshot "$OUT_DIR/manifest.json")
     result notice "Second build: $IMAGE" "sha256 $(sha_of "$OUT_DIR/manifest.json" image_sha256), from the package snapshot $SNAPSHOT; its SBOM $(sha_of "$OUT_DIR/manifest.json" sbom_sha256)"
     ;;
   3-compare)

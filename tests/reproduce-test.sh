@@ -7,7 +7,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 FAILS=0
-unset GITHUB_ACTIONS GITHUB_STEP_SUMMARY OUT_DIR SNAPSHOT MIRROR IMG_SIZE ESP_SIZE
+unset GITHUB_ACTIONS GITHUB_STEP_SUMMARY OUT_DIR SNAPSHOT RELEASEVER MIRROR IMG_SIZE ESP_SIZE
 ARCH=$(dpkg --print-architecture)
 S=20260102T030405Z
 
@@ -31,6 +31,7 @@ set -euo pipefail
 echo "${BUILD_SAYS:-}"
 [[ -z ${BUILD_RC:-} ]] || exit "$BUILD_RC"
 ROOT_DIR=$(cd "$(dirname "$0")" && pwd) DISTRO=$1 RELEASE=$2 ARCH=$3
+if [[ -n ${RELEASEVER:-} ]]; then SNAPSHOT=${REVISION:-20261219T032244Z}; fi   # as lib/dnf.sh does
 source "$ROOT_DIR/lib/inputs.sh"
 printf '%s' "${CONTENT:-content}" >"$OUT_DIR/image.raw"
 jq -n --arg v "${SBOM:-1}" '{packages: [{SPDXID: "SPDXRef-foo", versionInfo: $v}]}' >"$OUT_DIR/sbom.spdx.json"
@@ -38,7 +39,8 @@ SBOM_SHA=$(sha256sum "$OUT_DIR/sbom.spdx.json" | cut -d' ' -f1); export SBOM_SHA
 jq -n --arg sha "$(sha256sum "$OUT_DIR/image.raw" | cut -d' ' -f1)" --arg id "$(build_id)" --arg indexes "${INDEXES:-1}" \
   --args '$ARGS.positional as [$d, $r, $a, $s, $m, $i, $e] | {distro: $d, release: $r, arch: $a, snapshot: $s, mirror: $m,
     image_size: $i, esp_size: $e, build_id: $id, reproducible: true, indexes: {x: $indexes}, tools: {e2fsprogs: "1"},
-    source_commit: "c0ffee", image_sha256: $sha, sbom_sha256: env.SBOM_SHA}' "$1" "$2" "$3" "$SNAPSHOT" "$MIRROR" "$IMG_SIZE" "$ESP_SIZE" >"$OUT_DIR/manifest.json"
+    source_commit: "c0ffee", image_sha256: $sha, sbom_sha256: env.SBOM_SHA}
+    + if (env.RELEASEVER // "") == "" then {} else {releasever: env.RELEASEVER} end' "$1" "$2" "$3" "$SNAPSHOT" "$MIRROR" "$IMG_SIZE" "$ESP_SIZE" >"$OUT_DIR/manifest.json"
 EOT
 # docker run: what is mounted at /src and /out, and the command's last arguments; runs the build of the checkout.
 cat >"$TMP/bin/docker" <<'EOT'
@@ -117,8 +119,26 @@ cannot "a distro that is a path" '.distro = "../x"' "no usable 'distro'"
 cannot "a mirror with shell characters" '.mirror = "http://x/$(id)"' "no usable 'mirror'"
 cannot "a second line" '.release = "trixie\nx"' "no usable 'release'"
 cannot "another architecture" '.arch = (if .arch == "amd64" then "arm64" else "amd64" end) | .build_id = "x"' "Could not be repeated"
+cannot "a release version with shell characters" '.releasever = "2023.1.20260102;id"' "no usable 'releasever'"
 check "refused: over the first build" 2 "$(OUT_DIR=$TMP/first run "$M")"
 check "no arguments: usage" "2 3" "$(run) $(says tests/reproduce.sh)"
+
+# Amazon Linux: a release version instead of a snapshot, and no snapshot service to ask. Its config is for amd64 only.
+if [[ $ARCH == amd64 ]]; then
+  export SNAPSHOT_RC=1
+  A=$TMP/first/amazon/manifest.json
+  check "release version: build" "0 1" "$(RELEASEVER=2023.12.20261219 OUT_DIR=${A%/*} run build amazonlinux 2023 amd64) $(says "from the package snapshot 20261219T032244Z")"
+  check "release version: same image" "0 1" "$(run "$A") $(says "Identical: amazonlinux 2023 amd64")"
+  check "release version: same image, in the container" "0 1" "$(run --container "$A") $(grep -c -- '-e SNAPSHOT -e RELEASEVER ' <(tail -n 40 "$DOCKER_LOG" | tac | sed '/^docker run/q'))"
+  check "release version: another image" 1 "$(CONTENT=x run "$A")"
+  check "release version: the repository is another one now" "2 1" "$(CONTENT=x REVISION=20261220T000000Z run "$A") $(says "don't have the same inputs")"
+  R2=$TMP/repo/out/rebuild-amazonlinux-2023-amd64/manifest.json; run "$A" >/dev/null
+  jq '.releasever = "2023.12.20261204" | .image_sha256 = "0" * 64' "$A" >"$TMP/first/other.json"
+  check "release version: another one is no defect" "2 1" "$(run compare "$TMP/first/other.json" "$R2") $(says "don't have the same inputs")"
+  check "release version: curl's failed download" "2 1" "$(BUILD_RC=22 BUILD_SAYS="curl: (22) The requested URL returned error: 403" run "$A") $(says 'a download failed')"
+  check "release version: dnf's failed download" "2 1" "$(BUILD_RC=1 BUILD_SAYS="Error: Failed to download metadata for repo 'amazonlinux': x" run "$A") $(says 'a download failed')"
+  unset SNAPSHOT_RC
+fi
 
 # The ids: from the inputs and nothing else.
 # inputs <VAR=value...>: build id and epoch, in an environment that has those
@@ -133,7 +153,7 @@ check "ids: a FAT id" ok "$([[ $base =~ \ [0-9A-F]{4}-[0-9A-F]{4}$ ]] && echo ok
 # A locale that sorts in another order than C, where the host has one. bash warns about a locale that it doesn't have.
 locale=$(locale -a 2>/dev/null | grep -ixm1 'en_US\.utf-\?8' || echo C.UTF-8)
 check "ids: the environment doesn't matter" "$base" "$(umask 077; inputs LC_ALL="$locale" TZ=Asia/Tokyo SOURCE_DATE_EPOCH=1)"
-for v in DISTRO=ubuntu RELEASE=x ARCH=arm64 MIRROR=x IMG_SIZE=2GiB ESP_SIZE=32MiB SNAPSHOT=20260102T030406Z; do
+for v in DISTRO=ubuntu RELEASE=x ARCH=arm64 MIRROR=x IMG_SIZE=2GiB ESP_SIZE=32MiB SNAPSHOT=20260102T030406Z RELEASEVER=2023.1.20260102; do
   check "ids: other with $v" other "$([[ $(inputs "$v" | cut -d' ' -f2,4) != "$(cut -d' ' -f2,4 <<<"$base")" ]] && echo other)"
 done
 check "ids: random without a snapshot" "false other" \
