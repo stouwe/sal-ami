@@ -166,6 +166,15 @@ jobs:
           KEEP_LOG: ${{ runner.temp }}/serial-bios.log
         run: tests/boot.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}
 
+      # A race that the boot tests above would hit once in a hundred times or less (doc/debian.md). Skips images it doesn't concern.
+      # Publishing waits for this job, so a test that could not run (2) must not stop an image.
+      - name: Handover from the initrd while udev is busy
+        if: matrix.arch == 'amd64'
+        run: |
+          rc=0; tests/udev-handover.sh ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }} || rc=$?
+          [ $rc != 2 ] || echo "::warning title=Handover test ${{ matrix.distro }} ${{ matrix.release }} ${{ matrix.arch }}::Could not run, so it says nothing about the image"
+          [ $rc = 0 ] || [ $rc = 2 ]
+
       - uses: actions/upload-artifact@v7
         if: always()
         with:

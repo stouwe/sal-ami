@@ -38,7 +38,7 @@ upgrade_settings_checks() {
 # content_checks <kernel version> <repo: has tests/module-deps.sh and distros/> <distro> <modules its kernel is built without>
 content_checks() {
   local kver=$1 repo=$2 distro=$3 no_modules=$4 moddir=$MNT/usr/lib/modules/$1
-  local missing present dangling allow allow_file excepted m f s p t n link out
+  local missing present dangling allow allow_file excepted m f s p t n link out unpacked
   upgrade_settings_checks
   # Required: boot-critical drivers, a sample of what servers use, and what NVIDIA's driver links against. Each
   # must be built in or in depmod's index; modules-files checks that what the index names is really there.
@@ -121,5 +121,16 @@ content_checks() {
   # MODULES=list took effect: about 10 modules, against 300 or more with initramfs-tools' default (most).
   n=$(grep -cE '\.ko(\.|$)' "$TMP/initrd" || true)
   [[ $n -le 50 ]] && ok initrd-reduced "$n modules <= 50" || bad initrd-reduced "$n modules > 50 (MODULES=list not in effect?)"
+  # The initrd waits for udev before it hands over (distros/debian/initramfs-udev-exit), or has busybox's run-init, which doesn't
+  # need that. After a kernel upgrade this shows that the new initrd has it too.
+  # ORDER is the list of what runs: update-initramfs leaves out a script it can't run, without failing.
+  unpacked=$(mktemp -d -p /var/tmp)   # not in $TMP: on an instance that is in memory
+  unmkinitramfs "$MNT/boot/initrd.img-$kver" "$unpacked" >/dev/null 2>&1 || true
+  f=$(find "$unpacked" -path '*/scripts/init-bottom/ORDER'); link=$(find "$unpacked" -path '*/bin/run-init')
+  if [[ -f $f ]] && awk '$1 ~ /\/udev$/ {udev = NR} $1 ~ /\/sal-ami-udev-exit$/ {wait = NR} END {exit !(udev && wait > udev)}' "$f"; then
+    ok initrd-udev-exit "waits for udev, after telling it to stop"
+  elif [[ -f $link ]] && cmp -s "$link" "${link%/*}/busybox"; then ok initrd-udev-exit "run-init is busybox's"
+  else bad initrd-udev-exit "doesn't wait for udev after telling it to stop, and run-init isn't busybox's: a boot can end in a kernel panic (doc/debian.md)"; fi
+  rm -rf "$unpacked"
   echo "INFO initrd: $(( $(stat -c %s "$MNT/boot/initrd.img-$kver") / 1048576 )) MiB"
 }

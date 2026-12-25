@@ -107,6 +107,9 @@ distro_pre_install() {
   # cloud-init settings that differ from the Debian package's.
   install -D -m 644 "$DISTRO_DIR/cloud-init.cfg" "$MNT/etc/cloud/cloud.cfg.d/10_sal-ami.cfg"
   debian_llmnr_off
+  # The initrd waits for udev before it hands over to the system, or the kernel can panic (doc/debian.md). In /etc, so the
+  # initrds of later kernels have it too. Not for Ubuntu: its initrd has another run-init, which can't fail that way.
+  install -D -m 755 "$DISTRO_DIR/initramfs-udev-exit" "$MNT/etc/initramfs-tools/scripts/init-bottom/sal-ami-udev-exit"
   # Let upgrades of the GRUB package update the fallback loader too; see bootloader_defaults in lib/bootloader.sh.
   echo "$GRUB_PKG grub2/force_efi_extra_removable boolean true" | chroot "$MNT" debconf-set-selections
 }
