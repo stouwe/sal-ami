@@ -125,6 +125,7 @@ arm64 hosts, reproducible builds and what is tested: [doc/building.md](doc/build
 - [Release notes and downloads](doc/releases.md): what changed in each build, where the CVEs come from, and what is in a release, SBOMs included
 - [Image size](doc/size.md): what the Ubuntu images leave out, what that affects, and how to get it back
 - [Debian](doc/debian.md): how the Debian images differ from the Ubuntu ones and from Debian's own
+- [Amazon Linux 2023](doc/amazon-linux.md): can be built locally for amd64. CI doesn't build or publish it yet
 - [Upgrade test](doc/upgrade-test.md): kernel upgrades on 1 GiB, the settings that make them fit, and what those cost
 - [IPv6-only subnets](doc/ipv6-only.md): how to launch there, and what doesn't work
 - [Building and testing locally](doc/building.md), and adding a release or distro

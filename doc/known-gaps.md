@@ -2,6 +2,8 @@
 
 - **The AMIs are private, and in one region.** The images are [public downloads](releases.md) that others can register. Public AMIs and regional copies come later (principle 13 in
   [project_principles.md](project_principles.md)).
+- **Amazon Linux 2023 can be built, but CI doesn't build, test or publish it**, and it never ran on EC2. There is no arm64 image and no upgrade test, and
+  upgrades with 512 MiB of memory depend on a dnf plugin of ours ([its known gaps](amazon-linux.md#known-gaps)).
 - **IPv6-only subnets: the standard images need the metadata service's IPv6 endpoint**, or every boot takes 4 minutes
   longer. That is a fault in cloud-init, which the images can't fix. Hosts without an IPv6 address can't be reached, and on
   Ubuntu EC2 Instance Connect's upload of the host keys fails ([what happens and what works](ipv6-only.md)).
