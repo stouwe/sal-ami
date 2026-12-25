@@ -95,10 +95,20 @@ So the image file is the one that became the AMI. What is **not** checked yet:
   can put anything in it. Such an image only has to pass the tests.
 - **That only a job itself can write its annotations.** The permissions say so, but GitHub's documentation doesn't promise it.
 
-Building each image a second time on another machine, and comparing, is to close the first two ([known-gaps.md](known-gaps.md)).
-
 The job has `contents: write` and may read the run's jobs, artifacts and annotations. It has no AWS credentials and no OIDC
 token. A fork needs no setup, other than promotion ([pipeline.md](pipeline.md#set-it-up-in-your-own-account)).
+
+### What a second build proves
+
+CI [builds every image twice](pipeline.md#second-build), and [anyone can do so](building.md#repeat-a-build) from a released manifest. The same sha256 means that the
+image is what this repository's build files make of the packages in that snapshot, and that neither machine added anything of its own. In CI both
+are GitHub's; a build of your own adds one that isn't. It does not mean:
+
+- that **the packages are good**. A malicious package is in both builds;
+- that **the release was checked for it**. The release job doesn't look at the result, and publishes an image whose second build differed or
+  couldn't be made. Look at the `rebuild` jobs of the run that the release names, or build it yourself;
+- that **the manifest is true**. Only the image is compared. If you built it yourself, your own manifest has the packages;
+- anything about **who** built it: there is no signature or attestation.
 
 ### Re-runs
 

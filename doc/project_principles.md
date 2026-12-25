@@ -6,7 +6,7 @@ sal-ami builds minimal-size AMIs for popular OS images: Ubuntu and Debian so far
 
 2. **Size is measured, budgeted and enforced.** Every build emits a manifest (package list, installed sizes, used bytes). CI fails on size regressions. Every size reduction is justified in a comment (e.g. why a kernel module subtree or package is excluded).
 
-3. **Build to a raw image, not on an EC2 instance.** The build is a root shell script that creates a loop-mounted raw disk and runs debootstrap in it. It needs no AWS credentials and no Packer. Anyone can run it locally and inspect `image.raw`. arm64 builds run on native arm64 runners, not under emulation.
+3. **Build to a raw image, not on an EC2 instance.** The build is a root shell script that runs debootstrap on a loop-mounted scratch disk, and then writes the files to `image.raw` in a fixed order, with tools that don't mount it. So nothing of a deleted build file is in the image. It needs no AWS credentials and no Packer. Anyone can run it locally and inspect `image.raw`. arm64 builds run on native arm64 runners, not under emulation.
 
 4. **Build, publish and test are separate stages with separate privileges.**
    - The build stage has no AWS credentials. Every later stage gets its own least-privilege role (OIDC).
@@ -31,7 +31,7 @@ sal-ami builds minimal-size AMIs for popular OS images: Ubuntu and Debian so far
 
 8. **No AMI is promoted until it has booted.** Every candidate AMI is launched on a real instance and must pass smoke tests: SSH access, the first-boot system finished without errors (`cloud-init status`, or `sal-init.service` on nano), DNS, time sync, size report. A failed AMI is deregistered. A test that couldn't run (no capacity, unreachable, interrupted) is not a failure: it deletes nothing and leaves the AMI untested. The test instance has no public IPv4 address and must always be terminated. QEMU boots are a fast local pre-check and never replace the EC2 test. There is one exception: the boot by legacy BIOS. The EC2 test launches a virtualized type with UEFI, so before promotion that path has only booted in QEMU. x86 bare metal is tested by hand, when something that concerns it changes ([how](pipeline.md#bare-metal)).
 
-9. **Builds are reproducible and traceable.** Package sources can be pinned to a dated snapshot mirror. The manifest records the snapshot timestamp, package versions and their recent CVE fixes, source commit and image sha256. A weekly scheduled rebuild of `main` (build, test, promote) picks up security updates. Each image goes through the pipeline on its own: one image's failure never holds back another image's update. An image is no longer built once upstream stops supporting its release for free: a rebuild without fixes would only look fresh ([pipeline.md](pipeline.md#when-an-image-reaches-its-end-of-life)).
+9. **Builds are reproducible and traceable.** Built from a dated snapshot of the package mirror, the same inputs give the same `image.raw`, bit for bit, with e2fsprogs 1.47.2 on the build host. The inputs are the distro, release, architecture, snapshot, mirror, sizes, and the content of `build.sh`, `lib/` and `distros/`; the ids on the disk are derived from them. Nothing else may reach the image: not the time, the host, the checkout's path or the caller's environment ([how to repeat a build](building.md#repeat-a-build)). CI builds from a snapshot, builds every image a second time in another environment, and compares. That gates nothing, and an image is built from the live mirror if the snapshot service fails: security updates don't wait. The manifest records whether the image is reproducible, its inputs, the versions of the tools, package versions and their recent CVE fixes, source commit and image sha256. A weekly scheduled rebuild of `main` (build, test, promote) picks up security updates. Each image goes through the pipeline on its own: one image's failure never holds back another image's update. An image is no longer built once upstream stops supporting its release for free: a rebuild without fixes would only look fresh ([pipeline.md](pipeline.md#when-an-image-reaches-its-end-of-life)).
 
 10. **Security defaults are part of the image.** No SSH host keys in the image (generated on first boot). IMDSv2 expected. No baked-in credentials or default passwords. No leftover build logs or caches.
 
@@ -46,10 +46,10 @@ sal-ami builds minimal-size AMIs for popular OS images: Ubuntu and Debian so far
 ```
 images.json                 the images CI builds, and until when
 build.sh                    <distro> <release> <arch> -> out/<image>/{image.raw,manifest.json,packages.tsv}
-lib/                        shared build steps (disk, bootstrap, nano, bootloader, finalize)
+lib/                        shared build steps (inputs and ids, disk, bootstrap, nano, bootloader, finalize)
 distros/<distro>/           config.sh (packages, mirrors, what tests expect), excluded files, size budgets
 publish/                    raw image -> snapshot -> AMI, promotion, GitHub Release, retention; the IAM policies are in iam/
-tests/                      image checks, QEMU boot test, EC2 smoke test and benchmark, lint, script tests
+tests/                      image checks, second build and comparison, QEMU boot test, EC2 smoke test and benchmark, lint, script tests
 bench/                      benchmark results, and the script that makes the docs from them
 metrics/, site/             size, boot time and package changes of every main build, and the page that shows them
 .github/workflows/build.yml the pipeline (pipeline.md)

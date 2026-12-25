@@ -107,7 +107,7 @@ Launch it on a 1 GiB volume:
 
 No AWS account needed. On an amd64 Ubuntu or Debian host, with sudo:
 
-    sudo apt-get install debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk parted dosfstools \
+    sudo apt-get install debootstrap ubuntu-keyring debian-archive-keyring distro-info-data gdisk dosfstools mtools \
       e2fsprogs uuid-runtime zstd python3 jq openssh-client kmod initramfs-tools-core qemu-system-x86 qemu-utils ovmf
 
     ./build.sh ubuntu noble amd64              # -> out/ubuntu-noble-amd64/image.raw

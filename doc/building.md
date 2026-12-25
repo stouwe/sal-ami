@@ -4,10 +4,9 @@
 day upstream supports the release (`eol`).
 
 Host needs, as packages on Ubuntu or Debian: `debootstrap ubuntu-keyring debian-archive-keyring distro-info-data
-qemu-system-x86 qemu-utils ovmf gdisk parted dosfstools e2fsprogs uuid-runtime zstd python3 jq openssh-client kmod
+qemu-system-x86 qemu-utils ovmf gdisk dosfstools mtools e2fsprogs uuid-runtime zstd python3 jq openssh-client kmod
 initramfs-tools-core`, and sudo. An up-to-date `distro-info-data` tells an older host's debootstrap about new releases
-(26.04 on a 24.04 host). e2fsprogs must be 1.47.0 or newer (Ubuntu 24.04, Debian 12): older ones don't know a feature
-the build turns off. CI builds on Ubuntu 26.04 ([versions](pipeline.md#runners)). With `git`, the manifest records
+(26.04 on a 24.04 host). To get [the same image as another build](#repeat-a-build), e2fsprogs must be 1.47.2. CI builds on Ubuntu 26.04 ([versions](pipeline.md#runners)). With `git`, the manifest records
 the source commit.
 arm64 images are built on an arm64 host, with `qemu-system-arm qemu-efi-aarch64` instead of `qemu-system-x86 ovmf`.
 Each keyring is needed only for that distro's images; without it, the build refuses to start.
@@ -20,10 +19,50 @@ Read/write access to `/dev/kvm` makes the boot test fast; without it QEMU falls 
     FIRMWARE=bios DISK_SIZE=4G tests/boot.sh ubuntu noble amd64   # by legacy BIOS, as x86 bare metal does (amd64 only)
 
 Set `SNAPSHOT=<YYYYMMDDTHHMMSSZ>` (e.g. `SNAPSHOT=20261201T000000Z ./build.sh ubuntu noble amd64`) to build
-from the distro's snapshot service (snapshot.ubuntu.com or snapshot.debian.org) for reproducible package versions. The image's own
-`sources.list` still points at the live mirror, so instances keep getting updates. `manifest.json` records
-the snapshot (or `null`), every installed package version, the version of the GRUB binary on the ESP (`esp_grub_version`), and on amd64 that of GRUB for
-legacy BIOS (`bios_grub_version`; `null` on arm64).
+from the distro's snapshot service (snapshot.ubuntu.com or snapshot.debian.org) for a [reproducible image](#repeat-a-build). The image's own
+`sources.list` still points at the live mirror, so instances keep getting updates. Without `SNAPSHOT` the packages come from the live mirror
+and the ids on the disk are random.
+
+`manifest.json` records every installed package version, the version of the GRUB binary on the ESP (`esp_grub_version`), on amd64 that of GRUB for
+legacy BIOS (`bios_grub_version`; `null` on arm64), and what it takes to build the image again:
+
+| Field | What |
+|---|---|
+| `reproducible` | `true` if the packages came from a snapshot and the ids from the inputs, `false` if built from the live mirror |
+| `snapshot`, `mirror`, `image_size`, `esp_size` | the inputs next to distro, release and arch; `snapshot` is `null` without one |
+| `build_id` | a hash of all inputs, and of the content of `build.sh`, `lib/` and `distros/`. All ids on the disk are derived from it |
+| `indexes` | the sha256 of each `InRelease` file that apt used |
+| `tools` | the versions of e2fsprogs, dosfstools, mtools, gdisk and debootstrap on the build host |
+
+## Repeat a build
+
+    tests/reproduce.sh --container out/ubuntu-noble-amd64/manifest.json    # or a manifest.json from a release
+
+builds the image again from the inputs in its manifest, and compares the sha256. It needs a host of the image's architecture, the commit in
+the manifest's `source_commit` checked out, `docker`, `jq`, `curl`, `uuid-runtime`, and 2 GB of disk. `--container` builds in Debian 13, pinned by digest, which has the
+right e2fsprogs. The container is privileged: the build needs loop devices and mounts. Without `--container` it
+builds on the host itself, with the packages listed above.
+
+- **The same sha256** says that these inputs give this image. It says nothing about whether the packages are good
+  ([what a second build proves](releases.md#what-a-second-build-proves)).
+- **Another sha256**: the script says which tools and packages differ. If each `image.raw` is next to its manifest, it also says which
+  areas of the disk and which files differ.
+- **"Could not be repeated"** says nothing about the image: it was built from the live mirror, the checkout has other build files, or the
+  snapshot service didn't have the packages or gave other indexes.
+
+What it depends on:
+- **e2fsprogs 1.47.2** (Debian 13, Ubuntu 26.04). 1.47.0 (Ubuntu 24.04, Debian 12) doesn't lower the times of files to the
+  snapshot's, and 1.47.4 places directory entries differently. The build warns about another version than 1.47.2, and goes on.
+- **The snapshot services keeping the packages.** Neither is ours.
+- **The other tools** made no difference between Ubuntu 26.04 and Debian 13: debootstrap 1.0.142 and 1.0.141, mtools 4.0.49 and
+  4.0.48, and in both dosfstools 4.2 and gdisk 1.0.10. Other versions were not tried.
+
+Tested on 2026-12-25 with the packages of 2026-12-23: each of the seven amd64 images was the same from an Ubuntu 26.04 host and from the
+container, with another checkout path, umask, locale and time zone. Both ran on one machine, so with one kernel. arm64 was not tested;
+CI's [second build](pipeline.md#second-build) builds it twice.
+
+How it works: the kernel never writes a filesystem the same way twice, so the build runs on a scratch disk, and [lib/disk.sh](../lib/disk.sh) then
+writes the files to `image.raw` with `mke2fs -d`, mtools and `sgdisk`. No time in the image is later than the snapshot's.
 
 ## Disk layout
 
@@ -43,6 +82,11 @@ So BIOS boot adds nothing to the root filesystem or the ESP, and [no update on a
 Partition 3 lies in the gap before the ESP that would be empty otherwise. It is numbered last so that the other two have the same number on both
 architectures. It ends at 1023 because the first 512 KiB of a disk are always uploaded ([why that matters](pipeline.md#publish-ci)).
 
+**Images built before the [reproducible](#repeat-a-build) ones have the same partitions, but other contents of the disk**: the files were at other
+places, the ids were random, and unused space still had parts of files that the build deleted, such as package manager logs. An existing instance
+doesn't change, and an upgrade doesn't bring it to the new layout. In the new images directories have no hash index
+([what that costs](size.md#directories-without-an-index)), and all access and change times are the snapshot's.
+
 ## Static checks
 
 `tests/check-image.sh` attaches the image read-only and checks:
@@ -54,6 +98,8 @@ architectures. It ends at 1023 because the first 512 KiB of a disk are always up
 - build leftovers: no SSH host keys, machine-id, passwords, authorized_keys, logs, apt caches or cloud-init state;
 - all-zero blocks: that none is in use, so that the upload can leave them out. If it can't prove that, it warns and
   every block is uploaded ([more](pipeline.md#publish-ci));
+- unused space: that it is all zeros, so no part of a deleted build file is in the image;
+- if the image is [reproducible](#repeat-a-build): that the ids on the disk are those of its build id, and that no time in it is later than the snapshot;
 - size budget: root used <= the image's line in `distros/<distro>/size-budgets` (`MAX_USED_MIB` overrides it);
 - the apt, journal and kernel hook settings that keep upgrades within 1 GiB, as apt and systemd read them;
 - free space for repeated kernel upgrades: what they took at their peak when measured, from the same line, plus 50 MiB
@@ -107,8 +153,8 @@ locally, and its limits.
 
 `tests/lint.sh` runs CI's `lint` job: shellcheck on every `*.sh` (settings in `.shellcheckrc`), actionlint on
 the workflow (a pinned container image), syntax checks of `publish/iam/*.json` and every `*.py`, the
-`images.json` check, whether the benchmark docs match [bench/results](../bench/README.md), and the script tests (`images.json` and end-of-life dates, size diff, upstream leg, publish retries, smoke-test skip and launch, nano's boot links, metrics). It needs
-`jq`, `python3` and `docker` (shellcheck runs from a pinned container image too). The job also runs `tests/sal-init-test.sh`.
+`images.json` check, whether the benchmark docs match [bench/results](../bench/README.md), and the script tests (`images.json` and end-of-life dates, repeating a build, size diff, upstream leg, publish retries, smoke-test skip and launch, nano's boot links, metrics). It needs
+`jq`, `python3`, `uuidgen` and `docker` (shellcheck runs from a pinned container image too). The job also runs `tests/sal-init-test.sh`.
 
 ## Add a release or distro
 

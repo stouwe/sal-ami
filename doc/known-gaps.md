@@ -32,8 +32,11 @@
   ([how many](releases.md#where-the-cves-come-from)).
 - **A released manifest is not verified**, and so neither are the release notes and the page's list of changes. The image file is the one
   that became the AMI, but its manifest is what the build job's artifact says, and another job of the same run could have
-  replaced that ([what is and isn't checked](releases.md#what-is-checked)). A second build on another machine, whose
-  manifest must be equal, and an attestation are to close this.
+  replaced that ([what is and isn't checked](releases.md#what-is-checked)). The [second build](pipeline.md#second-build) compares the image, not the manifest, and
+  the release doesn't look at its result. There is no attestation either.
+- **Not every image can be built again**: one that was built from the live mirror, because the snapshot service failed, can't
+  ([when](pipeline.md#the-package-snapshot)). For the others it depends on the snapshot services keeping the packages, and on having e2fsprogs 1.47.2
+  ([more](building.md#repeat-a-build)).
 - **A smoke test that couldn't run is not tried again by itself.** The image keeps its previous "latest" until a later
   run on `main` promotes a new one: a push, the weekly run or a manual one. The untested AMI stays a candidate until
   three newer ones of the same image were left unpromoted too, or for a day if somebody disabled it

@@ -14,7 +14,7 @@ One JSON object per line, one line per AMI:
 | `distro`, `release`, `arch` | the image, as in `images.json` | `images.json` |
 | `image_id` | the AMI id; also what keeps a re-run from recording an image twice | `ami.json` |
 | `used_bytes`, `packages` | used space on the root filesystem, number of packages | `manifest.json` |
-| `snapshot_bytes` | size of the blocks stored in the EBS snapshot; null if the lookup failed | `ami.json` |
+| `snapshot_bytes` | size of the blocks stored in the EBS snapshot; null if the lookup failed. It drops at the first build of the [new disk layout](size.md#the-disk-and-the-snapshot) | `ami.json` |
 | `instance_type`, `market` | what the smoke test ran on: `spot` or `on-demand` | `smoke-test.json` |
 | `boot.ssh_s` | seconds from the launch to the first SSH login | `smoke-test.json` |
 | `boot.kernel_s`, `boot.userspace_s` | systemd's boot times (kernel includes the initrd) | `smoke-test.json` |
