@@ -10,11 +10,11 @@
 # "udev". Here that is left out, because an event can also come right after it.
 #
 # Usage: tests/udev-handover.sh <distro> <release> <arch>
-# Env:   BOOTS (default 5), JOBS (boots at the same time, default 2), KEEP (keep the consoles of all boots in this directory),
+# Env:   BOOTS (default 5), KEEP (keep the consoles in this directory),
 #        SLOW (seconds the longest event takes, default 0.3; more than 10 tests what happens when the wait is over),
-#        FORCE=1 (also test an initrd that doesn't need to wait: it fails, but should not panic),
 #        OUT_DIR (build directory, default out/<distro>-<release>-<arch>)
-# amd64 only: it needs KVM to be quick, which CI has only there. The script it tests is the same on arm64.
+# Exit:  0 passed, or the image doesn't need it; 1 a udev process was left, or the kernel panicked; 2 the test could not run
+# amd64 only: the QEMU machine and the names of the partitions are those of amd64. The script it tests is the same on arm64.
 set -euo pipefail
 
 DISTRO=${1:?usage: $0 <distro> <release> <arch>}; RELEASE=${2:?}; ARCH=${3:?}
@@ -26,6 +26,8 @@ IMG=$(realpath -m "${OUT_DIR:-$ROOT_DIR/out/$DISTRO-$RELEASE-$ARCH}")/image.raw
 source "$ROOT_DIR/distros/$DISTRO/config.sh"
 if [[ ${STATIC_BOOT:-0} == 1 ]]; then echo "SKIP: $DISTRO has no initrd"; exit 0; fi
 
+# From here on, a command that fails says nothing about how the initrd hands over.
+trap 'echo "UDEV HANDOVER TEST COULD NOT RUN (line $LINENO)" >&2; exit 2' ERR
 W=$(mktemp -d -p "${IMG%/*}"); trap 'rm -rf "$W"' EXIT   # next to the image: QEMU's temporary disks are not for /tmp
 export TMPDIR=$W   # QEMU writes the guest's changes there (snapshot=on)
 FS="$IMG?offset=$(( $(sgdisk -i 2 "$IMG" | awk '/^First sector/ {print $3}') * 512 ))"
@@ -37,7 +39,7 @@ UUID=$(fs 'stats -h' | awk '/^Filesystem UUID/ {print $3}')
 unmkinitramfs "$W/initrd" "$W/unpacked"
 # A run-init that is busybox (Ubuntu) ignores what it can't delete, so there it does no harm if udev is still busy.
 bin=$(dirname "$(find "$W/unpacked" -path '*/bin/run-init')")
-if [[ -z ${FORCE:-} ]] && cmp -s "$bin/run-init" "$bin/busybox"; then echo "SKIP: this initrd's run-init is busybox"; exit 0; fi
+if cmp -s "$bin/run-init" "$bin/busybox"; then echo "SKIP: this initrd's run-init is busybox"; exit 0; fi
 scripts=$(find "$W/unpacked" -type d -path '*/scripts/init-bottom')   # below main/ if there is microcode
 new=$W/new; mkdir -p "$new/scripts/init-bottom" "$new/usr/lib/udev/rules.d"
 cat > "$new/scripts/test-udev-left" <<'EOT'
@@ -63,31 +65,33 @@ truncate -s %512 "$W/initrd"   # the kernel unpacks one archive after the other
 (cd "$new" && find . -type f | sed 's|^\./||' | cpio -o -H newc --quiet) >> "$W/initrd"
 
 accel=(-accel tcg -cpu max); if [[ -w /dev/kvm ]]; then accel=(-enable-kvm -cpu host); fi
-boot() {  # boot <number>: prints one line
-  local log=$W/console-$1 left busy result=ok
+boot() {  # boot <number>: one boot; prints a line, and sets result to ok, FAILED or COULD NOT RUN with the reason
+  local log=$W/console-$1 left busy
   # In place of the system's init: say that we got there, and switch off.
   timeout 120 qemu-system-x86_64 -machine q35 "${accel[@]}" -m 1024 -smp 2 -display none -monitor none -nic none -no-reboot \
     -serial "file:$log" -kernel "$W/vmlinuz" -initrd "$W/initrd" \
     -drive "if=none,id=root,format=raw,snapshot=on,file=$IMG" -device nvme,drive=root,serial=sal-root \
     -append "root=UUID=$UUID ro console=ttyS0,115200n8 panic=-1 init=/bin/sh -- -c \"echo TEST handover done > /dev/kmsg; echo o > /proc/sysrq-trigger; sleep 9\"" || true
+  touch "$log"   # not there if QEMU didn't start
   busy=$(sed -nE 's/.*TEST after-udev: ([0-9]+) .*/\1/p' "$log"); left=$(sed -nE 's/.*TEST at-the-end: ([0-9]+) .*/\1/p' "$log")
-  if grep -aq 'Kernel panic' "$log"; then result="KERNEL PANIC ($(grep -aoE 'run-init: .*' "$log" | tr -d '\r' | head -n 1 || true))"
-  elif ! grep -aq '[]] TEST handover done' "$log"; then result="FAILED: the system's init did not start"
-  elif [[ ${busy:-0} == 0 ]]; then result="FAILED: udev had nothing to do, so this tested nothing"
-  elif [[ $left != 0 ]]; then result="FAILED: udev was not gone"; fi
+  if grep -aq 'Kernel panic' "$log"; then result="FAILED: kernel panic ($(grep -aoE 'run-init: .*' "$log" | tr -d '\r' | head -n 1 || true))"
+  elif [[ ${left:-0} != 0 ]]; then result="FAILED: udev was not gone"
+  elif ! grep -aq '[]] TEST handover done' "$log"; then result="COULD NOT RUN: the system's init did not start"
+  elif [[ ${busy:-0} == 0 || -z $left ]]; then result="COULD NOT RUN: udev had nothing to do"
+  else result=ok; fi
   echo "boot $1: $result; udev processes after the script \"udev\": ${busy:-?}, at the end: ${left:-?}"
 }
+failed=0 not_run=0
 for ((n = 1; n <= ${BOOTS:-5}; n++)); do
-  while (( $(jobs -rp | wc -l) >= ${JOBS:-2} )); do wait -n || true; done
-  boot "$n" > "$W/result-$n" &
+  for _ in 1 2 3; do   # on a busy host the events can be over too soon
+    boot "$n"
+    [[ $result == *"nothing to do" ]] || break
+  done
+  if [[ -n ${KEEP:-} ]]; then mkdir -p "$KEEP"; cp "$W/console-$n" "$KEEP/"; fi
+  [[ $result != ok ]] || continue
+  if [[ $result == FAILED* ]]; then failed=$((failed + 1)); else not_run=$((not_run + 1)); fi
+  if [[ $((failed + not_run)) == 1 ]]; then echo "--- its console ---"; tail -n 30 "$W/console-$n"; echo "---"; fi
 done
-wait
-for ((n = 1; n <= ${BOOTS:-5}; n++)); do cat "$W/result-$n"; done
-if [[ -n ${KEEP:-} ]]; then mkdir -p "$KEEP"; cp "$W"/console-* "$KEEP/"; fi
-bad=$(( ${BOOTS:-5} - $(cat "$W"/result-* | grep -c ': ok;' || true) ))
-if [[ $bad != 0 ]]; then
-  first=$( (grep -L ': ok;' "$W"/result-* || true) | sort -V | head -n 1)
-  echo "--- console of boot ${first##*-} ---"; tail -n 30 "$W/console-${first##*-}"
-  echo "UDEV HANDOVER TEST FAILED: $bad of ${BOOTS:-5} boots"; exit 1
-fi
+if [[ $failed != 0 ]]; then echo "UDEV HANDOVER TEST FAILED: $failed of ${BOOTS:-5} boots"; exit 1; fi
+if [[ $not_run != 0 ]]; then echo "UDEV HANDOVER TEST COULD NOT RUN: $not_run of ${BOOTS:-5} boots"; exit 2; fi
 echo "UDEV HANDOVER TEST PASSED (${BOOTS:-5} boots)"

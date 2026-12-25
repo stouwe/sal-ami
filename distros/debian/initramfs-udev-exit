@@ -1,10 +1,12 @@
 #!/bin/sh
 # sal-ami: wait until udev is really gone. "udevadm control --exit", in the script "udev" before this one, returns while a
-# worker may still be handling an event. The worker then writes to /run in the initramfs while run-init deletes that.
-# run-init fails on files that come and go, and as it is process 1, the kernel panics.
+# worker may still be handling an event. The worker then writes to /run in the initramfs while run-init deletes that, and in
+# Debian 12 the daemon deletes files there too, once its last worker is gone. run-init fails on files that come and go, and as
+# it is process 1, the kernel panics (https://bugs.debian.org/1056564).
 [ "$1" = prereqs ] && { echo udev; exit 0; }
 
-# running: sets pids to those of the daemon and its workers, which are the same program.
+# running: sets pids to those of udev. Never look for the workers only: the daemon is the last to touch those files.
+# systemd-udevd is a link to udevadm, so this finds the daemon, its workers and any udevadm command. Nothing runs one now.
 running() {
   pids=
   for p in /proc/[0-9]*; do
