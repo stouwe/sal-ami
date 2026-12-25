@@ -15,8 +15,8 @@ for image in "$SHELLCHECK" "$ACTIONLINT"; do
 done
 
 echo "shellcheck"
-# The image's own script has no extension.
-git ls-files -z --cached --others --exclude-standard '*.sh' distros/ubuntu-nano/sal-init/sal-init \
+# The images' own scripts have no extension.
+git ls-files -z --cached --others --exclude-standard '*.sh' distros/ubuntu-nano/sal-init/sal-init distros/debian/initramfs-udev-exit \
   | xargs -0 docker run --rm -v "$PWD:/mnt:ro" -w /mnt "$SHELLCHECK"
 
 echo "actionlint"   # the image brings its own shellcheck for the run: blocks
