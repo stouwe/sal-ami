@@ -1,0 +1,10 @@
+# Python bytecode that Amazon's packages ship without its source, or as a link to nothing (tests/check-pyc.py). Shell patterns, *
+# matches no slash; # starts a comment. The image leaves no Python source out: every one of these is the same on an instance of Amazon's.
+
+# On purpose, to save space: Python reads bytecode at these places without a source.
+/usr/lib64/python3.9/encodings/*.pyc
+/usr/lib64/python3.9/pydoc_data/topics.pyc
+# gui.py is in policycoreutils-gui.
+/usr/lib/python3.9/site-packages/sepolicy/__pycache__/gui.*.pyc
+# A link to the bytecode of python3-six that has another name there.
+/usr/lib/python3.9/site-packages/urllib3/packages/__pycache__/six.*.pyc

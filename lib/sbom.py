@@ -3,7 +3,7 @@
 
 Usage: lib/sbom.py list <image root>                  prints a line for each installed package
        lib/sbom.py list <file.deb> <kind>             the same line for a package that the image has something of, but not installed:
-                                                      a <kind> of NOT_INSTALLED
+       lib/sbom.py list <root> <kind> <rpm package>   a <kind> of NOT_INSTALLED. For rpm: of one that is installed below another root
        lib/sbom.py write <manifest.json> <lines> <distro>-<version> <output.json>
 Env:   SOURCE_DATE_EPOCH (for write)
 "write" makes the SBOM of these lines and the manifest, and adds its sha256 to the manifest as sbom_sha256.
@@ -22,17 +22,23 @@ import uuid
 from urllib.parse import quote
 
 FIELDS = "\t${Package}\t${Version}\t${Architecture}\t${source:Package}\t${source:Version}\n"
+# An rpm database is read by the rpm below the same root: the build host may have none, or one that can't read it.
+RPM_FIELDS = "\t%{NAME}\t%{EVR}\t%{ARCH}\t%{SOURCERPM}\n"
 NOT_INSTALLED = {
     "grub-bios": "Not an installed package: GRUB for legacy BIOS, made from this package during the build. Its boot code is in the MBR, "
                  "its core image in partition 3. No package update changes it.",
     "grub-efi": "Not an installed package: the GRUB binary in EFI/BOOT on the ESP, made from this package during the build. No package "
                 "update changes it.",
 }
-INPUTS = ("snapshot", "mirror", "image_size", "esp_size", "build_id", "reproducible")   # of the manifest
+INPUTS = ("releasever", "snapshot", "mirror", "image_size", "esp_size", "build_id", "reproducible")   # of the manifest
 
 
-def list_packages(path, kind="installed"):
-    if os.path.isdir(path):
+def list_packages(path, kind="installed", *names):
+    if os.path.isdir(f"{path}/var/lib/rpm"):
+        out = subprocess.run(["chroot", path, "rpm", "-q", *(names or ["-a"]), "--qf", kind + RPM_FIELDS], check=True, text=True, stdout=subprocess.PIPE).stdout
+        # The keys that rpm trusts are in its database as packages, and are none.
+        out = "".join(line for line in out.splitlines(keepends=True) if line.split("\t")[1] != "gpg-pubkey")
+    elif os.path.isdir(path):
         out = subprocess.run(["dpkg-query", f"--root={path}", "-Wf", "${db:Status-Status}" + FIELDS], check=True, text=True, stdout=subprocess.PIPE).stdout
         # Not those of which only the configuration is left.
         out = "".join(line for line in out.splitlines(keepends=True) if line.startswith("installed\t"))
@@ -64,6 +70,22 @@ def deb_package(line, distro):
                    externalRefs=[{"referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": purl}])
 
 
+def rpm_package(line, distro):
+    kind, name, version, arch, source_rpm = line
+    # The purl specification, type rpm: the epoch is not in the version but a qualifier. "upstream" as above, with rpm's name of the
+    # source package's file. Qualifiers are in alphabetical order.
+    epoch, _, version_release = version.rpartition(":")
+    purl = (f"pkg:rpm/{distro.split('-')[0]}/{quote(name)}@{quote(version_release)}?arch={arch}&distro={distro}" +
+            (f"&epoch={epoch}" if epoch else "") + f"&upstream={quote(source_rpm)}")
+    source, source_version, source_release = source_rpm.removesuffix(".src.rpm").rsplit("-", 2)
+    installed = kind == "installed"
+    # An SPDX id can't have a "+" or a "_" either.
+    return package(f"Package-{name.replace('+', 'PLUS').replace('_', 'UNDERSCORE')}-{arch.replace('_', '-')}" if installed else f"Build-{kind}", name, version,
+                   sourceInfo=f"built package from: {source} {source_version}-{source_release}",
+                   **({} if installed else {"comment": NOT_INSTALLED[kind]}),
+                   externalRefs=[{"referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": purl}])
+
+
 def write(manifest_path, lines_path, distro, output):
     with open(manifest_path, encoding="utf-8") as f:
         m = json.load(f)
@@ -75,8 +97,9 @@ def write(manifest_path, lines_path, distro, output):
     image = package("Image", name, time.strftime("%Y%m%dT%H%M%SZ", created), packageFileName="image.raw",
                     checksums=[{"algorithm": "SHA256", "checksumValue": m["image_sha256"]}],
                     sourceInfo="Built from these inputs, named as in manifest.json: " +
-                               " ".join(f"{k}={m[k] if isinstance(m[k], str) else json.dumps(m[k])}" for k in INPUTS))
-    contents = [deb_package(line, distro) for line in sorted(lines, key=lambda line: (line[0] != "installed", line))]
+                               " ".join(f"{k}={m[k] if isinstance(m[k], str) else json.dumps(m[k])}" for k in INPUTS if k in m))
+    entry = rpm_package if distro.startswith("amzn-") else deb_package
+    contents = [entry(line, distro) for line in sorted(lines, key=lambda line: (line[0] != "installed", line))]
     contents.append(package("Build-sal-ami", "sal-ami", m["build_id"], comment="Not an installed package: the files that the build adds from "
                             "its repository, such as configuration and hooks for kernel packages, and on nano the first-boot agent sal-init. The "
                             "version is the build id, which is derived from the content of the build files, among other inputs."))

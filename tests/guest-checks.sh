@@ -3,13 +3,13 @@
 # Every check runs; the script exits non-zero if any failed.
 # Usage: bash -s -- <boot: first|second> <hostname> <instance-id> <root-dev> <min-root-mib> [region] [ntp-server]
 # Env (from the distro config's TEST_*, see distros/ubuntu/config.sh; defaults are Ubuntu's):
-#   SAL_USER, SAL_KERNEL, SAL_APT_HOST, SAL_INIT, SAL_NO_MODULES, SAL_NO_PING; SAL_IPV6_ONLY=1 in an IPv6-only subnet;
+#   SAL_FAMILY=apt|dnf (package manager), SAL_USER, SAL_KERNEL, SAL_APT_HOST, SAL_INIT, SAL_NO_MODULES, SAL_NO_PING; SAL_IPV6_ONLY=1 in an IPv6-only subnet;
 #   SAL_FIRMWARE=uefi|bios: what the instance must have booted by (empty: not checked)
 set -uo pipefail
 BOOT=$1 WANT_HOST=$2 WANT_IID=$3 WANT_ROOT=$4 MIN_ROOT_MIB=$5 WANT_REGION=${6:-us-east-1} WANT_NTP=${7:-169.254.169.123}
 SAL_USER=${SAL_USER:-ubuntu} SAL_KERNEL=${SAL_KERNEL:--aws$} SAL_APT_HOST=${SAL_APT_HOST:-archive.ubuntu.com}
 SAL_INIT=${SAL_INIT:-cloud-init} SAL_NO_MODULES=${SAL_NO_MODULES:-} SAL_NO_PING=${SAL_NO_PING:-} SAL_IPV6_ONLY=${SAL_IPV6_ONLY:-0} SAL_FIRMWARE=${SAL_FIRMWARE:-}
-FAILS=0
+FAILS=0 DNF=; [[ ${SAL_FAMILY:-apt} != dnf ]] || DNF=1
 ok()   { echo "PASS $1: $2"; }
 bad()  { echo "FAIL $1: $2"; FAILS=$((FAILS + 1)); }
 # check <name> <expected> <actual>
@@ -40,7 +40,13 @@ rec = {k: v for k, v in rec.items() if v}
 print("status=%s errors=%d recoverable=%s" % (s.get("status"), len(errs), json.dumps(rec, sort_keys=True)))
 EOF
 )
-check cloud-init "status=done errors=0 recoverable={}" "$ci_summary"
+# Amazon's cloud-init is 22.2: no JSON.
+if [[ -n $DNF ]]; then
+  ci_summary="$(cloud-init status --wait | xargs), errors $(sudo -n python3 -c 'import json; print(json.load(open("/run/cloud-init/result.json"))["v1"]["errors"])')"
+  check cloud-init "status: done, errors []" "$ci_summary"
+else
+  check cloud-init "status=done errors=0 recoverable={}" "$ci_summary"
+fi
 
 check datasource aws "$(cloud-init query v1.cloud_name 2>&1)"
 iid=$(cloud-init query v1.instance_id 2>&1)
@@ -71,8 +77,9 @@ check udev active "$(systemctl is-active systemd-udevd)"
 
 # Access and credentials.
 check sudo ok "$(sudo -n true 2>&1 && echo ok)"
-check "password-$SAL_USER" L "$(sudo -n passwd -S "$SAL_USER" | awk '{print $2}')"
-check password-root L "$(sudo -n passwd -S root | awk '{print $2}')"
+locked=L; [[ -z $DNF ]] || locked=LK   # Red Hat's passwd
+check "password-$SAL_USER" $locked "$(sudo -n passwd -S "$SAL_USER" | awk '{print $2}')"
+check password-root $locked "$(sudo -n passwd -S root | awk '{print $2}')"
 check sshd-password-auth no "$(sudo -n sshd -T 2>/dev/null | awk '$1 == "passwordauthentication" {print $2}')"
 # shellcheck disable=SC2012  # only counting; host key names are fixed
 n_keys=$(ls /etc/ssh/ssh_host_*_key.pub 2>/dev/null | wc -l)
@@ -91,7 +98,7 @@ gap=$(( $(sudo -n blockdev --getsize64 "$src") - $(sudo -n dumpe2fs -h "$src" 2>
 
 # Networking: network config from IMDS (written by the first-boot system), default route, DNS via resolved stub.
 if [[ $SAL_INIT == cloud-init ]]; then
-  check netplan present "$(ls /etc/netplan/50-cloud-init.yaml >/dev/null 2>&1 && echo present)"
+  [[ -n $DNF ]] || check netplan present "$(ls /etc/netplan/50-cloud-init.yaml >/dev/null 2>&1 && echo present)"
   # Nobody attached an interface, so if cloud-init's hook for that ran, it took the interface the instance booted with for a
   # new one (lib/bootstrap.sh). Its udev rule is there from the second boot on. Zero: not started in this boot.
   [[ $BOOT == first ]] || check no-hotplug-at-boot 0 "$(systemctl show -P ExecMainStartTimestampMonotonic cloud-init-hotplugd.service)"
@@ -101,7 +108,8 @@ if [[ $SAL_IPV6_ONLY == 1 ]]; then   # EC2 gives a link-local IPv4 address there
 else
   check default-route present "$(ip -4 route show default | grep -q . && echo present)"
 fi
-check resolv-conf /run/systemd/resolve/stub-resolv.conf "$(readlink -f /etc/resolv.conf)"
+want=stub-resolv.conf; [[ -z $DNF ]] || want=resolv.conf   # Amazon's choice: the servers themselves, not the stub
+check resolv-conf "/run/systemd/resolve/$want" "$(readlink -f /etc/resolv.conf)"
 # DNS and the package mirror are outside the image, and one that fails its checks on EC2 is deleted. So those
 # two get three tries, 10 and 20 s apart: a hiccup passes, a broken configuration fails all of them.
 for wait in 10 20 0; do
@@ -127,7 +135,11 @@ for _ in $(seq 90); do
   [[ $(timedatectl show -p NTPSynchronized --value) == yes ]] && break; sleep 1
 done
 check ntp-synchronized yes "$(timedatectl show -p NTPSynchronized --value)"
-check ntp-server "$WANT_NTP" "$(timedatectl show-timesync -p ServerName --value 2>&1)"
+if [[ -n $DNF ]]; then   # chrony: Amazon's pool on the internet, and on EC2 the link-local server
+  if [[ $WANT_NTP == 169.254.* ]]; then check ntp-server "$WANT_NTP" "$(chronyc -n sources | awk '$1 == "^*" {print $2}')"
+  else check ntp-source yes "$(chronyc -n sources | grep -q '^^\*' && echo yes)"; fi
+else check ntp-server "$WANT_NTP" "$(timedatectl show-timesync -p ServerName --value 2>&1)"
+fi
 
 # Kernel modules load with all their dependencies (the image leaves out drivers for hardware EC2 doesn't
 # have, see doc/size.md). -a tries all of them; built-in ones succeed too.
@@ -144,7 +156,8 @@ alt=sal-ami-check; page=$(mktemp); slaves=()
 for s in {1..8}; do slaves+=(--slave "/usr/share/man/man$s/$alt.$s" "$alt.$s" "$page"); done
 out=$(sudo -n update-alternatives --install "/usr/local/bin/$alt" "$alt" /bin/true 1 "${slaves[@]}" 2>&1) && out=ok
 check man-alternatives ok "$out"
-sudo -n update-alternatives --quiet --remove "$alt" /bin/true; rm -f "$page"
+quiet=(--quiet); [[ -z $DNF ]] || quiet=()   # Red Hat's doesn't know the option, and does nothing then
+sudo -n update-alternatives "${quiet[@]}" --remove "$alt" /bin/true; rm -f "$page"
 
 # Wrong block contents, e.g. from blocks the published snapshot omits. A bad block only shows when it
 # is read, so on the first boot read every file first. Metadata checksums make ext4 count and log bad
@@ -155,7 +168,10 @@ if [[ $BOOT == first ]]; then
   read_errors=$(sudo -n env LC_ALL=C find / /boot/efi -xdev -type f -exec cat {} + 2>&1 >/dev/null \
     | grep -v ': No such file or directory$' | head -5)
   check read-all-files "" "$read_errors"
-  changed=$(sudo -n dpkg --verify 2>&1 | grep -v -e '^missing ' -e '^......... c ' | head -10)
+  if [[ -n $DNF ]]; then
+    # Not: the mode of / (755; the package says 555), modes and times on the ESP, which FAT doesn't have, and the time of depmod's files.
+    changed=$(sudo -n rpm -Va 2>/dev/null | grep -vE '^missing |^.{9}  [cg] |^\.M\.{7}    /$|^\.[M.]\.{5}[T.]\.    /boot/efi/|^\.{7}T\.    /lib/modules/[^/]*/modules\.' | head -10)
+  else changed=$(sudo -n dpkg --verify 2>&1 | grep -v -e '^missing ' -e '^......... c ' | head -10); fi
   check package-files "" "$changed"
 fi
 # The image leaves the inode tables unmarked (lib/disk.sh); until lazy init has zeroed them, their
@@ -176,7 +192,67 @@ fs_errors=$(sudo -n journalctl -b -k --no-pager -q | grep -E 'EXT4-fs error|FAT-
 check fs-kernel-errors "" "$fs_errors"
 check ext4-error-count 0 "$(cat "/sys/fs/ext4/$(basename "$(readlink -f "$(findmnt -no SOURCE /)")")/errors_count" 2>&1)"
 
-if [[ $BOOT == first ]]; then
+if [[ -n $DNF ]]; then
+  check selinux "Permissive, 0 denials" "$(getenforce), $(sudo -n journalctl -b --no-pager -q | grep -cE 'avc: +denied') denials"
+  check selinux-unlabelled "" "$(sudo -n find / -xdev -context '*:unlabeled_t:*' 2>/dev/null | head -5)"
+  # The database is in a mode that only root can read if the build left its write-ahead log out (lib/rpmdb.py).
+  check rpm-as-user ok "$(rpm -q rpm >/dev/null && echo ok)"
+  # Every kernel boots with our arguments: nothing that was found on a build host or here.
+  # xargs: grub2-mkconfig leaves a space at the end.
+  boot_entries() { sudo -n sh -c 'grep -h ^options /boot/loader/entries/*.conf' | sed 's/ *$//' | sort -u; }
+  want=$(xargs < /etc/kernel/cmdline)
+  check boot-entries "options $want" "$(boot_entries)"
+  check cmdline-root "root=UUID=$(sudo -n blkid -s UUID -o value "$src")" "$(grep -oE 'root=[^ ]*' /proc/cmdline)"
+  check cmdline "$want" "$(sed 's/^BOOT_IMAGE=[^ ]* //' /proc/cmdline | xargs)"
+  # The second boot is with a grub.cfg made by grub2-mkconfig, below. Its errors would be on the serial port, which tests/boot.sh reads.
+  if [[ $BOOT == second ]]; then check grub-regenerated 1 "$(sudo -n grep -c 'generated by grub2-mkconfig' /boot/grub2/grub.cfg)"; fi
+fi
+if [[ $BOOT == first && -n $DNF ]]; then
+  # The plugin (distros/amazonlinux/dnf-plugin.py) with this dnf. A normal server can look for updates and install something
+  # (repository, keys, DNS, HTTPS all work).
+  for wait in 10 20 0; do
+    out=$(sudo -n dnf -q check-update 2>&1); rc=$?
+    [[ $rc != 0 && $rc != 100 && $wait != 0 ]] || break   # 100: there are updates
+    sleep "$wait"
+  done
+  [[ $rc == 0 || $rc == 100 ]] && ok dnf-check-update "$(grep -cE '^\S+\.\S+ +\S+ +\S+$' <<<"$out") updates" || bad dnf-check-update "exit $rc: $(tail -1 <<<"$out")"
+  # What dnf makes of the file lists if it loads them.
+  check dnf-plugin-filelists "" "$(sudo -n find /var/cache/dnf -name '*-filenames.solvx')"
+  out=$(sudo -n dnf -y -q install tree 2>&1) && out=$(rpm -q --qf '%{NAME}' tree)
+  check dnf-install tree "$(tail -1 <<<"$out")"
+  check dnf-plugin-cache "" "$(sudo -n find /var/cache/dnf -type f -size +1M)"
+  check dnf-remove ok "$(sudo -n dnf -y -q remove tree >/dev/null 2>&1; rpm -q tree >/dev/null || echo ok)"
+  # dnf goes on without a plugin that fails. No repository: without the plugin dnf needs more memory for that than small instances have.
+  p=$(mktemp -d)
+  for broken in 'this is no Python' 'import nothing.of.that.name' "$(printf 'import dnf\nclass P(dnf.Plugin):\n    name = "sal_ami"\n    def config(self):\n        raise RuntimeError("x")')"; do
+    printf '%s\n' "$broken" > "$p/sal_ami.py"
+    out=$(sudo -n dnf --setopt=pluginpath="$p" --disablerepo='*' -q list --installed rpm 2>&1); rc=$?
+    check dnf-broken-plugin "0 1 noticed" "$rc $(grep -c '^rpm\.' <<<"$out") $(grep -qE 'sal_ami|RuntimeError' <<<"$out" && echo noticed)"
+  done
+  sudo -n rm -rf "$p"
+  # The cache of a user who isn't root. Other files of his in /var/tmp stay.
+  out=$(dnf -q list --available tree 2>&1); rc=$?
+  check dnf-as-user "0 1 none left" "$rc $(grep -c '^tree\.' <<<"$out") $(compgen -G '/var/tmp/dnf-*' || echo none left)"
+
+  # user-data's ssh_pwauth: true, by the function that cloud-init calls for it. sshd isn't told, and the file is put back.
+  conf=/etc/ssh/sshd_config; copy=$(sudo -n cat $conf | base64 -w 0)
+  sudo -n python3 -c 'from cloudinit.ssh_util import update_ssh_config; update_ssh_config({"PasswordAuthentication": "yes"})'
+  check ssh-pwauth yes "$(sudo -n sshd -T 2>/dev/null | awk '$1 == "passwordauthentication" {print $2}')"
+  base64 -d <<<"$copy" | sudo -n tee $conf >/dev/null
+  check ssh-pwauth-restored no "$(sudo -n sshd -T 2>/dev/null | awk '$1 == "passwordauthentication" {print $2}')"
+
+  # An administrator changes /etc/default/grub: by grub2-mkconfig, or by the next kernel upgrade, which then runs it. Nothing may
+  # get lost that the build set (dnf_base in lib/dnf.sh). The next boot is from this.
+  sudo -n touch /etc/default/grub
+  out=$(sudo -n grub2-mkconfig -o /boot/grub2/grub.cfg 2>&1) || bad grub-mkconfig "$(tail -n 3 <<<"$out")"
+  cfg=$(sudo -n cat /boot/grub2/grub.cfg)
+  check grub-mkconfig-entries "options $want" "$(boot_entries)"
+  check grub-mkconfig-cmdline "$want" "$(xargs < /etc/kernel/cmdline)"
+  check grub-mkconfig-timeout "set timeout=0" "$(grep -oE 'set timeout=[0-9]+' <<<"$cfg" | sort -u)"
+  check grub-mkconfig-terminal "console serial" "$(sed -nE 's/^[[:space:]]*terminal_output //p' <<<"$cfg" | sort -u | xargs)"
+  check grub-mkconfig-fonts 0 "$(grep -cE 'loadfont|gfxterm' <<<"$cfg")"
+fi
+if [[ $BOOT == first && -z $DNF ]]; then
   # A normal server can update its package index (sources, keyring, DNS, HTTP all work).
   for wait in 10 20 0; do
     out=$(sudo -n apt-get update -q 2>&1); rc=$?
@@ -197,7 +273,7 @@ systemctl show -p UserspaceTimestampMonotonic -p FinishTimestampMonotonic | sed 
 # the second waits for the third. sal-init only holds up ssh.service, not a socket. Not recorded if one of them is unknown.
 # The smoke test's own key on a sal-init image comes later, with its user-data script. That is the test's doing, not the
 # image's, so it is not counted.
-unit=ssh.service; [[ $(systemctl is-active ssh.socket) != active ]] || unit=ssh.socket
+unit=ssh.service; [[ -z $DNF ]] || unit=sshd.service; [[ $(systemctl is-active ssh.socket) != active ]] || unit=ssh.socket
 units=("$unit" systemd-user-sessions.service); [[ $SAL_INIT != sal-init ]] || units+=(sal-init.service)
 times=$(systemctl show -P ActiveEnterTimestampMonotonic "${units[@]}" | grep . | sort -n)
 [[ $(head -n 1 <<<"$times") -eq 0 ]] || echo "METRIC LoginPossibleTimestampMonotonic=$(tail -n 1 <<<"$times")"

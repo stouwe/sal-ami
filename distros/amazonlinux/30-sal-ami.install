@@ -1,0 +1,27 @@
+#!/usr/bin/bash
+# kernel-install plugin: runs after 20-grub.install, which copies the kernel to /boot and writes its boot entry, and before 50-dracut.install,
+# which makes the initramfs. 99-sal-ami.install is the other half.
+# SAL_AMI_ROOT: for tests/kernel-install-test.sh.
+[[ $1 == add && -n $2 ]] || exit 0
+v=$2 modules=${SAL_AMI_ROOT:-}/lib/modules/$2 boot=${SAL_AMI_ROOT:-}/boot
+[[ -d $modules/kernel ]] || exit 0
+
+# Amazon's package has these in /lib/modules, and 20-grub.install copies them. One file with two names saves 21 MiB per kernel, 44 MiB
+# at the peak of an upgrade.
+# One file has one SELinux label, and that is then of the name in /lib/modules. So set it again, as 20-grub.install did for its copy.
+for f in vmlinuz System.map config; do
+  if [[ -e $modules/$f && -e $boot/$f-$v ]]; then
+    ln -f "$modules/$f" "$boot/$f-$v"
+    if command -v restorecon >/dev/null; then restorecon "$boot/$f-$v" || true; fi
+  fi
+done
+
+# If the disk is full, dracut fails, but the boot entry is there already, and it is the first one: the next boot would end in a kernel
+# panic. So the entry gets a name that GRUB doesn't read, until there is an initramfs. kernel-install stops at the first plugin that
+# fails, so there is no cleaning up afterwards.
+if [[ ! -s $boot/initramfs-$v.img ]]; then
+  for e in "$boot"/loader/entries/*-"$v".conf; do
+    if [[ -e $e ]]; then mv "$e" "$e.pending"; fi
+  done
+fi
+exit 0

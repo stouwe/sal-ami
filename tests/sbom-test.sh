@@ -1,5 +1,5 @@
 #!/bin/bash
-# Tests lib/sbom.py and tests/check-sbom.py on the dpkg database of a made-up image. Usage: tests/sbom-test.sh
+# Tests lib/sbom.py and tests/check-sbom.py on the dpkg database of a made-up image, and on what rpm says of another. Usage: tests/sbom-test.sh
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -118,5 +118,67 @@ cp "$TMP/first.json" "$TMP/sbom.json"
 check "refused: not the manifest's" "1 its sha256 is not the manifest's sbom_sha256" "$(says)"
 rm "$TMP/sbom.json"
 check "refused: no SBOM" 1 "$(says | cut -d' ' -f1)"
+
+# --- rpm: the image's own is asked, in a chroot. This one answers for it, in the format it is asked for. ---
+R=$TMP/rpm-root; mkdir -p "$R/var/lib/rpm" "$R/usr/lib" "$TMP/builder/var/lib/rpm" "$TMP/bin"
+printf 'NAME="Amazon Linux"\nVERSION_ID="2023"\nID="amzn"\nID_LIKE="fedora"\n' >"$R/usr/lib/os-release"
+# name, epoch, version, release, architecture, source package
+echo 'grub2-pc-modules 1 2.06 61.amzn2023 noarch grub2-2.06-61.amzn2023.src.rpm' >"$TMP/builder/packages"
+cat >"$R/packages" <<'EOT'
+PyYAML (none) 5.4.1 2.amzn2023.0.6 x86_64 PyYAML-5.4.1-2.amzn2023.0.6.src.rpm
+gpg-pubkey (none) d832c631 6515c85e (none) (none)
+grub2-efi-x64-ec2 1 2.06 61.amzn2023 x86_64 grub2-2.06-61.amzn2023.src.rpm
+libstdc++ (none) 14.2.1 7.amzn2023 x86_64 gcc14-14.2.1-7.amzn2023.src.rpm
+microcode_ctl 2 2.1 53.amzn2023 x86_64 microcode_ctl-2.1-53.amzn2023.src.rpm
+tzdata (none) 2026c~1^git 1.amzn2023 noarch tzdata-2026c~1^git-1.amzn2023.src.rpm
+EOT
+cat >"$TMP/bin/chroot" <<'EOT'
+#!/usr/bin/env python3
+import sys
+root, rpm, query, *names, option, form = sys.argv[1:]
+assert (rpm, option) == ("rpm", "--qf") and query in ("-q", "-qa"), sys.argv
+for line in open(f"{root}/packages"):
+    p = dict(zip(("NAME", "EPOCH", "VERSION", "RELEASE", "ARCH", "SOURCERPM"), line.split()))
+    p["EVR"] = ("" if p["EPOCH"] == "(none)" else p["EPOCH"] + ":") + f"{p['VERSION']}-{p['RELEASE']}"
+    if query == "-qa" or "-a" in names or p["NAME"] in names:
+        out = form.replace("\\t", "\t").replace("\\n", "\n")
+        for k, v in p.items():
+            out = out.replace("%{" + k + "}", v)
+        print(out, end="")
+EOT
+chmod +x "$TMP/bin/chroot"; PATH=$TMP/bin:$PATH
+jq '. + {distro: "amazonlinux", release: "2023", releasever: "2023.12.20261219", esp_grub_version: "1:2.06-61.amzn2023", bios_grub_version: "1:2.06-61.amzn2023"}' "$TMP/plain.json" >"$TMP/rpm.json"
+rpm_sbom() {
+  cp "$TMP/rpm.json" "$TMP/manifest.json"
+  { "$ROOT/lib/sbom.py" list "$TMP/builder" grub-bios grub2-pc-modules; "$ROOT/lib/sbom.py" list "$R"; } >"$TMP/contents"
+  SOURCE_DATE_EPOCH=1767323045 "$ROOT/lib/sbom.py" write "$TMP/manifest.json" "$TMP/contents" amzn-2023 "$TMP/sbom.json" >/dev/null
+}
+mv "$TMP/root" "$TMP/deb-root"; ln -s "$R" "$TMP/root"; GRUB_PKG=grub2-efi-x64-ec2   # for says
+rpm_sbom
+check "rpm: valid, and of the image" "0 7 entries" "$(says)"
+check "rpm: package URLs" "pkg:rpm/amzn/PyYAML@5.4.1-2.amzn2023.0.6?arch=x86_64&distro=amzn-2023&upstream=PyYAML-5.4.1-2.amzn2023.0.6.src.rpm
+pkg:rpm/amzn/grub2-efi-x64-ec2@2.06-61.amzn2023?arch=x86_64&distro=amzn-2023&epoch=1&upstream=grub2-2.06-61.amzn2023.src.rpm
+pkg:rpm/amzn/libstdc%2B%2B@14.2.1-7.amzn2023?arch=x86_64&distro=amzn-2023&upstream=gcc14-14.2.1-7.amzn2023.src.rpm
+pkg:rpm/amzn/microcode_ctl@2.1-53.amzn2023?arch=x86_64&distro=amzn-2023&epoch=2&upstream=microcode_ctl-2.1-53.amzn2023.src.rpm
+pkg:rpm/amzn/tzdata@2026c~1%5Egit-1.amzn2023?arch=noarch&distro=amzn-2023&upstream=tzdata-2026c~1%5Egit-1.amzn2023.src.rpm
+pkg:rpm/amzn/grub2-pc-modules@2.06-61.amzn2023?arch=noarch&distro=amzn-2023&epoch=1&upstream=grub2-2.06-61.amzn2023.src.rpm" "$(get '.packages[].externalRefs[]?.referenceLocator')"
+check "rpm: the epoch is in the version, and the id has only letters, digits, dots and dashes" "2:2.1-53.amzn2023 SPDXRef-Package-microcodeUNDERSCOREctl-x86-64 built package from: microcode_ctl 2.1-53.amzn2023" \
+  "$(get '.packages[] | select(.name == "microcode_ctl") | "\(.versionInfo) \(.SPDXID) \(.sourceInfo)"')"
+check "rpm: the release version is an input" 1 "$(get '.packages[0].sourceInfo' | grep -c ' releasever=2023.12.20261219 ')"
+cp "$TMP/sbom.json" "$TMP/first.json"
+PYTHONHASHSEED=1 rpm_sbom
+check "rpm: the same bytes" same "$(cmp "$TMP/first.json" "$TMP/sbom.json" && echo same)"
+cp "$TMP/rpm.json" "$TMP/plain.json"   # for wrong
+wrong "rpm: another epoch"          '.packages[2].externalRefs[0].referenceLocator |= sub("epoch=1"; "epoch=2")' "the package URL of another package"
+wrong "rpm: no epoch"               '.packages[2].externalRefs[0].referenceLocator |= sub("&epoch=1"; "")' "the package URL of another package"
+wrong "rpm: another source package" '.packages[3].externalRefs[0].referenceLocator |= sub("gcc14"; "gcc13")' "the package URL of another source package"
+wrong "rpm: no source package"      '.packages[3].externalRefs[0].referenceLocator |= sub("&upstream=.*"; "")' "invalid package URL"
+wrong "rpm: another architecture"   '.packages[1].externalRefs[0].referenceLocator |= sub("x86_64"; "aarch64")' "1 packages not in the image: PyYAML"
+wrong "rpm: another distribution"   '.packages[1].externalRefs[0].referenceLocator |= sub("rpm/amzn"; "rpm/fedora")' "is of another distribution"
+wrong "rpm: a package missing"      'del(.packages[1], .relationships[1])' "1 packages missing: PyYAML"
+wrong "rpm: no release version"     '.packages[0].sourceInfo |= sub(" releasever=[^ ]*"; "")' "the manifest's releasever is not there"
+wrong "rpm: GRUB for BIOS missing"  'del(.packages[6], .relationships[6])' "without being a package of it"
+check "rpm: the source packages in the manifest" '[["PyYAML","5.4.1-2.amzn2023.0.6",["PyYAML"],null],["gcc14","14.2.1-7.amzn2023",["libstdc++"],null],["grub2","2.06-61.amzn2023",["grub2-efi-x64-ec2"],null]]' \
+  "$("$ROOT/lib/sources.py" "$R" "$TMP/sources.json"; jq -c '.[:3] | map([.source, .version, .packages, .changelog])' "$TMP/sources.json")"
 
 [[ $FAILS == 0 ]] || { echo "$FAILS test(s) failed"; exit 1; }

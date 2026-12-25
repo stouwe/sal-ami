@@ -1,0 +1,9 @@
+# What the packages' scripts print during the build that looks like a failure and isn't (lib/check-dnf-log.sh): regular expressions for
+# a whole line. Every other such line fails the build.
+
+# systemd-networkd's script turns NetworkManager off, which isn't installed.
+Failed to disable unit, unit NetworkManager(-wait-online)?\.service does not exist\.
+# The GRUB package's script looks for revoked Secure Boot keys to update, and goes on: the build has no UEFI variables.
+efivar: show variable: Function not implemented
+# dracut, about logging from the initramfs to syslog. It logs to the console and the journal.
+dracut\[E\]: No '/dev/log' or 'logger' included for syslog logging

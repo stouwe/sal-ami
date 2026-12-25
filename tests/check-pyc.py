@@ -2,11 +2,21 @@
 """Is every .pyc file below a root directory what a normal install makes: with the time and size of its source file in it,
 and are those the source's? Otherwise Python reads the source at each start, or compiles it again (lib/bytecode.py).
 
-Usage: tests/check-pyc.py <root directory>
+Usage: tests/check-pyc.py <root directory> [<file with exceptions>]
+The file has shell patterns for the paths of files that may be without a source, one per line; * matches no slash, # starts a comment.
 Prints the files that aren't, or how many were checked. Exits 1 if any isn't."""
-import os, re, struct, sys
+import fnmatch, os, re, struct, sys
 
 root, count, bad = sys.argv[1], 0, []
+allowed = []
+if len(sys.argv) > 2:
+    with open(sys.argv[2], encoding="utf-8") as f:
+        allowed = [line.strip() for line in f if line.strip() and not line.startswith("#")]
+
+
+def matches(path, pattern):
+    names, patterns = path.split("/"), pattern.split("/")
+    return len(names) == len(patterns) and all(map(fnmatch.fnmatchcase, names, patterns))
 
 
 def in_root(path):
@@ -20,9 +30,12 @@ def in_root(path):
 
 
 def problem(path):
-    m = re.fullmatch(r"(.*)/__pycache__/([^/]+)\.[^./]+(\.opt-[^./]+)?\.pyc", path)
+    m = re.fullmatch(r"(.*)/__pycache__/([^/]+?)\.[^./]+(\.opt-[^./]+)?\.pyc", path)
     if not m:
         return "not in a __pycache__ directory"
+    path = in_root(path)
+    if not os.path.exists(path):
+        return "is a link to nothing"
     with open(path, "rb") as f:
         header = f.read(16)
     if len(header) < 16:
@@ -43,6 +56,8 @@ for directory, _, files in os.walk(root):
         if name.endswith(".pyc"):
             count += 1
             path = os.path.join(directory, name)
+            if any(matches(path[len(root.rstrip("/")):], p) for p in allowed):
+                continue
             if what := problem(path):
                 bad.append(f"{path[len(root.rstrip('/')):]} {what}")
 if bad:

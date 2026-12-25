@@ -14,9 +14,13 @@ for image in "$SHELLCHECK" "$ACTIONLINT"; do
   done
 done
 
+# Every file there counts in the build id (lib/inputs.sh), so a test that leaves one would change the images.
+build_files() { find build.sh lib distros -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum; }
+before=$(build_files)
+
 echo "shellcheck"
 # The images' own scripts have no extension.
-git ls-files -z --cached --others --exclude-standard '*.sh' distros/ubuntu-nano/sal-init/sal-init distros/debian/initramfs-udev-exit \
+git ls-files -z --cached --others --exclude-standard '*.sh' distros/ubuntu-nano/sal-init/sal-init distros/debian/initramfs-udev-exit 'distros/amazonlinux/*.install' \
   | xargs -0 docker run --rm -v "$PWD:/mnt:ro" -w /mnt "$SHELLCHECK"
 
 echo "actionlint"   # the image brings its own shellcheck for the run: blocks
@@ -45,9 +49,13 @@ tests/ec2-smoke-skip-test.sh
 tests/ec2-smoke-launch-test.sh
 tests/ec2-smoke-sweep-test.sh
 tests/boot-links-test.sh
+tests/kernel-install-test.sh
+tests/check-dnf-log-test.sh
+tests/dnf-plugin-test.py
 tests/metrics-test.sh
 tests/changes-test.sh
 tests/release-test.sh
 tests/promote-test.sh
 
+diff <(echo "$before") <(build_files) || { echo "a test changed the build files" >&2; exit 1; }
 echo "LINT PASSED"

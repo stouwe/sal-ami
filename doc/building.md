@@ -11,6 +11,7 @@ image as another build needs its version: 1.47.2 for CI's. CI builds on Ubuntu 2
 the source commit.
 arm64 images are built on an arm64 host, with `qemu-system-arm qemu-efi-aarch64` instead of `qemu-system-x86 ovmf`.
 Each keyring is needed only for that distro's images; without it, the build refuses to start.
+[Amazon Linux 2023](amazon-linux.md), which CI doesn't build yet, needs no debootstrap or keyring, but `curl xz-utils`.
 Read/write access to `/dev/kvm` makes the boot test fast; without it QEMU falls back to TCG.
 
     ./build.sh ubuntu noble amd64              # -> out/ubuntu-noble-amd64/{image.raw,manifest.json,packages.tsv,sbom.spdx.json}
@@ -23,6 +24,7 @@ Set `SNAPSHOT=<YYYYMMDDTHHMMSSZ>` (e.g. `SNAPSHOT=20261201T000000Z ./build.sh ub
 from the distro's snapshot service (snapshot.ubuntu.com or snapshot.debian.org) for a [reproducible image](#repeat-a-build). The image's own
 `sources.list` still points at the live mirror, so instances keep getting updates. Without `SNAPSHOT` the packages come from the live mirror
 and the ids on the disk are random. A `MIRROR` of your own must have `InRelease` files.
+Amazon Linux has no snapshots. Its input is a [release version](amazon-linux.md#build-it) (`RELEASEVER`), and every image is reproducible.
 
 `manifest.json` records every installed package version, the version of the GRUB binary on the ESP (`esp_grub_version`), on amd64 that of GRUB for
 legacy BIOS (`bios_grub_version`; `null` on arm64), and what it takes to build the image again:
@@ -31,22 +33,23 @@ legacy BIOS (`bios_grub_version`; `null` on arm64), and what it takes to build t
 |---|---|
 | `reproducible` | `true` if the packages came from a snapshot and the ids from the inputs, `false` if built from the live mirror or with an e2fsprogs before 1.47.1 |
 | `snapshot`, `mirror`, `image_size`, `esp_size` | the inputs next to distro, release and arch; `snapshot` is `null` without one |
+| `releasever` | Amazon Linux only: the release version. `snapshot` is then the time its repository was made |
 | `build_id` | a hash of all inputs, and of the content of `build.sh`, `lib/` and `distros/`. All ids on the disk are derived from it. Random if the image isn't reproducible |
-| `indexes` | the sha256 of each `InRelease` file that apt used |
-| `tools` | the versions of e2fsprogs, dosfstools, mtools, gdisk and debootstrap on the build host |
+| `indexes` | the sha256 of each `InRelease` file that apt used, or of the `repomd.xml` that dnf used |
+| `tools` | the versions of e2fsprogs, dosfstools, mtools, gdisk and debootstrap on the build host. Amazon Linux has, instead of debootstrap, `builder`, the version of the container whose dnf installed the packages |
 | `sbom_sha256` | the sha256 of the image's [SBOM](#sbom) |
 
 ## SBOM
 
 `sbom.spdx.json` lists what is in the image, for tools that read SBOMs (software bills of materials): [SPDX 2.3](https://spdx.github.io/spdx-spec/v2.3/)
-as JSON. [lib/sbom.py](../lib/sbom.py) writes it at the end of the build, from the image's dpkg database and the manifest. Nothing of it is in the image.
+as JSON. [lib/sbom.py](../lib/sbom.py) writes it at the end of the build, from the image's dpkg or rpm database and the manifest. Nothing of it is in the image.
 The entries, which SPDX calls packages:
 
 | SPDX id | What |
 |---|---|
-| `SPDXRef-Image` | the image itself, which the document describes: the sha256 of `image.raw`, and in `sourceInfo` the inputs of the build: snapshot, mirror, sizes and build id |
-| `SPDXRef-Package-<name>-<arch>` | each installed package: name, version, source package with its version (`sourceInfo`), and a [package URL](https://github.com/package-url/purl-spec) such as `pkg:deb/debian/login@1:4.16.0-2%2Breally2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13&upstream=util-linux%402.41.5-0%2Bdeb13u1`. `upstream` is the source package if it has another name. The specification doesn't have it, but Syft and Grype read it. A `+` in the name is `PLUS` in the id |
-| `SPDXRef-Build-grub-bios` | amd64: GRUB for legacy BIOS, by the package it is made from, `grub-pc-bin`. It is in the boot sectors, and in no installed package |
+| `SPDXRef-Image` | the image itself, which the document describes: the sha256 of `image.raw`, and in `sourceInfo` the inputs of the build: snapshot, mirror, sizes and build id, and the release version if there is one |
+| `SPDXRef-Package-<name>-<arch>` | each installed package: name, version, source package with its version (`sourceInfo`), and a [package URL](https://github.com/package-url/purl-spec) such as `pkg:deb/debian/login@1:4.16.0-2%2Breally2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13&upstream=util-linux%402.41.5-0%2Bdeb13u1`. `upstream` is the source package if it has another name. The specification doesn't have it, but Syft and Grype read it. A `+` in the name is `PLUS` in the id. [Amazon Linux's](amazon-linux.md#sbom) are a bit different |
+| `SPDXRef-Build-grub-bios` | amd64: GRUB for legacy BIOS, by the package it is made from, `grub-pc-bin` (Amazon Linux: `grub2-pc-modules`). It is in the boot sectors, and in no installed package |
 | `SPDXRef-Build-grub-efi` | nano: the same for the GRUB binary on the ESP. On the other images the installed GRUB package makes that one |
 | `SPDXRef-Build-sal-ami` | the files that the build adds from this repository: configuration, hooks for kernel packages, and on nano `sal-init`. Its version is the build id |
 
@@ -101,7 +104,7 @@ What it depends on:
 - **e2fsprogs 1.47.2** (Debian 13, Ubuntu 26.04), and 1.47.1 at least. 1.47.0 (Ubuntu 24.04, Debian 12) doesn't lower the times of files to the
   snapshot's: with that the image gets random ids and `"reproducible": false`. 1.47.4 places directory entries differently. The build warns about
   another version than 1.47.2, and goes on. The result below is of `1.47.2-3ubuntu4` on the host and `1.47.2-3+b12` in the container.
-- **The build files.** All files in `lib/` and `distros/` count in the build id, also ones that git doesn't track: a stray editor backup there gives
+- **The build files.** All files in `lib/` and `distros/`, except Python's bytecode, count in the build id, also ones that git doesn't track: a stray editor backup there gives
   other ids, and so another image.
 - **mtools' settings.** The build ignores those of the user, but mtools always reads `/etc/mtools.conf`. The tested builds had the one of the distro's package.
 - **The snapshot services keeping the packages.** Neither is ours.
@@ -169,11 +172,12 @@ doesn't change, and an upgrade doesn't bring it to the new layout. In the new im
 - if the image is [reproducible](#repeat-a-build): that the ids on the disk are those of its build id, and that no time in it is later than the snapshot;
 - on Debian, that the initrd [waits for udev](debian.md#the-handover-from-the-initrd), after telling it to stop;
 - the [SBOM](#sbom): that it is valid SPDX as far as [tests/check-sbom.py](../tests/check-sbom.py) can see, that its packages are exactly those of the
-  image's dpkg database, and that its sha256 of the image is the manifest's;
+  image's dpkg or rpm database, and that its sha256 of the image is the manifest's;
 - size budget: root used <= the image's line in `distros/<distro>/size-budgets` (`MAX_USED_MIB` overrides it);
-- the apt, journal and kernel hook settings that keep upgrades within 1 GiB, as apt and systemd read them;
+- the apt or dnf, journal and kernel hook settings that keep upgrades within 1 GiB, as apt, dnf and systemd read them;
 - free space for repeated kernel upgrades: what they took at their peak when measured, from the same line, plus 50 MiB
-  (`MIN_FREE_MIB` overrides the sum; [why](upgrade-test.md#the-static-check)).
+  (`MIN_FREE_MIB` overrides the sum; [why](upgrade-test.md#the-static-check));
+- on Amazon Linux also the boot entries, the SELinux labels, and that dnf and rpm left nothing behind ([more](amazon-linux.md#what-is-tested)).
 
 In CI the job summary also shows what changed in size since the last `main` build of the same image: root MiB,
 package count and the packages added, removed or resized ([tests/size-diff-main.sh](../tests/size-diff-main.sh)).
@@ -223,7 +227,7 @@ to do in three tries: CI then shows a warning, and the image can still be publis
 
 `UPGRADE=1 tests/boot.sh` does the same on a 1 GiB disk with 512 MiB of memory, and upgrades all packages between the two
 boots, new kernels included. It fails if free space drops below 50 MiB, or if the upgraded system doesn't boot its
-newest kernel and pass the checks again. On amd64 it then also has to boot by legacy BIOS. CI's `upgrade-test` job does that for every image, with one built from old
+newest kernel and pass the checks again. There is none for Amazon Linux yet. On amd64 it then also has to boot by legacy BIOS. CI's `upgrade-test` job does that for every image, with one built from old
 packages (`SNAPSHOT`) and three upgrades in a row; publishing doesn't wait for it. [upgrade-test.md](upgrade-test.md) has the results, the commands to run it
 locally, and its limits.
 
@@ -234,8 +238,9 @@ locally, and its limits.
 
 `tests/lint.sh` runs CI's `lint` job: shellcheck on every `*.sh` (settings in `.shellcheckrc`), actionlint on
 the workflow (a pinned container image), syntax checks of `publish/iam/*.json` and every `*.py`, the
-`images.json` check, whether the benchmark docs match [bench/results](../bench/README.md), and the script tests (`images.json` and end-of-life dates, repeating a build, SBOM, size diff, upstream leg, publish retries, smoke-test skip and launch, nano's boot links, metrics). It needs
+`images.json` check, whether the benchmark docs match [bench/results](../bench/README.md), and the script tests (`images.json` and end-of-life dates, repeating a build, SBOM, size diff, upstream leg, publish retries, smoke-test skip and launch, nano's boot links, Amazon Linux's kernel hooks, dnf plugin and scan for failed package scripts, metrics). It needs
 `jq`, `python3`, `uuidgen` and `docker` (shellcheck runs from a pinned container image too). The job also runs `tests/sal-init-test.sh`.
+It fails too if a test changed `build.sh`, `lib/` or `distros/`: every file there counts in the build id.
 
 ## Add a release or distro
 
@@ -289,6 +294,9 @@ A nano flavour is its own distro too, whose `config.sh` sources the standard one
 
 and its `distro_pre_install` calls `nano_setup` ([lib/nano.sh](../lib/nano.sh)), which adds sal-init and the login user.
 
-The shared steps expect debootstrap, apt, systemd and GRUB, and the tests know two first-boot systems: cloud-init and
+A distro with dnf sets `PACKAGE_FAMILY=dnf`: [lib/dnf.sh](../lib/dnf.sh) then takes the place of debootstrap and apt. It was written for Amazon Linux only, whose
+[config.sh](../distros/amazonlinux/config.sh) is the example.
+
+The other shared steps expect systemd and GRUB, and the tests know two first-boot systems: cloud-init and
 nano's `sal-init`. The distro's archive keyring must be on the build host: add its package to the list at the top of this
 page, to the README's and to [build.yml](../.github/workflows/build.yml).

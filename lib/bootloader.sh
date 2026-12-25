@@ -133,7 +133,12 @@ bootloader_install_bios() {
   BIOS_GRUB_VERSION=$(dpkg-deb -f "$MNT$GRUB_DIR"/debs/grub-pc-bin_*.deb Version)
   python3 "$ROOT_DIR/lib/sbom.py" list "$MNT$GRUB_DIR"/debs/grub-pc-bin_*.deb grub-bios >> "$OUT/contents.tsv"
   grub_mkimage -d "$mods" -O i386-pc -p "$prefix" -o "$GRUB_DIR/core.img" "$@"
-  python3 - "$MNT$mods/boot.img" "$MNT$GRUB_DIR/core.img" "$LOOP" <<'EOPY'
+  bootloader_write_bios "$MNT$mods/boot.img" "$MNT$GRUB_DIR/core.img"
+}
+
+# bootloader_write_bios <boot.img> <core image>: puts them on the scratch disk.
+bootloader_write_bios() {
+  python3 - "$1" "$2" "$LOOP" <<'EOPY'
 import os, struct, sys
 boot, core, disk = sys.argv[1:]
 FIRST, LAST = 34, 1023   # partition 3

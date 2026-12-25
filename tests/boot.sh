@@ -58,6 +58,7 @@ if [[ $DISK == grow ]]; then DISK=virtio; [[ -z ${TEST_NVME_ONLY:-} ]] || DISK=n
 if [[ $DISK == virtio && -n ${TEST_NVME_ONLY:-} ]]; then echo "$DISTRO boots from NVMe only; DISK=grow tests the larger disk" >&2; exit 1; fi
 
 if [[ -n $UPGRADE ]]; then
+  [[ ${PACKAGE_FAMILY:-apt} == apt ]] || { echo "UPGRADE=1 is for distros with apt only (doc/amazon-linux.md)" >&2; exit 1; }
   # shellcheck disable=SC2206  # a list of timestamps
   UPGRADE_TO=(${UPGRADE_VIA:-} live)
   # What tests/check-image.sh reserves for upgrades; compared with what they take, at the end.
@@ -202,6 +203,9 @@ write_files:
 runcmd:
   - [systemctl, restart, systemd-timesyncd]
 EOT
+# Amazon Linux has chrony, with a public pool besides the link-local servers. Red Hat's cloud-init sets the FQDN as
+# hostname, and takes it from the metadata if only `hostname` is given.
+if [[ ${PACKAGE_FAMILY:-apt} == dnf ]]; then printf '#cloud-config\nfqdn: %s\n' "$HOSTNAME_WANT" > "$WORK/user-data"; fi
 ;;
 sal-init) HOSTNAME_WANT=ip-10-0-0-1    # from tests/imds.py's local-hostname
 cat > "$WORK/user-data" <<EOT
@@ -282,7 +286,7 @@ wait_boot() {
   fail "no SSH login within ${TIMEOUT}s (last error: $(tail -1 "$WORK/ssh.err"))"
 }
 
-GUEST_ENV=$(printf '%s=%q ' SAL_USER "$TEST_USER" SAL_KERNEL "$TEST_KERNEL" \
+GUEST_ENV=$(printf '%s=%q ' SAL_FAMILY "${PACKAGE_FAMILY:-apt}" SAL_USER "$TEST_USER" SAL_KERNEL "$TEST_KERNEL" \
   SAL_APT_HOST "$TEST_APT_HOST" SAL_INIT "$TEST_INIT" SAL_NO_MODULES "${TEST_NO_MODULES:-}" SAL_NO_PING "${TEST_NO_PING:-}")   # quoted for the guest's shell
 guest_checks() {  # guest_checks <first|second>
   gssh 900 "$GUEST_ENV SAL_FIRMWARE=$FIRMWARE" bash -s -- "$1" "$HOSTNAME_WANT" "$IID" "$ROOT_DEV" "$MIN_ROOT_MIB" us-east-1 ntp.ubuntu.com \
